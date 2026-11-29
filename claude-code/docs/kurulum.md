@@ -11,6 +11,10 @@ Aşağıdaki komutları paket kökünde çalıştırın.
 - Kurulum denetimi (salt okur): `node product/cli.mts doctor`. Node sürümünü,
   `orchestrator.yaml` ve `device.yaml` dosyalarını, proje profilini ve üç
   platformun hook kurulumunu denetler. `--repair` yalnız boş yapılandırma oluşturur.
+- Terminal komutu: Claude Code oturumu her açılışta `~/.local/bin` altına
+  `orkestra` komutunu yazar (Windows'ta `orkestra.cmd` de). Paket kökü
+  gerekmeden `orkestra settings-path`, `orkestra doctor` gibi çekirdek
+  komutları çalıştırır; güncellemeyle paket yer değiştirince komut yenilenir.
 
 IDE terminalinden çalıştırdığınızda `--surface ide` seçin. Çevrimdışı yardım
 için `node launcher.mjs --surface cli help` çalıştırın. Model platforma bağlı

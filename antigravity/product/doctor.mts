@@ -8,6 +8,7 @@ import { tableAge, unpricedModels } from './models.mts';
 import { legacyRoot, rootInfo, rootPath, runtimeRoot } from './state.mts';
 import { listRules, RULES_CHARS, syncStatus } from './config-sync.mts';
 import { cursorModel, syncClaudeSettings } from './model-guard.mts';
+import { commandFolder, commandStatus } from './location.mts';
 
 type Check = {check: string; status: 'ok'|'warn'|'fail'; detail: string};
 // sources: the old root and its MSIX copies (tests pass their own); packages: where platform packages are installed.
@@ -274,6 +275,10 @@ export function doctor(root: string, options: Options = {}) {
     if (found) add(`hook:${p.name}`, 'ok', `${p.label} hook kurulu: ${found}`);
     else add(`hook:${p.name}`, 'warn', `${p.label} hook kurulu değil`);
   }
+
+  // The `orkestra` terminal command (ADR-0412).
+  const command = commandStatus({folder: commandFolder(home), path: env.PATH ?? env.Path});
+  add('orkestra komutu', command.status, command.detail);
 
   // Model defaults (ADR-0403): Claude Code's user settings follow the `defaults` profile (repair writes
   // them); Cursor's one CLI model is compared only; Antigravity has no lasting model setting.

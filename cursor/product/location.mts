@@ -135,3 +135,68 @@ export function ensureShortcut(root: string, options: {force?: boolean; platform
   writeFileSync(marker, JSON.stringify({path: file, at: new Date().toISOString()}) + '\n');
   return {path: file, created: true};
 }
+
+// ---- user command (ADR-0412) ---------------------------------------------------------------------
+// `orkestra …` in the user's terminal runs the product CLI through the installed package's stable entry
+// (entry.mjs, ADR-0406), which picks the newest signed product. Every session start rewrites it, so it
+// follows the package when an update moves it. A file of that name the product did not write is left alone;
+// the one the removed Python product wrote (ADR-0202, "orkestra kisayol kur") is replaced.
+const COMMAND_MARK = 'orkestra user command (ADR-0412)';
+const OURS = /orkestra user command \(ADR-0412\)|Uretildi: orkestra kisayol kur/;
+export const commandFolder = (home = homedir()) => join(home, '.local', 'bin');
+export function commandFiles(platform: string = process.platform, folder = commandFolder()) {
+  const sh = join(folder, 'orkestra');
+  return platform === 'win32' ? [join(folder, 'orkestra.cmd'), sh] : [sh];
+}
+export function commandText(kind: 'cmd' | 'sh', packageRoot: string, node = process.execPath) {
+  if (kind === 'cmd') {
+    const esc = (text: string) => text.replaceAll('%', '%%');
+    const entry = esc(join(packageRoot, 'entry.mjs'));
+    return ['@echo off', `rem ${COMMAND_MARK}: every Claude Code session start rewrites this file; do not edit.`,
+      'setlocal', `set "ORKESTRA_NODE=${esc(node)}"`, 'if not exist "%ORKESTRA_NODE%" set "ORKESTRA_NODE=node"',
+      `if not exist "${entry}" (`,
+      `  echo orkestra: paket klasoru yok: ${esc(packageRoot)}. Yeni bir Claude Code oturumu acinca komut yenilenir. 1>&2`,
+      '  exit /b 127', ')', `"%ORKESTRA_NODE%" "${entry}" cli.mts %*`, 'exit /b %errorlevel%', ''].join('\r\n');
+  }
+  const slash = (text: string) => text.replaceAll('\\', '/');
+  const quoted = (text: string) => `'${slash(text).replaceAll("'", `'\\''`)}'`;
+  const entry = join(packageRoot, 'entry.mjs');
+  return ['#!/bin/sh', `# ${COMMAND_MARK}: every Claude Code session start rewrites this file; do not edit.`,
+    `N=${quoted(node)}`, '[ -x "$N" ] || N=node', `E=${quoted(entry)}`,
+    `[ -f "$E" ] || { echo ${quoted(`orkestra: paket klasoru yok: ${packageRoot}. Yeni bir Claude Code oturumu acinca komut yenilenir.`)} >&2; exit 127; }`,
+    'exec "$N" "$E" cli.mts "$@"', ''].join('\n');
+}
+export type CommandFile = {path: string; written: boolean; reason: 'yazıldı' | 'güncel' | 'başkasının dosyası'};
+export function ensureCommand(packageRoot: string, options: {platform?: string; folder?: string; node?: string} = {}): CommandFile[] {
+  const platform = options.platform ?? process.platform;
+  return commandFiles(platform, options.folder ?? commandFolder()).map(path => {
+    const text = commandText(path.endsWith('.cmd') ? 'cmd' : 'sh', packageRoot, options.node);
+    if (existsSync(path)) {
+      const old = readFileSync(path, 'utf8');
+      if (old === text) return {path, written: false, reason: 'güncel'};
+      if (!OURS.test(old)) return {path, written: false, reason: 'başkasının dosyası'};
+    }
+    mkdirSync(dirname(path), {recursive: true});
+    atomic(path, text);
+    if (platform !== 'win32') chmodSync(path, 0o755);
+    return {path, written: true, reason: 'yazıldı'};
+  });
+}
+// doctor: is the command there, the product's own, pointing at a package that exists, on PATH?
+export function commandStatus(options: {platform?: string; folder?: string; path?: string} = {}) {
+  const platform = options.platform ?? process.platform;
+  const folder = options.folder ?? commandFolder();
+  const [file] = commandFiles(platform, folder);
+  if (!existsSync(file)) return {status: 'warn' as const, detail: `${file} yok; bir Claude Code oturumu açınca yazılır`};
+  const text = readFileSync(file, 'utf8');
+  if (!text.includes(COMMAND_MARK)) return {status: 'warn' as const, detail: OURS.test(text)
+    ? `${file} kaldırılmış eski üründen kalma ve çalışmıyor; bir Claude Code oturumu açınca yenilenir`
+    : `${file} orkestra'nın değil; orkestra komutu bu dosyayı çalıştırır`};
+  const entry = /"([^"]+entry\.mjs)"|E='([^']+entry\.mjs)'/.exec(text);
+  const target = entry?.[1] ?? entry?.[2]?.replaceAll("'\\''", "'");
+  if (!target || !existsSync(target)) return {status: 'warn' as const, detail: `${file} artık olmayan paketi gösteriyor (${target ?? '?'}); bir Claude Code oturumu açınca yenilenir`};
+  const sep = platform === 'win32' ? ';' : ':';
+  const onPath = (options.path ?? process.env.PATH ?? '').split(sep).some(dir => dir && same(dir, folder));
+  if (!onPath) return {status: 'warn' as const, detail: `${file} hazır ama ${folder} PATH'te değil; orkestra komutu için klasörü PATH'e ekle`};
+  return {status: 'ok' as const, detail: `${file} → ${target}`};
+}
