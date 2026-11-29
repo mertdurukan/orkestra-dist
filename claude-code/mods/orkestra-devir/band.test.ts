@@ -24,6 +24,8 @@ type World ={
   starts?: string[]; refuseStart?: string
   // `archive_session` answers with this error (a pinned chat the app keeps).
   refuseArchive?: string
+  // `get_window_layout`: whether this chat is on screen (unset: no layout answer).
+  onScreen?: boolean
   // The direct start's answer names this session id; `detached` collects detach_session's targets.
   startedId?: string; detached?: string[]
   // The transcript's newest rows, as `$.session.messages` returns them.
@@ -80,6 +82,8 @@ function engine(on: any, world: World) {
     if (e.tool === 'detach_session') world.detached?.push(e.args?.session_id)
     if (e.tool === 'dismiss_task') return { value: { content: [{ type: 'text', text: world.dismiss ?? 'Withdrawn.' }] } }
     if (e.tool === 'archive_session' && world.refuseArchive) return { value: { isError: true, content: [{ type: 'text', text: world.refuseArchive }] } }
+    if (e.tool === 'get_window_layout' && world.onScreen !== undefined)
+      return { value: { content: [{ type: 'text', text: JSON.stringify({ this_session: { on_screen: world.onScreen } }) }] } }
     if (e.tool === 'get_session') return { value: { content: [{ type: 'text', text: JSON.stringify({ sessionId: 'local_self' }) }] } }
     if (e.tool === 'list_sessions') return { value: { content: [{ type: 'text', text: JSON.stringify(world.linked ?? []) }] } }
     return { value: { content: [{ type: 'text', text: 'ok' }] } }
@@ -755,4 +759,22 @@ test('handoff: an archive refused for live work waits and is tried again at the 
   expect(JSON.parse(world.files![TAKEN]).state).toBe('archived')
   expect(world.detached).toEqual([SUCCESSOR])
   expect(world.calls!.filter(c => c === 'start_session').length).toBe(1)
+})
+
+// ADR-0416: a handed-off chat the user has on screen stays until they leave it; then the timer archives it.
+test('handoff: a chat on screen is archived once the user leaves it', async ($, on) => {
+  const world = { ...cardWorld(), refuse: undefined, startedId: SUCCESSOR, detached: [] as string[], toasts: [] as string[], onScreen: true }
+  const clock = engine(on, world)
+  await $.session.start({ cwd: 'C:/w' } as any)
+  await $.prompt.submit({ text: 'devam' } as any)
+  await clock.settle()
+  expect(JSON.parse(world.files![TAKEN])).toMatchObject({ state: 'archive_pending', archived: false })
+  expect(world.detached).toEqual([SUCCESSOR])
+  await clock.advance(30000)
+  expect(world.calls).not.toContain('archive_session')
+  world.onScreen = false
+  await clock.advance(30000)
+  expect(JSON.parse(world.files![TAKEN]).state).toBe('archived')
+  expect(world.calls!.filter(c => c === 'archive_session').length).toBe(1)
+  expect(world.toasts.some(t => t.includes('arşivlenemedi'))).toBe(false)
 })

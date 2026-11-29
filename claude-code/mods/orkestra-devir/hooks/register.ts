@@ -182,6 +182,11 @@ async function archive($: any, request: Request, log: (extra: object) => Promise
   }
   const prior = await recorded($, request)
   if (!prior.detached) await detach($, request, log, prior.successor_id)
+  // A chat the user has on screen is left open until they leave it (ADR-0416); the timer archives it then.
+  if (await onScreen($)) {
+    await log({ state: 'archive_pending', archived: false, archive_result: 'ekranda: kullanıcı ayrılınca arşivlenir' })
+    return
+  }
   const archived = await call($, 'ccd_session_mgmt', 'archive_session', {
     session_id: 'self', reason: `Orkestra devri: ${request.name} oturumunda devam ediyor`,
   })
@@ -189,6 +194,13 @@ async function archive($: any, request: Request, log: (extra: object) => Promise
   await log({ state: !archived.isError ? 'archived' : pending ? 'archive_pending' : 'started', archived: !archived.isError, archive_result: text(archived).slice(0, 600) })
   // Live 29.11.2026: a pinned chat is kept by the app; only the record said so.
   if (archived.isError && !pending) $.ui.toast(`Orkestra: devir ${request.name} oturumunda sürüyor; bu sohbet arşivlenemedi (${text(archived).slice(0, 160)})`)
+}
+
+// Whether the app shows this chat now (a pane or a pop-out). Only the app's own "on screen" answer
+// counts; an unknown layout lets the archive go to the app, which refuses an on-screen chat itself.
+async function onScreen($: any) {
+  const layout = await call($, 'ccd_window', 'get_window_layout', {})
+  try { return !layout.isError && JSON.parse(text(layout)).this_session?.on_screen === true } catch { return false }
 }
 
 async function recorded($: any, request: Request): Promise<{ detached?: boolean; successor_id?: string }> {
