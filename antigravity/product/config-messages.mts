@@ -19,7 +19,7 @@ const TEXT: [RegExp, (detail: string, more: string) => string][] = [
   [/^invalid model setting: (.+)$/, key => `${key} bir model adı olmalı, ör. claude-opus-5-5.`],
   [/^invalid limit gate$/, () => `limits.enforce yalnız şunları içerebilir: ${LIMIT_GATES.join(', ')}.`],
   [/^invalid limit value$/, () => 'limits değerleri 0 ya da pozitif tam sayı olmalı (0 o sınırı kapatır).'],
-  [/^invalid integration setting: integration\.(\w+)$/, key => `integration.${key} yalnız ${(INTEGRATION[key] ?? []).join(' ya da ')} olabilir.`],
+  [/^invalid integration setting: integration\.(\w+)$/, key => `integration.${key} yalnız ${(INTEGRATION[key] ?? []).join(', ').replace(/, ([^,]+)$/, ' ya da $1')} olabilir.`],
   [/^invalid action rule: (\w+)\.actions\.(\w+)$/, (service, action) => `${service}.actions.${action} yalnız ${RULES} olabilir.`],
   [/^invalid action rule$/, () => `İşlem kuralı yalnız ${RULES} olabilir.`],
   [/^invalid branch patterns(?:: .+)?$/, () => 'allowed_push_branches dal adlarından bir liste olmalı, ör. [main, "feature/*"]; boş ad ve ".." olamaz.'],

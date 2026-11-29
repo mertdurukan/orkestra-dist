@@ -19,6 +19,7 @@ import {calibration, decideHandoff, decisionWindow, noteCompactions, DEFAULTS, h
   sessionKey, successorPrompt, writeRecord, type HandoffRecord, type Launch} from './handoff.mts';
 import {openSuccessor, type Open} from './successor.mts';
 import {endTurn, turnLine} from './integration.mts';
+import {awaited} from './awaited.mts';
 import {message} from './messages.mts';
 import {viewableCopy, viewableMentions} from './viewable.mts';
 import {describeEnvironments, needsEnvironments} from './environments.mts';
@@ -1695,7 +1696,7 @@ function integrateTurn(root: string, found: {project: string} | null, holder: st
   let policy: Bag;
   try { policy = loadProfile(root, found.project).policy; } catch { return null; }
   const settings = policy.integration ?? {};
-  if (settings.commit !== 'turn' && settings.merge !== 'default_branch') return null;
+  if (settings.commit !== 'turn' && settings.merge !== 'default_branch' && settings.merge !== 'base_branch') return null;
   const tree = workTree(event.cwd);
   if (!tree) return null;
   const prompt = AUTOMATED_PROMPT.test((state.promptText ?? '').trim()) ? '' : (state.promptText ?? '');
@@ -1703,10 +1704,13 @@ function integrateTurn(root: string, found: {project: string} | null, holder: st
   const template = typeof policy.standards?.commit === 'string' ? policy.standards.commit : '{task}: {summary}';
   const commitMessage = task ? template.replaceAll('{task}', task.short ?? task.id).replaceAll('{summary}', summary) : 'Tur sonu: ' + summary;
   const target = typeof policy.github?.default_branch === 'string' ? policy.github.default_branch : 'main';
-  const result = endTurn(tree, settings, target, commitMessage, other => lockedBy(root, other, holder, now));
+  // Finished work only (ADR-0411): an answer that leaves the user a step, a decision or a question keeps
+  // the work on its branch. A platform that sends no final answer keeps the earlier every-turn merge.
+  const done = typeof event.message !== 'string' || awaited(event.message) === null;
+  const result = endTurn(tree, settings, target, commitMessage, other => lockedBy(root, other, holder, now), done);
   if (store && task && (result.commit !== 'off' && result.commit !== 'clean' || !['off', 'none', 'contained'].includes(result.merge)))
     store.event(task.id, 'turn_integration', {commit: result.commit, merge: result.merge, branch: result.branch ?? null,
-      target, head: result.head ?? null, ...(result.reason ? {reason: result.reason} : {})});
+      target: result.target ?? null, head: result.head ?? null, done, ...(result.reason ? {reason: result.reason} : {})});
   const line = turnLine(result);
   return line ? {notice: line} : null;
 }

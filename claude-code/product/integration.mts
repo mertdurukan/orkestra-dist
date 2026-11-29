@@ -1,8 +1,8 @@
 // Turn-end local integration (ADR-0380). The project profile decides what happens to a session's work
 // when its turn ends: `integration.commit: turn` commits the work tree on its current branch;
-// `integration.merge: default_branch` then merges that branch into the default branch locally
-// (fast-forward when it can, otherwise a merge commit built without touching any work tree), after the
-// default branch has followed its upstream (ADR-0410). Nothing is pushed. No model call is involved: every step is a git process run by the hook, and the result
+// `integration.merge: default_branch` (or `base_branch`, the branch it was cut from) then takes that
+// branch onto its target locally once the answer leaves the user nothing: rebase and fast-forward,
+// after the target has followed its upstream (ADR-0410, ADR-0411). Nothing is pushed. No model call is involved: every step is a git process run by the hook, and the result
 // reaches the user as one line (Claude Code `systemMessage`), never the model's context.
 import {existsSync} from 'node:fs';
 import {resolve} from 'node:path';
@@ -32,7 +32,19 @@ function inProgress(tree: string) {
   });
 }
 const branchOf = (tree: string) => run(tree, ['branch', '--show-current']).out || undefined;
-const headOf = (tree: string) => run(tree, ['rev-parse', '--short', 'HEAD']).out || undefined;
+const headOf = (tree: string, short = true) => run(tree, ['rev-parse', ...(short ? ['--short'] : []), 'HEAD']).out || undefined;
+
+// The branch a session branch was cut from (`merge: base_branch`, ADR-0411): the reflog's creation
+// entry, "branch: Created from <name>". A remote name stands for its local branch. Null when the
+// entry is gone (expired, or the branch was made another way) or names no branch.
+export function baseBranch(tree: string, branch: string): string | null {
+  const log = run(tree, ['reflog', 'show', '--format=%gs', 'refs/heads/' + branch]);
+  const created = /^branch: Created from (.+)$/.exec(log.out.split('\n').at(-1)?.trim() ?? '');
+  if (!created) return null;
+  const name = created[1].trim().replace(/^refs\/heads\//, '').replace(/^(refs\/remotes\/)?origin\//, '');
+  if (name === 'HEAD' || name === branch) return null;
+  return run(tree, ['rev-parse', '--verify', '--quiet', 'refs/heads/' + name]).ok ? name : null;
+}
 
 export function commitTurn(tree: string, message: string): {state: CommitState; head?: string; reason?: string} {
   if (inProgress(tree)) return {state: 'skipped', reason: 'git işlemi sürüyor'};
@@ -127,7 +139,20 @@ export function mergeBranch(tree: string, target: string, lockedBy: (tree: strin
   const ancestor = ancestorIn(tree);
   if (ancestor(tip.out, base)) return {state: 'contained', ...sync};
   let next = tip.out, state: MergeState = 'fast_forward';
-  if (!ancestor(base, tip.out)) {
+  // The branch's own commits go on top of the target (ADR-0411): the target stays linear, as the
+  // projects' rule is (rebase or fast-forward). Commits already on a remote are not rewritten; that
+  // branch gets a merge commit instead. A conflict aborts the rebase and leaves the branch as it was.
+  const own = (extra: string[]) => Number(run(tree, ['rev-list', '--count', tip.out, '--not', base, ...extra]).out) || 0;
+  if (!ancestor(base, tip.out) && own([]) === own(['--remotes'])) {
+    const clean = run(tree, ['status', '--porcelain', '--untracked-files=no']);
+    if (!clean.ok || clean.out) return {state: 'busy', reason: 'dalda commit edilmemiş değişiklik var', ...sync};
+    const rebased = run(tree, ['rebase', '-q', base]);
+    if (!rebased.ok) {
+      run(tree, ['rebase', '--abort']);
+      return {state: 'conflict', reason: branch + ' ' + target + ' üzerine alınamadı (rebase çakıştı)', ...sync};
+    }
+    next = headOf(tree, false) ?? tip.out;
+  } else if (!ancestor(base, tip.out)) {
     const merged = run(tree, ['merge-tree', '--write-tree', '--no-messages', base, tip.out]);
     if (merged.status === 1) return {state: 'conflict', reason: branch + ' ile ' + target + ' çakışıyor', ...sync};
     if (!merged.ok) return {state: 'failed', reason: merged.err || 'git merge-tree', ...sync};
@@ -140,15 +165,25 @@ export function mergeBranch(tree: string, target: string, lockedBy: (tree: strin
   return moved.state === 'ok' ? {state, ...sync} : {state: moved.state, reason: moved.reason, ...sync};
 }
 
-export function endTurn(tree: string, settings: Integration, target: string, message: string,
-  lockedBy: (tree: string) => string | null): TurnResult {
-  const result: TurnResult = {commit: 'off', merge: 'off', branch: branchOf(tree), target};
+// done: the turn's answer leaves the user nothing (ADR-0411); only finished work is taken onto the
+// target, work still open stays committed on its branch. `defaultBranch`: the profile's default branch;
+// `merge: base_branch` takes the work onto the branch it was cut from instead.
+export function endTurn(tree: string, settings: Integration, defaultBranch: string, message: string,
+  lockedBy: (tree: string) => string | null, done = true): TurnResult {
+  const branch = branchOf(tree);
+  const result: TurnResult = {commit: 'off', merge: 'off', branch, target: defaultBranch};
   if (settings.commit === 'turn') {
     const committed = commitTurn(tree, message);
     result.commit = committed.state; result.head = committed.head; result.reason = committed.reason;
     if (committed.state === 'failed') return result;
   }
-  if (settings.merge === 'default_branch') {
+  if ((settings.merge === 'default_branch' || settings.merge === 'base_branch') && done) {
+    const target = settings.merge === 'base_branch' ? branch && baseBranch(tree, branch) : defaultBranch;
+    if (!target) {
+      result.merge = 'failed'; result.target = undefined; result.reason = 'dalın açıldığı dal bilinmiyor';
+      return result;
+    }
+    result.target = target;
     // Work left uncommitted stays on the branch; only committed work is merged.
     const merged = mergeBranch(tree, target, lockedBy);
     result.merge = merged.state; result.reason = merged.reason ?? result.reason;
@@ -167,7 +202,7 @@ export function turnLine(result: TurnResult): string | null {
   const merge: Partial<Record<MergeState, string>> = {fast_forward: `${result.target} ileri sarıldı`,
     merged: `${result.target} ile birleştirildi`, conflict: `${result.target} dalına alınmadı, çakışma: ${result.reason}`,
     diverged: `${result.target} dalına alınmadı: ${result.reason}`,
-    busy: `${result.target} dalına alınmadı: ${result.reason}`, failed: `${result.target} dalına alınamadı: ${result.reason}`};
+    busy: `${result.target} dalına alınmadı: ${result.reason}`, failed: result.target ? `${result.target} dalına alınamadı: ${result.reason}` : `iş dalda kaldı: ${result.reason}`};
   if (merge[result.merge]) parts.push(merge[result.merge]!);
   return parts.length ? 'Orkestra tur sonu: ' + parts.join('; ') + '.' : null;
 }

@@ -172,6 +172,9 @@ async function git($: any, args: string[]) {
   try { return await $.process.run(['git', ...args], { timeoutMs: 10000 }) } catch { return { exitCode: -1, stdout: '' } }
 }
 
+// ---- shared: awaited (ADR-0411) ----
+// The same block is in `awaited.mts` (the turn-end integration reads it) and in the desktop mod's
+// `register.ts` (the status band); hooks.test keeps the two copies identical. Change both or neither.
 // Phrases that hand the user a step, an approval or a decision (Turkish and English).
 const ASKS = [
   /\bsenden\b(?!\s+(önce|sonra))/iu, /\bsenin yapman\b/iu, /\byapman gerek(?!m[eiı])/iu, /\bonay\p{L}*\s+(bekl|ver|gerek(?!m[eiı]))/iu,
@@ -185,6 +188,37 @@ const ASKS = [
 ]
 // An option line marked as the recommendation ("Önerim:", "(önerilen)", "Recommended").
 const RECOMMEND = /(?<!\p{L})(önerim|önerilen|tavsiyem)(?!\p{L})\s*[:)*]|\(\s*recommended\s*\)|\brecommended\s*:|\brecommendation\s*:/iu
+
+const plain = (line: string) => line.replace(/^[\s>#*_-]*(\d+[.)]\s*)?/, '').replace(/[\s*_:.]*$/, '').replace(/[*_]/g, '').slice(0, 80)
+
+// What the answer leaves to the user, or null. A last line `Açık: <what is awaited>` counts; the rules
+// no longer ask for it (the band already shows the state). An answer that ends with the user's steps,
+// approval or decision counts too: its closing two paragraphs (code left out) are read for those phrases, and a last line
+// that asks a question awaits its answer. Live 27.11.2026: "Senden iki adım: 1. … 2. …" with no
+// `Açık:` line showed the chat archivable.
+function awaited(answer: string): string | null {
+  const lines = answer.replace(/```[\s\S]*?```/g, '').replace(/`[^`\n]*`/g, '').trim().split('\n')
+  const open = /^[\s>*_]*Açık:[\s*_]*(.+?)[\s*_.]*$/.exec(lines.at(-1) ?? '')
+  if (open) return open[1].slice(0, 80)
+  // The rules' decision format: numbered options, one of them (or a line after them) marking the
+  // recommendation. It awaits a choice wherever it stands. Live 27.11.2026 the options sat above an
+  // out-of-scope note, outside the closing paragraphs, and the band said archivable. The line after the
+  // options may name the option by number ("Önerim 1: …", "Recommendation (2): …"); live 27.11.2026 the
+  // number before the colon hid it and the band said archivable. Bulleted options count once one
+  // bullet marks the recommendation (live 29.11.2026: "- **Tarayıcı (önerim):** …" showed archivable).
+  const bullets = lines.filter(line => /^\s{0,1}[-*•]\s/.test(line))
+  if (bullets.length >= 2 && bullets.some(line => RECOMMEND.test(line))) return 'karar bekliyor'
+  const first = lines.findIndex(line => /^\s{0,1}1[.)]\s/.test(line))
+  const options = first < 0 ? [] : lines.slice(first).filter(line => /^\s{0,1}\d+[.)]\s/.test(line))
+  if (options.length >= 2 && (options.some(line => RECOMMEND.test(line))
+    || lines.slice(first).some(line => /^[\s>*_]*(önerim|recommendation)\p{L}*[\s*_]*(\(?\s*\d+\s*[.)]?[\s*_]*)?:/iu.test(line)))) return 'karar bekliyor'
+  const tail = lines.join('\n').split(/\n\s*\n/).slice(-2).join('\n').split('\n').filter(line => line.trim())
+  const ask = tail.find(line => ASKS.some(re => re.test(line)))
+  if (ask) return plain(ask) || 'yanıt senden adım bekliyor'
+  const last = tail.at(-1) ?? ''
+  return /\?[\s*_]*$/.test(last) ? plain(last) || 'yanıt cevap bekliyor' : null
+}
+// ---- end shared: awaited ----
 
 // The band's "Commit'le" button commits on the checked-out branch by itself: git stages and commits,
 // and one small model call with no chat history writes the subject from the staged diff in the
@@ -278,36 +312,6 @@ async function commitWork($: any): Promise<void> {
   const hash = (await gitRun($, ['rev-parse', '--short', 'HEAD'])).stdout.trim()
   await recordCommit($, { ok: true, branch, hash, subject: message, from_model: subject !== null, files: files.length, left_out: secrets, model })
   $.ui.toast(`Orkestra: ${hash} ${branch} dalına commit'lendi: ${message}${secrets.length ? ` (dışarıda: ${secrets.join(', ')})` : ''}`.slice(0, 300))
-}
-
-const plain = (line: string) => line.replace(/^[\s>#*_-]*(\d+[.)]\s*)?/, '').replace(/[\s*_:.]*$/, '').replace(/[*_]/g, '').slice(0, 80)
-
-// What the answer leaves to the user, or null. A last line `Açık: <what is awaited>` counts; the rules
-// no longer ask for it (the band already shows the state). An answer that ends with the user's steps,
-// approval or decision counts too: its closing two paragraphs (code left out) are read for those phrases, and a last line
-// that asks a question awaits its answer. Live 27.11.2026: "Senden iki adım: 1. … 2. …" with no
-// `Açık:` line showed the chat archivable.
-function awaited(answer: string): string | null {
-  const lines = answer.replace(/```[\s\S]*?```/g, '').replace(/`[^`\n]*`/g, '').trim().split('\n')
-  const open = /^[\s>*_]*Açık:[\s*_]*(.+?)[\s*_.]*$/.exec(lines.at(-1) ?? '')
-  if (open) return open[1].slice(0, 80)
-  // The rules' decision format: numbered options, one of them (or a line after them) marking the
-  // recommendation. It awaits a choice wherever it stands. Live 27.11.2026 the options sat above an
-  // out-of-scope note, outside the closing paragraphs, and the band said archivable. The line after the
-  // options may name the option by number ("Önerim 1: …", "Recommendation (2): …"); live 27.11.2026 the
-  // number before the colon hid it and the band said archivable. Bulleted options count once one
-  // bullet marks the recommendation (live 29.11.2026: "- **Tarayıcı (önerim):** …" showed archivable).
-  const bullets = lines.filter(line => /^\s{0,1}[-*•]\s/.test(line))
-  if (bullets.length >= 2 && bullets.some(line => RECOMMEND.test(line))) return 'karar bekliyor'
-  const first = lines.findIndex(line => /^\s{0,1}1[.)]\s/.test(line))
-  const options = first < 0 ? [] : lines.slice(first).filter(line => /^\s{0,1}\d+[.)]\s/.test(line))
-  if (options.length >= 2 && (options.some(line => RECOMMEND.test(line))
-    || lines.slice(first).some(line => /^[\s>*_]*(önerim|recommendation)\p{L}*[\s*_]*(\(?\s*\d+\s*[.)]?[\s*_]*)?:/iu.test(line)))) return 'karar bekliyor'
-  const tail = lines.join('\n').split(/\n\s*\n/).slice(-2).join('\n').split('\n').filter(line => line.trim())
-  const ask = tail.find(line => ASKS.some(re => re.test(line)))
-  if (ask) return plain(ask) || 'yanıt senden adım bekliyor'
-  const last = tail.at(-1) ?? ''
-  return /\?[\s*_]*$/.test(last) ? plain(last) || 'yanıt cevap bekliyor' : null
 }
 
 // git's own answer for a folder outside any repository (English and Turkish git). Such a folder has no

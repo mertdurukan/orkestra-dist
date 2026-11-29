@@ -95,6 +95,12 @@ fixture injections are evidence for simulation only.
   tree is clean and no other session holds its write lock; otherwise the ref moves by
   compare-and-swap. A conflict, a dirty or locked default tree leaves it untouched. No push; no model
   call; the result is one user-only `systemMessage` line and a `turn_integration` task event.
+- ADR-0410/0411 (2026-11-29): `merge` is `off|default_branch|base_branch`; `base_branch` targets the
+  branch the session branch was cut from (reflog creation entry; unknown: the work stays on its
+  branch). The target first follows its upstream (behind: fast-forward; diverged with nothing of its
+  own: replaced by it; diverged with own changes: nothing merged). The work is taken over only when
+  the final answer leaves the user nothing (`awaited.mts`, the status band's rule), by rebase and
+  fast-forward; commits already on a remote get a merge commit instead of being rewritten.
 
 ## Proven done removed (ADR-0369, 2026-11-26)
 

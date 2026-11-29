@@ -24,8 +24,9 @@ const fields: Record<string,string[]> = {
 };
 export const MODES=['control','monitor'];
 // Local integration at turn end (ADR-0380): `commit: turn` commits the session's work tree on its own
-// branch, `merge: default_branch` then brings that branch into the default branch locally. No push.
-export const INTEGRATION: Record<string,string[]>={commit:['off','turn'],merge:['off','default_branch']};
+// branch, `merge: default_branch` then brings that branch into the default branch locally, `base_branch`
+// into the branch it was cut from (ADR-0411). No push.
+export const INTEGRATION: Record<string,string[]>={commit:['off','turn'],merge:['off','default_branch','base_branch']};
 export const LANGUAGES=['tr','en'];
 // Model defaults per platform (ADR-0403): `model` is the main agent's default; on Claude Code `effort`
 // is the default and the ceiling of the main agent and its subagents, `subagent_model` the subagents' default.
