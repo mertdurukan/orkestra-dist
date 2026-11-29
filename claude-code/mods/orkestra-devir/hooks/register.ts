@@ -69,6 +69,14 @@ async function handoff($: any, trigger: string) {
       // opened, and takes it in the user's next (live 27.11.2026). A started one never is. The timer
       // retries a refused one at most RETRIES times.
       const prior = JSON.parse(await $.fs.read(taken)) as { state?: string; taken?: string; attempts?: object[]; task_id?: string }
+      // An archive the app refused while this chat had live work is tried again once it may be idle:
+      // at a turn end or on the timer, never in a prompt (its own turn is the live work).
+      if (prior.state === 'archive_pending') {
+        if (trigger !== 'turn' && trigger !== 'timer') return
+        entry = prior
+        await archive($, request, log)
+        return
+      }
       if (prior.state === 'proposed') {
         // A card the user clicked opened the successor: its prompt hook wrote its key to the record.
         entry = prior
@@ -128,7 +136,7 @@ async function handoff($: any, trigger: string) {
       $.ui.toast(`Orkestra: yeni oturum açılamadı (${text(started).slice(0, 160)}). Devir metni sohbette.`)
       return
     }
-    await log({ state: 'started' })
+    await log({ state: 'started', successor_id: /\blocal_[0-9a-f-]{36}\b/.exec(text(started))?.[0] })
     $.ui.toast(`Orkestra: yeni oturum açıldı: ${request.name}`)
     await archive($, request, log)
   } catch (error) {
@@ -140,19 +148,54 @@ async function handoff($: any, trigger: string) {
   }
 }
 
-// Archive this chat once its successor runs; not after a failed commit (its work is only here).
+// The app's refusal of an archive while the chat has live work (an agent run, a queued message, …).
+const LIVE_WORK = /still has live work|still working|mid-turn/i
+
+// The successor is a side session of this chat, so the app tells this chat when its turns end (each a
+// turn here, and archiving refused while it runs) and archives it along with this chat once it is idle
+// (live 29.11.2026). Detached, it lives on its own. Its id comes from the start's answer, else from the
+// family listing: the row this chat started under the handoff's name. A failed detach is only written down.
+async function detach($: any, request: Request, log: (extra: object) => Promise<void>, known?: string) {
+  let id = known
+  if (!id) {
+    const self = await ownId($)
+    const listed = self ? await call($, 'ccd_session_mgmt', 'list_sessions', { linked: true, limit: 50 }) : null
+    try {
+      const rows = listed && !listed.isError ? JSON.parse(text(listed)) as (Linked & { title?: string })[] : []
+      id = rows.find(row => row.startedBy === self && row.title === request.name && !row.isArchived)?.sessionId
+    } catch { id = undefined }
+  }
+  if (!id) { await log({ detached: false, detach_result: 'ardıl oturum bulunamadı' }); return }
+  const done = await call($, 'ccd_session_mgmt', 'detach_session', { session_id: id })
+  await log({ successor_id: id, detached: !done.isError, detach_result: text(done).slice(0, 600) })
+}
+
+// Archive this chat once its successor runs; not after a failed commit (its work is only here). The
+// successor is detached first. Refused for live work, it waits as `archive_pending` for the next turn
+// end or timer look; live 29.11.2026 the successor's turn-end note opened a turn here and the archive,
+// tried inside that turn, was refused and never tried again.
 async function archive($: any, request: Request, log: (extra: object) => Promise<void>) {
   if (!request.archive) {
     await log({ archived: false, archive_result: 'commit başarısız: arşivlenmedi' })
     $.ui.toast('Orkestra: commit başarısız olduğu için bu oturum arşivlenmedi.')
     return
   }
+  const prior = await recorded($, request)
+  if (!prior.detached) await detach($, request, log, prior.successor_id)
   const archived = await call($, 'ccd_session_mgmt', 'archive_session', {
     session_id: 'self', reason: `Orkestra devri: ${request.name} oturumunda devam ediyor`,
   })
-  await log({ state: archived.isError ? 'started' : 'archived', archived: !archived.isError, archive_result: text(archived).slice(0, 600) })
+  const pending = !!archived.isError && LIVE_WORK.test(text(archived))
+  await log({ state: !archived.isError ? 'archived' : pending ? 'archive_pending' : 'started', archived: !archived.isError, archive_result: text(archived).slice(0, 600) })
   // Live 29.11.2026: a pinned chat is kept by the app; only the record said so.
-  if (archived.isError) $.ui.toast(`Orkestra: devir ${request.name} oturumunda sürüyor; bu sohbet arşivlenemedi (${text(archived).slice(0, 160)})`)
+  if (archived.isError && !pending) $.ui.toast(`Orkestra: devir ${request.name} oturumunda sürüyor; bu sohbet arşivlenemedi (${text(archived).slice(0, 160)})`)
+}
+
+async function recorded($: any, request: Request): Promise<{ detached?: boolean; successor_id?: string }> {
+  try {
+    const taken = (await requestPath($)).replace(/\.json$/, '.taken.json')
+    return await $.fs.exists(taken) ? JSON.parse(await $.fs.read(taken)) : {}
+  } catch { return {} }
 }
 
 // The status band above the prompt: the context fill and one state, so a glance answers "is work
@@ -427,7 +470,7 @@ async function refresh($: any, working = false, withLinked = true): Promise<void
     let handedOff = false
     try {
       const taken = (await requestPath($)).replace(/\.json$/, '.taken.json')
-      if (await $.fs.exists(taken)) handedOff = ['started', 'archived'].includes(JSON.parse(await $.fs.read(taken)).state)
+      if (await $.fs.exists(taken)) handedOff = ['started', 'archive_pending', 'archived'].includes(JSON.parse(await $.fs.read(taken)).state)
     } catch { /* no record: no handoff */ }
     const next: Band = { ...prior, ...linked, context: usage.context.percent ?? null, agents, handedOff }
     // Waiting on started chats ends when none of them is left, running or idle.

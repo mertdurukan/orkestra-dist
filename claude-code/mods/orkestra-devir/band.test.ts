@@ -24,6 +24,8 @@ type World ={
   starts?: string[]; refuseStart?: string
   // `archive_session` answers with this error (a pinned chat the app keeps).
   refuseArchive?: string
+  // The direct start's answer names this session id; `detached` collects detach_session's targets.
+  startedId?: string; detached?: string[]
   // The transcript's newest rows, as `$.session.messages` returns them.
   messages?: { role: 'user' | 'assistant'; text: string; toolUses: object[] }[]
 }
@@ -74,6 +76,8 @@ function engine(on: any, world: World) {
     if (e.tool === 'start_session' && world.refuse && e.args?.initiation !== 'own_initiative') return { value: { isError: true, content: [{ type: 'text', text: world.refuse }] } }
     if (e.tool === 'start_session' && e.args?.initiation === 'own_initiative')
       return { value: { content: [{ type: 'text', text: 'Proposed (task_id: task_ab12cd34)' }] } }
+    if (e.tool === 'start_session' && world.startedId) return { value: { content: [{ type: 'text', text: `Started (session ${world.startedId})` }] } }
+    if (e.tool === 'detach_session') world.detached?.push(e.args?.session_id)
     if (e.tool === 'dismiss_task') return { value: { content: [{ type: 'text', text: world.dismiss ?? 'Withdrawn.' }] } }
     if (e.tool === 'archive_session' && world.refuseArchive) return { value: { isError: true, content: [{ type: 'text', text: world.refuseArchive }] } }
     if (e.tool === 'get_session') return { value: { content: [{ type: 'text', text: JSON.stringify({ sessionId: 'local_self' }) }] } }
@@ -701,4 +705,54 @@ test('proposals: a refused direct start leaves the card until the user\'s next p
   await $.prompt.submit({ text: 'başka' } as any)
   await $.tool.call({ tool: START, initiation: 'own_initiative', title: 'b', prompt: 'p' } as any)
   expect(world.starts).toEqual(['user_asked', 'own_initiative', 'user_asked'])
+})
+
+const LIVE_REFUSAL = 'Session self was not archived: it still has live work (an agent run, a Remote Control client, a queued message or a background task).'
+const SUCCESSOR = 'local_11111111-2222-3333-4444-555555555555'
+
+test('handoff: the successor is detached before this chat is archived', async ($, on) => {
+  const world = { ...cardWorld(), refuse: undefined, startedId: SUCCESSOR, detached: [] as string[] }
+  const clock = engine(on, world)
+  await $.session.start({ cwd: 'C:/w' } as any)
+  await $.prompt.submit({ text: 'devam' } as any)
+  await clock.settle()
+  expect(world.detached).toEqual([SUCCESSOR])
+  expect(world.calls!.indexOf('detach_session')).toBeLessThan(world.calls!.indexOf('archive_session'))
+  expect(JSON.parse(world.files![TAKEN])).toMatchObject({ state: 'archived', successor_id: SUCCESSOR, detached: true })
+})
+
+test('handoff: a card successor is found in the family listing by its name and detached', async ($, on) => {
+  const world = { ...cardWorld(), detached: [] as string[], linked: [
+    { sessionId: 'local_other', isRunning: true, startedBy: 'local_self', title: 'Başka iş' },
+    { sessionId: SUCCESSOR, isRunning: true, startedBy: 'local_self', title: 'İş_01' },
+  ] }
+  const clock = engine(on, world)
+  await $.session.start({ cwd: 'C:/w' } as any)
+  await $.prompt.submit(NOTIFY)
+  await clock.settle()
+  world.files![RECORD] = JSON.stringify({ successor: 'k2' })
+  await clock.advance(30000)
+  expect(world.detached).toEqual([SUCCESSOR])
+  expect(JSON.parse(world.files![TAKEN]).state).toBe('archived')
+})
+
+test('handoff: an archive refused for live work waits and is tried again at the turn end, silently', async ($, on) => {
+  const world = { ...cardWorld(), refuse: undefined, startedId: SUCCESSOR, detached: [] as string[], toasts: [] as string[], refuseArchive: LIVE_REFUSAL }
+  const clock = engine(on, world)
+  await $.session.start({ cwd: 'C:/w' } as any)
+  await $.prompt.submit({ text: 'devam' } as any)
+  await clock.settle()
+  expect(JSON.parse(world.files![TAKEN])).toMatchObject({ state: 'archive_pending', archived: false })
+  expect(world.toasts.some(t => t.includes('arşivlenemedi'))).toBe(false)
+  // A prompt is its own live turn: no retry there.
+  const before = world.calls!.filter(c => c === 'archive_session').length
+  await $.prompt.submit(NOTIFY)
+  await clock.settle()
+  expect(world.calls!.filter(c => c === 'archive_session').length).toBe(before)
+  world.refuseArchive = undefined
+  await $.turn.complete(END)
+  await clock.settle()
+  expect(JSON.parse(world.files![TAKEN]).state).toBe('archived')
+  expect(world.detached).toEqual([SUCCESSOR])
+  expect(world.calls!.filter(c => c === 'start_session').length).toBe(1)
 })
