@@ -1,0 +1,333 @@
+// Context handoff (ADR-0367). The handoff point is a cost comparison in absolute tokens, not a share
+// of the window: every model call re-reads the whole context, so what a call costs depends on the
+// tokens in it, whatever the window size. The handoff document is built from the task store, the
+// transcript and git, so writing it opens no model call.
+import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {spawn, spawnSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {limitMode, redact, type Store} from './state.mts';
+import {commitWorkspace, type CommitResult, type Open, type OpenState} from './successor.mts';
+
+// Prices come from the model profile table (`models.mts`, `models.json`), in cache-read tokens.
+// Calibrated by the live C10 dose-response (ADR-0367 revision 8, Sonnet 5.5, 12 bases of 50k-400k,
+// handoff-dose-claude.json): base: median context of a successor call (33.9k); shared: the system
+// prefix a new session reads from the cache instead of writing it (first call 33.4k, written 16.2k);
+// calls_per_criterion and min_calls: the work took 3-6 calls (median 4) for four criteria, the
+// earlier one-criterion C10 task 5, so the open work is max(min_calls, open criteria); ceiling: the
+// continued chat kept 12/12 acceptance up to 400k; floor: below it a handoff never pays for the lost
+// conversation; margin: handoff must win by 5% (revision 1).
+export const DEFAULTS = {base: 34000, shared: 17000, calls_per_criterion: 1, min_calls: 4, ceiling: 400000, floor: 100000, margin: 1.05};
+// Share of the window where the platform's own compaction is near; the ceiling never passes it.
+export const WINDOW_SHARE = 0.85;
+// The platform compacts on its own window, not the model's: Claude Code Desktop compacted 1M-window
+// Opus/Sonnet chats at ~245k (561 auto compactions, 14 days to 27.11.2026, p10 233k, p50 245.7k), so the
+// ceiling taken from 1M (400k) never came before it, and Fable (cost crossover 389k with the 1h cache)
+// always compacted. The context before each auto compaction is kept per platform under root state; the
+// median of the last 21, once three exist, is the window the decision uses (`decisionWindow`).
+const COMPACTIONS = (root: string) => join(root, 'state', 'compactions-v1.json');
+export function noteCompactions(root: string, platform: string, contexts: number[]) {
+  const values = contexts.filter(n => Number.isSafeInteger(n) && n > 0);
+  if (!values.length) return;
+  let rows: Record<string, number[]> = {};
+  try { rows = JSON.parse(readFileSync(COMPACTIONS(root), 'utf8')); } catch { rows = {}; }
+  rows[platform] = [...(Array.isArray(rows[platform]) ? rows[platform] : []), ...values].slice(-21);
+  try { mkdirSync(join(root, 'state'), {recursive: true}); writeFileSync(COMPACTIONS(root), JSON.stringify(rows)); } catch { /* not measured */ }
+}
+export function compactionPoint(root: string, platform: string): number | null {
+  let values: number[] = [];
+  try { values = JSON.parse(readFileSync(COMPACTIONS(root), 'utf8'))[platform] ?? []; } catch { return null; }
+  values = values.filter(n => Number.isFinite(n) && n > 0).sort((a, b) => a - b);
+  return values.length >= 3 ? values[Math.floor(values.length / 2)] : null;
+}
+export const decisionWindow = (root: string, platform: string, window: number) =>
+  Math.min(window, compactionPoint(root, platform) ?? Infinity);
+export const DOCUMENT_CHARS = 24000;
+
+// `turns` > 0: the platform's own turn cap for the headless successor (ADR-0358); only Claude Code has one here.
+export const LAUNCH: Record<string, (name: string, prompt: string, turns?: number) => string[]> = {
+  'claude-code': (name, prompt, turns = 0) => ['claude', '-n', name, ...(turns > 0 ? ['--max-turns', String(turns)] : []), '-p', prompt],
+  cursor: (_name, prompt) => ['cursor-agent', '-p', prompt],
+  antigravity: (_name, prompt) => ['agy', '-p', prompt],
+};
+
+// Successor chat name: `Plan` → `Plan_01`, `Plan_01` → `Plan_02` (ADR-0346 sequence).
+export function nextName(name: string) {
+  const base = name.trim() || 'devir';
+  const match = /^(.*)_(\d{2,})$/.exec(base);
+  if (!match) return base + '_01';
+  return match[1] + '_' + String(Number(match[2]) + 1).padStart(match[2].length, '0');
+}
+
+// Windows: spawn without a shell finds only `.exe`/`.com` on PATH, and npm installs the CLIs as
+// `.cmd` shims (live smoke 2026-11-26: `claude` → ENOENT, the successor never started). An npm shim
+// names its executable as `%dp0%\…\x.exe`; a `.cmd` without one cannot take a multi-line prompt.
+export function resolveCommand(name: string, env: NodeJS.ProcessEnv = process.env, platform = process.platform): string | null {
+  if (platform !== 'win32' || /[\\/]/.test(name)) return name;
+  const dirs = String(env.PATH ?? env.Path ?? '').split(';').filter(Boolean);
+  for (const dir of dirs) for (const ext of ['.exe', '.com']) if (existsSync(join(dir, name + ext))) return join(dir, name + ext);
+  for (const dir of dirs) {
+    const shim = join(dir, name + '.cmd');
+    if (!existsSync(shim)) continue;
+    const match = /%~?dp0%?\\([^"\r\n]+?\.exe)"/i.exec(readFileSync(shim, 'utf8'));
+    if (match && existsSync(join(dir, match[1]))) return join(dir, match[1]);
+  }
+  return null;
+}
+// Returns false when the command cannot be started, so the record says `manual` instead of `started`.
+export type Launch = (argv: string[]) => boolean | void;
+export function detachedLaunch(argv: string[]) {
+  const command = resolveCommand(argv[0]);
+  if (!command) return false;
+  const child = spawn(command, argv.slice(1), {detached: true, stdio: 'ignore', windowsHide: true});
+  child.on('error', () => {});
+  child.unref();
+  return true;
+}
+
+// Calibration: `handoff.json` in the store directory overrides the defaults; the successor base is
+// the median of the measured `handoff_base` events once three exist.
+export function calibration(store: Store) {
+  let file: Record<string, number> = {};
+  try {
+    const path = join(store.directory, 'handoff.json');
+    if (existsSync(path)) file = JSON.parse(readFileSync(path, 'utf8'));
+  } catch { file = {}; }
+  const values = {...DEFAULTS};
+  for (const key of Object.keys(DEFAULTS) as (keyof typeof DEFAULTS)[])
+    if (Number.isFinite(file[key]) && file[key] > 0) values[key] = file[key];
+  const measured = store.recent('handoff_base', 21).map(row => Number(row.context)).filter(n => n > 0).sort((a, b) => a - b);
+  if (measured.length >= 3 && !Number.isFinite(file.base)) values.base = measured[Math.floor(measured.length / 2)];
+  return values;
+}
+
+// Model calls the open work still needs: at least `minimum`, one per criterion beyond that (C10 r8:
+// the work took about four calls whatever the criteria count). There is no per-criterion proof any
+// more (ADR-0369), so every criterion of an open task counts.
+export function remainingCalls(task: {criteria: string[]; status?: string}, perCriterion: number,
+  minimum: number = DEFAULTS.min_calls) {
+  if (task.status && task.status !== 'open') return 0;
+  return task.criteria.length > 0 ? Math.max(minimum, task.criteria.length * perCriterion) : 0;
+}
+
+// user: the user asked for the handoff (`takeover` / `handoff`, ADR-0387); the cost rule did not decide.
+export type Decision = {choice: 'continue' | 'handoff'; reason: 'done' | 'floor' | 'ceiling' | 'cost' | 'cheaper' | 'unpriced' | 'user';
+  context: number; ceiling: number; remaining: number; continue_units: number; handoff_units: number; cold: boolean};
+// Continue: N calls over context C (the first one writes C to the cache again when it went cold).
+// Handoff: the successor writes its base B once and reads it on the other calls.
+// write: cache-write price in cache-read tokens (`writeUnits`); null or missing: the model is unpriced and
+// only the quality ceiling decides (no cost is guessed).
+// remaining null: the work left is unknown (no task, or a finished task and a new request); it counts
+// as the measured minimum work, `min_calls` (revision 9: with the ceiling alone a chat went on to 400k,
+// where continuing cost 10x the handoff at 192k already, P3-KANIT p11).
+export function decideHandoff(input: {context: number; window: number; remaining: number | null; cold?: boolean;
+  base?: number; shared?: number; ceiling?: number; floor?: number; margin?: number; min_calls?: number; write?: number | null}): Decision {
+  const C = input.context, N = input.remaining ?? (input.min_calls ?? DEFAULTS.min_calls);
+  const cold = !!input.cold, B = input.base ?? DEFAULTS.base, W = input.write ?? null;
+  // The system prefix stays cached across sessions of one setup: a first call writes only the rest.
+  const S = Math.max(0, Math.min(input.shared ?? DEFAULTS.shared, B, C));
+  const ceiling = Math.min(input.ceiling ?? DEFAULTS.ceiling, Math.floor(input.window * WINDOW_SHARE));
+  const continueUnits = N <= 0 || W === null ? 0 : (cold ? (C - S) * W + S + (N - 1) * C : N * C);
+  const handoffUnits = N <= 0 || W === null ? 0 : (B - S) * W + S + (N - 1) * B;
+  const result = (choice: Decision['choice'], reason: Decision['reason']): Decision =>
+    ({choice, reason, context: C, ceiling, remaining: N, continue_units: continueUnits, handoff_units: handoffUnits, cold});
+  if (!(N > 0) || !Number.isFinite(C)) return result('continue', 'done');
+  if (C >= ceiling) return result('handoff', 'ceiling');
+  // A cold cache makes the next call rewrite all of C, so the floor halves there.
+  const floor = (input.floor ?? DEFAULTS.floor) / (cold ? 2 : 1);
+  if (C < Math.min(floor, ceiling)) return result('continue', 'floor');
+  if (W === null) return result('continue', 'unpriced');
+  return handoffUnits * (input.margin ?? DEFAULTS.margin) < continueUnits ? result('handoff', 'cost') : result('continue', 'cheaper');
+}
+
+// ---- document --------------------------------------------------------------------------------
+type Bag = Record<string, any>;
+const clip = (text: string, max: number) => text.length > max ? text.slice(0, max) + ' […]' : text;
+const textOf = (content: unknown): string => typeof content === 'string' ? content
+  : Array.isArray(content) ? content.filter((part: Bag) => part?.type === 'text' && typeof part.text === 'string').map((part: Bag) => part.text).join('\n') : '';
+const clean = (text: string) => text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim();
+// User requests verbatim (the goal, constraints and decisions live there) and the last answers.
+export function conversation(transcript: string | undefined) {
+  const users: string[] = [], answers: string[] = [];
+  if (!transcript || !existsSync(transcript)) return {users, answers};
+  for (const line of readFileSync(transcript, 'utf8').split('\n')) {
+    if (!line.trim()) continue;
+    let entry: Bag;
+    try { entry = JSON.parse(line); } catch { continue; }
+    if (entry?.isMeta || entry?.isSidechain) continue;
+    const role = entry?.type ?? entry?.role;
+    const text = clean(textOf(entry?.message?.content ?? entry?.content));
+    if (!text || text.startsWith('<command-') || text.startsWith('<local-command')) continue;
+    if (role === 'user') users.push(text);
+    else if (role === 'assistant' && text.length > 40) answers.push(text);
+  }
+  return {users, answers};
+}
+function changed(workspace: string, base: string | null | undefined) {
+  const run = (args: string[]) => spawnSync('git', args, {cwd: workspace, encoding: 'utf8', windowsHide: true, timeout: 10000});
+  const status = run(['status', '--porcelain']);
+  const lines = status.status === 0 ? status.stdout.split('\n').filter(Boolean) : [];
+  const committed = base ? run(['diff', '--name-only', base, 'HEAD']) : null;
+  return {status: lines.slice(0, 60), committed: committed?.status === 0 ? committed.stdout.split('\n').filter(Boolean).slice(0, 60) : []};
+}
+// User requests share REQUEST_CHARS. Every request is kept while each gets at least REQUEST_MIN; a
+// request over its share keeps its head and its tail, where pasted material ends in a note. The
+// first version kept the first two and the last eight, each cut at 1500 characters: the live C10
+// dose-response lost a decision from turn 3 and one after 1500 characters on every dose (ADR-0367 r8).
+export const REQUEST_CHARS = 14000, REQUEST_MIN = 400;
+const headTail = (text: string, max: number) => text.length <= max ? text
+  : text.slice(0, Math.ceil(max * 2 / 3)) + ' […] ' + text.slice(text.length - Math.floor(max / 3));
+export function keepRequests(users: string[], budget = REQUEST_CHARS): [number, string][] {
+  let numbered = users.map((text, index) => [index + 1, text] as [number, string]);
+  const fit = Math.max(3, Math.floor(budget / REQUEST_MIN));
+  if (numbered.length > fit) numbered = [...numbered.slice(0, 2), ...numbered.slice(-(fit - 2))];
+  // Short requests keep their full text; the rest of the budget is split among the long ones.
+  let left = budget, open = numbered.length;
+  const shares = new Map<number, number>();
+  for (const [number, text] of [...numbered].sort((a, b) => a[1].length - b[1].length)) {
+    const share = Math.floor(left / open);
+    const take = Math.min(text.length, share);
+    shares.set(number, take); left -= take; open -= 1;
+  }
+  return numbered.map(([number, text]) => [number, headTail(text, Math.max(REQUEST_MIN, shares.get(number)!))]);
+}
+// task null: a chat without an open task (revision 3); the document carries the requests verbatim,
+// the last answers and git only. finished: the task this chat completed, named for reference.
+export function handoffDocument(input: {task: Bag | null; archive: string; transcript?: string; workspace: string;
+  prompt?: string; finished?: Bag | null; commit?: CommitResult}) {
+  const {task} = input;
+  const {users, answers} = conversation(input.transcript);
+  const kept = keepRequests(users);
+  const files = changed(input.workspace, task?.base_commit);
+  const pending = input.prompt ? ['', '## Pending user request', clip(input.prompt, 4000)] : [];
+  const commit = input.commit?.state === 'committed' ? [`- handoff commit: ${input.commit.head} (${input.commit.branch ?? 'no branch'})`]
+    : input.commit?.state === 'failed' ? ['- handoff commit failed: ' + input.commit.error] : [];
+  const tree = ['', '## Files', ...commit, ...(files.status.length ? files.status.map(line => '- ' + line) : ['- working tree clean'])];
+  const requests = ['', '## User requests (verbatim)',
+    ...(kept.length ? kept.map(([number, text]) => `### ${number}\n${text}`) : ['- no transcript'])];
+  const last = answers.length ? ['', '## Last answers', ...answers.slice(-2).map(text => clip(text, 2500))] : [];
+  // Tool outputs live only in the transcript: a decision read from a file deleted later was lost on
+  // every handoff of the live run (ADR-0367 r11). The path costs a line; the successor searches it on need.
+  const earlier = input.transcript && existsSync(input.transcript) ? ['', '## Earlier chat',
+    `Tool outputs and older answers are not in this document; the full previous chat is ${input.transcript}. `
+    + 'When a request refers to material missing here (a file read, a command or query result, an agreed proposal), search that file for it.'] : [];
+  if (!task) {
+    const done = input.finished;
+    return clip(redact([
+      '# Handoff: previous chat', '',
+      'No open task' + (done ? `; finished task: ${done.short || done.id} — ${done.title}` : '') + '.',
+      'This document replaces the previous chat; the user requests below are verbatim and still apply.', '',
+      '## First move', input.prompt ? 'Answer the pending request; earlier requests are context.'
+        : 'Check whether the last user request was fulfilled.',
+      ...pending, ...earlier, ...tree, ...requests, ...last,
+    ].join('\n')), DOCUMENT_CHARS);
+  }
+  const criteria = (task.criteria as string[]).map((criterion, index) => (index + 1) + '. ' + criterion);
+  const summary = Object.entries(task.summary ?? {}).filter(([, value]) => String(value ?? '').trim())
+    .map(([key, value]) => '- ' + key + ': ' + clip(String(value), 600));
+  const parts = [
+    `# Handoff: ${task.short ?? task.id} — ${task.title}`, '',
+    `Task: ${task.id} · status ${task.status}/${task.phase} · archive: ${input.archive}`,
+    'This document replaces the previous chat; the user requests below are verbatim and still apply.', '',
+    '## First move', task.status === 'open' ? 'Complete the criteria in order: ' + (task.criteria as string[]).join(' | ') : 'Task closed; answer the pending request.',
+    ...pending, ...earlier,
+    '', '## Criteria', ...criteria,
+    ...(summary.length ? ['', '## Summary', ...summary] : []),
+    ...(task.checkpoint ? ['', '## Checkpoint', String(task.checkpoint)] : []),
+    ...tree,
+    ...(files.committed.length ? ['- committed since task start: ' +files.committed.join(', ')] : []),
+    ...requests, ...last,
+  ];
+  return clip(redact(parts.join('\n')), DOCUMENT_CHARS);
+}
+
+// ---- records ---------------------------------------------------------------------------------
+export const sessionKey = (session: string) => createHash('sha256').update(session).digest('hex').slice(0, 16);
+export type HandoffRecord = {task: string; from_session: string; name: string; archive: string; document: string;
+  prompt: string; old_session: 'archived' | 'resumed'; launch: 'started' | 'manual'; reason: string; context: number;
+  at: string; successor?: string;
+  // ADR-0374: the commit before the handoff, how the successor was opened, whether this chat was archived.
+  commit?: CommitResult; opened?: OpenState; archived?: boolean; open_error?: string};
+// Records live in the project store (`state/<platform>/<project>/handoffs`); a chat outside every
+// device.yaml project has no store, so its records go to `state/handoffs/<platform>` (revision 3).
+// A record is looked up in both; `directory` is where it was found.
+export type FoundRecord = HandoffRecord & {directory: string};
+export const handoffDirectory = (root: string, platform: string, store: Store | null) =>
+  store ? join(store.directory, 'handoffs') : join(root, 'state', 'handoffs', platform);
+export function readRecord(directories: string[], key: string): FoundRecord | null {
+  if (!/^[0-9a-f]{16}$/.test(key)) return null;
+  for (const directory of directories) {
+    const path = join(directory, key + '.json');
+    try { if (existsSync(path)) return {...JSON.parse(readFileSync(path, 'utf8')), directory}; } catch { /* next directory */ }
+  }
+  return null;
+}
+export function writeRecord(record: FoundRecord, key: string) {
+  const {directory, ...rest} = record;
+  writeFileSync(join(directory, key + '.json'), JSON.stringify(rest, null, 2));
+}
+// The line the successor starts with; the prompt hook finds the record by its key and puts the
+// document into the successor's context, so the successor reads no file for it.
+export const MARKER = /Devir anahtarı: ([0-9a-f]{16})/;
+export function successorPrompt(record: Pick<HandoffRecord, 'task' | 'document'>, key: string, pending?: string) {
+  return `Devir anahtarı: ${key}\n` + (record.task ? `Görev ${record.task} önceki sohbetten devralındı` : 'Önceki sohbet devralındı')
+    + `; belge: ${record.document}`
+    + (pending ? '\n\n' + clip(pending, 4000) : '');
+}
+
+// Archive the task, write the document and the record once per session; a headless session starts
+// its successor itself, an interactive one is moved by the user (the old chat is locked).
+// taskId null: a chat without an open task (revision 3): no archive and no task event, the record
+// carries the decision; without a store the record goes under root `state/handoffs/<platform>`.
+export function performHandoff(input: {store: Store | null; taskId: string | null; session: string; decision: Decision;
+  workspace: string; transcript?: string; name?: string; headless: boolean; launch?: Launch; pending?: string;
+  root: string; platform: string; finished?: Bag | null;
+  // ADR-0374: commit the tree first (off only in tests that need an untouched tree); open: the successor
+  // opener for an interactive chat (absent: the paste text only); entry: Claude Code's entry point.
+  commit?: boolean; open?: Open; entry?: string; model?: string; env?: Bag;
+  // cwd: the session's own folder (a worktree of the project, live 27.11.2026); the commit and the
+  // successor go there, the project workspace only names the project.
+  cwd?: string}) {
+  const {store, taskId, session, decision} = input;
+  const key = sessionKey(session);
+  const directory = handoffDirectory(input.root, input.platform, store);
+  const existing = readRecord([directory], key);
+  if (existing) return {key, record: existing, created: false};
+  mkdirSync(directory, {recursive: true});
+  const task = taskId && store ? store.task(taskId) : null;
+  const archive = task && store ? store.archive(task.id, 'devir') : {path: '-'};
+  const documentPath = join(directory, key + '.md');
+  const name = nextName(input.name ?? task?.title ?? '');
+  const tree = input.cwd || input.workspace;
+  const commit = input.commit === false ? undefined : commitWorkspace(tree, name);
+  writeFileSync(documentPath, handoffDocument({task, archive: archive.path, transcript: input.transcript,
+    workspace: input.workspace, prompt: input.pending, finished: input.finished, commit}));
+  const record: HandoffRecord = {task: task?.id ?? '', from_session: key, name, archive: archive.path,
+    document: documentPath, prompt: '', old_session: 'archived', launch: input.headless ? 'started' : 'manual',
+    reason: decision.reason, context: decision.context, at: new Date().toISOString(), ...(commit ? {commit} : {})};
+  record.prompt = successorPrompt(record, key, input.pending);
+  writeFileSync(join(directory, key + '.json'), JSON.stringify(record, null, 2), {flag: 'wx'});
+  const turns = task && limitMode(task, 'turn_calls') === 'enforce' ? Number(task.limits?.turn_calls ?? 0) : 0;
+  if (input.headless && (input.launch ?? detachedLaunch)(LAUNCH[input.platform](record.name, record.prompt, turns)) === false) {
+    record.launch = 'manual';
+    writeRecord({...record, directory}, key);
+  }
+  // An interactive chat: the hook opens the successor itself (ADR-0374). The marker line alone carries
+  // the work (the prompt hook injects the document); the old chat is archived only after a good commit.
+  if (!input.headless && input.open) {
+    let opened;
+    try {
+      opened = input.open({platform: input.platform, entry: input.entry, session, key, name, prompt: successorPrompt(record, key),
+        workspace: tree, root: input.root, archive: commit?.state !== 'failed', branch: commit?.branch, model: input.model, env: input.env,
+        record: join(directory, key + '.json')});
+    } catch (error) { opened = {state: 'manual' as const, archived: false, error: error instanceof Error ? error.message : 'open failed'}; }
+    record.opened = opened.state;
+    record.archived = opened.archived;
+    if (opened.error) record.open_error = opened.error.slice(0, 300);
+    writeRecord({...record, directory}, key);
+  }
+  if (task && store) store.event(task.id, 'handoff', {reason: decision.reason, context: decision.context, remaining: decision.remaining,
+    cold: decision.cold, continue_units: decision.continue_units, handoff_units: decision.handoff_units, launch: record.launch,
+    commit: commit?.state ?? 'off', opened: record.opened ?? 'off', archived: !!record.archived});
+  return {key, record: {...record, directory} as FoundRecord, created: true};
+}

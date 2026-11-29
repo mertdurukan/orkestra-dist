@@ -1,0 +1,49 @@
+# Ayarlar
+
+İlk kurulumda paket kökünden `node launcher.mjs --surface cli init`
+çalıştırın. Ayarlar kullanıcı klasöründeki
+`.orkestra/config/orchestrator.yaml` dosyasında saklanır
+(Windows `%USERPROFILE%`, macOS ve Linux `~`). `settings` tam konumu gösterir.
+
+**Ayar sayfası.** Kurulumdan sonraki ilk oturumda masaüstüne `Orkestra Ayarları`
+kısayolu konur (Windows `.cmd`, macOS `.command`, Linux `.desktop`). Çift tıklayınca
+tarayıcıda tek sayfa açılır: bütün ayar dosyaları düz metin olarak görünür, Kaydet
+dosyayı ürünün kurallarıyla kontrol eder (hatalıysa satırı söyler, yazmaz) ve ardından
+`doctor` sonucunu gösterir. Sayfa yalnız bu bilgisayardan (`127.0.0.1`) ve açılış
+bağlantısındaki tek kullanımlık anahtarla açılır; sayfa ya da pencere kapanınca servis
+durur. Aynı sayfa `settings --open` (paket) ya da `node cli.mts settings-ui` ile açılır.
+Kısayolu silerseniz geri gelmez; yeniden oluşturmak için `settings-ui --shortcut`.
+
+**Ayar klasörünün yeri.** Varsayılan `.orkestra` kullanıcı klasöründedir.
+Başka bir klasör ayar sayfasındaki "Ayar klasörü" bölümünden ya da
+`settings-location KLASÖR` (önce dener) / `settings-location KLASÖR --apply` ile seçilir.
+Ayarlar ve görev kayıtları kopyalanır (açık SQLite veritabanları tutarlı kopyalanır),
+eski klasör silinmez. Varsayılan klasörde yalnız `location.json` kalır ve yeni yeri
+gösterir; ortam değişkeni değil dosya, çünkü Dock'tan ya da Başlat menüsünden açılan
+uygulamalar kabuk ortam değişkenlerini görmez. Yeni klasör bir git deposunun ya da
+`device.yaml`'daki bir çalışma klasörünün içinde olamaz, onları içeremez. Varsayılana
+dönmek için aynı komut varsayılan klasörle çalıştırılır.
+Örnek ayar ve JSON Schema paket kökündeki `examples` ve `schemas` dizinlerindedir.
+
+Yerel çalışma alanı ve bağlantı eşlemeleri komşu `device.yaml` dosyasına aittir.
+Eksik dosya ya da alan yerleşik varsayılan profile düşer (dış yazma kapalı).
+Kimlik değerleri yapılandırmaya yazılmaz; yapılandırmada yalnız cihazda tanımlı
+bağlantı referansı bulunur. Değer kullanıcı dizinindeki `~/.orkestra/credentials`
+klasöründe ya da Windows Kimlik Bilgisi Yöneticisi'nde durur.
+
+Yeni projeler `control` modda başlar (varsayılan). Profilde isteğe bağlı
+`allowed_models` modelleri sınırlar (listede olmayan model hiçbir araç çalıştıramaz; Cursor'un
+`[context=…]` eki yok sayılır). `models` platform başına varsayılan modeli verir (ADR-0403):
+`claude-code` için `model`, `effort` (low…max; aynı zamanda ana ajan ve alt ajanların tavanı) ve
+`subagent_model`, `cursor` ve `antigravity` için `model`. `defaults` altındaki Claude Code değerleri
+oturum açılırken kullanıcının Claude `settings.json` dosyasına yazılır (sonraki oturumdan geçerli);
+Cursor ve Antigravity'deki farkı `doctor` gösterir; `language: tr|en` (varsayılan `tr`) çıktı
+dilidir: ajanın yanıtları (yerleşik teknik terimler İngilizce kalabilir) ve hook
+uyarı metinleri bu dilde yazılır. Genel değer `defaults.language` alanındadır
+(ayar sayfasında "Çıktı dili"); projenin kendi alanı onu geçersiz kılar. Tek alanı değiştirmek için
+`node product/cli.mts settings-set PROJE.ALAN DEĞER` kullanılır (doğrulamalı, atomik).
+Ajan bu komutu (ve `settings-import`, `settings-location`, `settings-ui`) yalnız
+kullanıcının o turdaki ayar isteğiyle çalıştırabilir; `config`, `state` ve
+`location.json` dosyalarına doğrudan yazamaz. Dosyayı kullanıcı elle
+düzenleyebilir. Etkin profili ve hedefleri görevden önce çekirdekten okuyun.
+Paket güncellemesi kullanıcı ayar dizininden ayrıdır.

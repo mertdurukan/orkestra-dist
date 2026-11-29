@@ -1,0 +1,576 @@
+import { expect, mock, test } from 'claude-code/testing'
+
+const BAND = { plugin: 'orkestra-devir', component: 'AbovePrompt', requestId: 'band' } as const
+const props = (isWorking = false) => ({
+  hasSurvey: false, isCollapsed: false, isWorking, maxRows: 10, bodyColumns: 120, scroll: { offset: 0, bodyRows: 10 },
+})
+
+const END = { answer: 'ok', reason: 'answer' } as any
+
+type World ={
+  dirty?: boolean; merged?: boolean; linked?: object[]
+  // The folder outside git, git failing otherwise, or a repository without `origin/main`.
+  repo?: 'none' | 'broken'; noOrigin?: boolean; agents?: object[]; calls?: string[]; git?: string[]; prompts?: any[]
+  // The commit button's git and model: what is staged, what the model answers, how `git commit` ends.
+  staged?: string[]; reply?: object; commitExit?: number; commits?: { argv: string[]; stdin?: string }[]
+  models?: any[]; writes?: { path: string; text: string }[]; toasts?: string[]
+  // Files by path (the handoff request and its record); `refuse` answers start_session with an error.
+  files?: Record<string, string>; refuse?: string; dismiss?: string
+  // The context fill the band shows, in percent (42 when unset).
+  percent?: number
+  // The model's own start_session calls: the initiation each reached the app with; `refuseStart`
+  // answers a direct start with an error.
+  starts?: string[]; refuseStart?: string
+}
+
+const slash = (path: string) => path.replace(/\\/g, '/')
+
+function engine(on: any, world: World) {
+  on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200000, tokens: 84000, percent: world.percent ?? 42 }, rateLimits: [] } }))
+  on('session.turns', () => ({ value: 3 }))
+  on('session.id', () => ({ value: 's1' }))
+  on('env.get', () => ({ value: 'C:/home' }))
+  // The engine hands paths on in the platform's form (backslashes on Windows).
+  on('fs.exists', (_: any, e: any) => ({ value: slash(e.path) in (world.files ?? {}) }))
+  on('fs.read', (_: any, e: any) => ({ value: world.files?.[slash(e.path)] ?? '' }))
+  on('agent.list', () => ({ value: world.agents ?? [] }))
+  on('process.run', (_: any, e: any) => {
+    const argv = e.argv as string[]
+    world.git?.push(argv[1])
+    if (argv[1] === 'status' && world.repo === 'none')
+      return { value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository (or any of the parent directories): .git\n' } }
+    if (argv[1] === 'status' && world.repo === 'broken')
+      return { value: { exitCode: 128, stdout: '', stderr: "fatal: detected dubious ownership in repository at 'C:/w'\n" } }
+    if (argv[1] === 'status') return { value: { exitCode: 0, stdout: world.dirty ? ' M a.ts\n' : '', stderr: '' } }
+    if (argv[1] === 'rev-parse' && argv.includes('--verify'))
+      return { value: { exitCode: world.noOrigin ? 1 : 0, stdout: '', stderr: '' } }
+    if (argv[1] === 'fetch') return { value: { exitCode: 0, stdout: '', stderr: '' } }
+    const ok = (stdout = '') => ({ value: { exitCode: 0, stdout, stderr: '' } })
+    if (argv[1] === 'branch') return ok('feature\n')
+    if (argv[1] === 'add' || argv[1] === 'reset') { world.commits?.push({ argv }); return ok() }
+    if (argv[1] === 'diff' && argv.includes('--name-only')) return ok((world.staged ?? []).join('\0'))
+    if (argv[1] === 'diff') return ok(argv.includes('--stat') ? ' a.ts | 2 +-' : '+const a = 2\n-const a = 1')
+    if (argv[1] === 'log') return ok('Durum bandı: eski konu\n')
+    if (argv[1] === 'rev-parse') return ok('abc1234\n')
+    if (argv[1] === 'commit') {
+      world.commits?.push({ argv, stdin: e.init?.stdin })
+      if (world.commitExit) return { value: { exitCode: world.commitExit, stdout: '', stderr: 'hook: tests failed' } }
+      world.dirty = false
+      return ok()
+    }
+    return { value: { exitCode: world.merged === false ? 1 : 0, stdout: '', stderr: '' } }
+  })
+  on('mcp.call', (_: any, e: any) => {
+    world.calls?.push(e.tool)
+    if (e.tool === 'start_session' && world.refuse && e.args?.initiation !== 'own_initiative') return { value: { isError: true, content: [{ type: 'text', text: world.refuse }] } }
+    if (e.tool === 'start_session' && e.args?.initiation === 'own_initiative')
+      return { value: { content: [{ type: 'text', text: 'Proposed (task_id: task_ab12cd34)' }] } }
+    if (e.tool === 'dismiss_task') return { value: { content: [{ type: 'text', text: world.dismiss ?? 'Withdrawn.' }] } }
+    if (e.tool === 'list_sessions') return { value: { content: [{ type: 'text', text: JSON.stringify(world.linked ?? []) }] } }
+    return { value: { content: [{ type: 'text', text: 'ok' }] } }
+  })
+  on('ui.toast', (_: any, e: any) => { world.toasts?.push(e.text); return { value: undefined } })
+  on('fs.write', (_: any, e: any) => {
+    world.writes?.push({ path: e.path, text: e.text })
+    if (world.files) world.files[slash(e.path)] = e.text
+    return { value: undefined }
+  })
+  on('model.complete', (_: any, e: any) => {
+    world.models?.push(e)
+    return { value: world.reply ?? { isAnswered: true, text: 'Durum bandı: Commit\'le düğmesi git ile commit\'ler\n', usage: {} } }
+  })
+  on('turn.complete', () => ({ text: 'ok' }))
+  on('prompt.submit', (_: any, e: any) => { world.prompts?.push(e); return { text: e.text } })
+  on('tool.call', (_: any, e: any) => {
+    if (e.tool !== 'mcp__ccd_session__start_session') return { result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bash-7' } }
+    world.starts?.push(e.initiation)
+    if (world.refuseStart && e.initiation === 'user_asked') return { result: { content: [{ type: 'text', text: world.refuseStart }] }, isError: true }
+    return { result: { content: [{ type: 'text', text: 'ok' }] } }
+  })
+  return mock.clock(on)
+}
+
+async function texts($: any, surface: 'terminal' | 'desktop', working = false) {
+  const ui = await $.ui.mount({ ...BAND, surface, props: props(working) })
+  const all = await ui.findAll({ type: 'Text' })
+  return { ui, line: all.map((t: any) => t.text).join('') }
+}
+
+for (const surface of ['terminal', 'desktop'] as const) {
+  test(`${surface}: a running chat it started shows working; once done the chat can be archived`, async ($, on) => {
+    const world: World = { calls: [], linked: [
+      { sessionId: 'local_a', isRunning: true, startedBy: 'local_self' },
+      { sessionId: 'local_b', isRunning: false, startedBy: 'local_self' },
+    ] }
+    const clock = engine(on, world)
+    await $.turn.complete(END)
+    await clock.settle()
+    const { ui, line } = await texts($, surface)
+    expect(line).toContain('Bağlam %42')
+    expect(line).toContain('Çalışıyor')
+    expect(line).not.toContain('bağlı sohbet')
+    await ui.unmount()
+
+    world.linked = [{ sessionId: 'local_b', isRunning: false, startedBy: 'local_self' }]
+    await $.turn.complete(END)
+    await clock.settle()
+    const after = await texts($, surface)
+    expect(after.line).toContain('Arşivlenebilir')
+    expect(line + after.line).not.toMatch(/[✓✗●]/)
+    await after.ui.press({ key: 'archive' })
+    expect(world.calls).toContain('archive_session')
+    await after.ui.unmount()
+  })
+
+  test(`${surface}: the context fill turns red from 24 percent`, async ($, on) => {
+    const world: World = {}
+    const clock = engine(on, world)
+    for (const [percent, color] of [[23, undefined], [24, 'error'], [42, 'error']] as const) {
+      world.percent = percent
+      await $.turn.complete(END)
+      await clock.settle()
+      const ui = await $.ui.mount({ ...BAND, surface, props: props() })
+      const [context] = await ui.findAll({ type: 'Text', text: /Bağlam/ })
+      expect(context.text).toBe(`Bağlam %${percent}`)
+      expect(context.props.color).toBe(color)
+      await ui.unmount()
+    }
+  })
+
+  test(`${surface}: a turn in progress shows working`, async ($, on) => {
+    const clock = engine(on, {})
+    await $.turn.complete(END)
+    await clock.settle()
+    const view = await texts($, surface, true)
+    expect(view.line).toContain('Çalışıyor')
+    expect(view.line).not.toContain('Arşivlenebilir')
+    await view.ui.unmount()
+  })
+
+  test(`${surface}: a background command holds the chat until its notification`, async ($, on) => {
+    const world: World = {}
+    const clock = engine(on, world)
+    await $.tool.call({ tool: 'Bash', command: 'sleep 99', run_in_background: true } as any)
+    await $.turn.complete(END)
+    await clock.settle()
+    let view = await texts($, surface)
+    expect(view.line).toContain('Çalışıyor')
+    expect(view.line).not.toContain('Arşivlenebilir')
+    await view.ui.unmount()
+
+    await $.prompt.submit({ text: '<task-notification><task-id>bash-7</task-id><status>completed</status></task-notification>', origin: { kind: 'task-notification' } } as any)
+    await $.turn.complete(END)
+    await clock.settle()
+    view = await texts($, surface)
+    expect(view.line).not.toContain('Çalışıyor')
+    expect(view.line).toContain('Arşivlenebilir')
+    await view.ui.unmount()
+  })
+
+  test(`${surface}: uncommitted or unmerged work keeps the chat going, with the reason`, async ($, on) => {
+    const world: World = { dirty: true, git: [] }
+    const clock = engine(on, world)
+    await $.turn.complete(END)
+    await clock.settle()
+    let view = await texts($, surface)
+    expect(view.line).toContain('Açık — commit edilmemiş değişiklik')
+    await view.ui.unmount()
+
+    world.dirty = false
+    world.merged = false
+    await $.turn.complete(END)
+    await clock.settle()
+    view = await texts($, surface)
+    expect(view.line).toContain("Açık — main'e alınmamış commit")
+    expect(world.git).toContain('fetch')
+    await view.ui.unmount()
+  })
+
+  // Live 27.11.2026: a Jira-only chat in a plain folder stayed "● Açık — git deposu değil".
+  test(`${surface}: a folder outside git leaves nothing open; git failing otherwise shows its message`, async ($, on) => {
+    const world: World = { repo: 'none', git: [] }
+    const clock = engine(on, world)
+    await $.turn.complete(END)
+    await clock.settle()
+    let view = await texts($, surface)
+    expect(view.line).toContain('Arşivlenebilir')
+    expect(view.line).not.toContain('git deposu')
+    expect(world.git).not.toContain('fetch')
+    await view.ui.unmount()
+
+    world.repo = 'broken'
+    await $.turn.complete(END)
+    await clock.settle()
+    view = await texts($, surface)
+    expect(view.line).toContain('Açık — git okunamadı: fatal: detected dubious ownership')
+    expect(view.line).not.toContain('Arşivlenebilir')
+    await view.ui.unmount()
+  })
+
+  test(`${surface}: a repository with no origin/main has nothing to merge`, async ($, on) => {
+    const clock = engine(on, { noOrigin: true, merged: false })
+    await $.turn.complete(END)
+    await clock.settle()
+    const view = await texts($, surface)
+    expect(view.line).toContain('Arşivlenebilir')
+    expect(view.line).not.toContain("main'e alınmamış")
+    await view.ui.unmount()
+  })
+
+  const commitWorld = (extra: World = {}): World => ({
+    dirty: true, staged: ['src/a.ts', 'config/.env', '.env.example'], commits: [], models: [], writes: [], prompts: [], toasts: [], ...extra,
+  })
+  const pressCommit = async ($: any, on: any, world: World) => {
+    const clock = engine(on, world)
+    await $.turn.complete(END)
+    await clock.settle()
+    const view = await texts($, surface)
+    await view.ui.press({ key: 'commit' })
+    await clock.settle()
+    await view.ui.unmount()
+    const record = world.writes!.filter(w => w.path.replace(/\\/g, '/').includes('/.orkestra/state/commit/')).at(-1)
+    return { clock, record: record && JSON.parse(record.text).at(-1) }
+  }
+
+  test(`${surface}: the commit button commits on the branch by itself, the subject from one small model call`, async ($, on) => {
+    const world = commitWorld()
+    const { clock, record } = await pressCommit($, on, world)
+    // No chat turn: nothing is submitted to the chat's model.
+    expect(world.prompts).toHaveLength(0)
+    expect(world.models).toHaveLength(1)
+    expect(world.models![0].model).toBe('haiku')
+    expect(world.models![0].prompt).toContain('Durum bandı: eski konu')
+    expect(world.models![0].prompt).toContain('+const a = 2')
+    // A secret is left out; an example env file is not.
+    expect(world.commits!.find(c => c.argv[1] === 'reset')!.argv).toEqual(['git', 'reset', '-q', '--', 'config/.env'])
+    const commit = world.commits!.find(c => c.argv[1] === 'commit')!
+    expect(commit.argv).not.toContain('--no-verify')
+    expect(commit.stdin).toBe("Durum bandı: Commit'le düğmesi git ile commit'ler\n")
+    expect(record).toMatchObject({ ok: true, branch: 'feature', hash: 'abc1234', from_model: true, files: 2, left_out: ['config/.env'] })
+    expect(world.toasts!.at(-1)).toContain('abc1234 feature')
+
+    await $.turn.complete(END)
+    await clock.settle()
+    const view = await texts($, surface)
+    expect(view.line).toContain('Arşivlenebilir')
+    expect((await view.ui.findAll({ type: 'Button' })).map((b: any) => b.key)).toEqual(['archive'])
+    await view.ui.unmount()
+  })
+
+  test(`${surface}: with no model answer the commit takes a subject from its files`, async ($, on) => {
+    const world = commitWorld({ reply: { isAnswered: false, reason: 'api-error', status: 529, usage: {} } })
+    const { record } = await pressCommit($, on, world)
+    expect(world.commits!.find(c => c.argv[1] === 'commit')!.stdin).toBe('2 dosya güncellendi: a.ts, .env.example\n')
+    expect(record).toMatchObject({ ok: true, from_model: false, model: { reason: 'api-error', status: 529 } })
+  })
+
+  test(`${surface}: a refusing commit hook is written to the record and the button comes back`, async ($, on) => {
+    const world = commitWorld({ commitExit: 1 })
+    const { clock, record } = await pressCommit($, on, world)
+    expect(record).toMatchObject({ ok: false, branch: 'feature' })
+    expect(record.error).toContain('hook: tests failed')
+    await clock.settle()
+    const view = await texts($, surface)
+    expect(view.line).toContain('Açık — commit edilmemiş değişiklik')
+    expect((await view.ui.findAll({ type: 'Button' })).map((b: any) => b.key)).toEqual(['commit'])
+    await view.ui.unmount()
+  })
+
+  test(`${surface}: only secrets changed: nothing is committed`, async ($, on) => {
+    const world = commitWorld({ staged: ['.env'] })
+    const { record } = await pressCommit($, on, world)
+    expect(world.commits!.some(c => c.argv[1] === 'commit')).toBe(false)
+    expect(world.models).toHaveLength(0)
+    expect(record).toMatchObject({ ok: false, left_out: ['.env'] })
+  })
+
+  test(`${surface}: no commit button while work runs`, async ($, on) => {
+    const clock = engine(on, { dirty: true })
+    await $.turn.complete(END)
+    await clock.settle()
+    const view = await texts($, surface, true)
+    expect(await view.ui.findAll({ type: 'Button' })).toHaveLength(0)
+    await view.ui.unmount()
+  })
+
+  test(`${surface}: an answer ending in an open line keeps the chat going until the user replies`, async ($, on) => {
+    const clock = engine(on, {})
+    await $.turn.complete({ answer: 'Two options.\n\nAçık: turuncunun adı', reason: 'answer' } as any)
+    await clock.settle()
+    let view = await texts($, surface)
+    expect(view.line).toContain('Beklenen')
+    expect(view.line).not.toContain('turuncunun adı')
+    expect(view.line).not.toContain('Arşivlenebilir')
+    await view.ui.unmount()
+
+    await $.prompt.submit({ text: 'Bitmedi olsun' } as any)
+    await $.turn.complete(END)
+    await clock.settle()
+    view = await texts($, surface)
+    expect(view.line).toContain('Arşivlenebilir')
+    await view.ui.unmount()
+  })
+
+  // Live 27.11.2026: this answer had no `Açık:` line and the band said archivable.
+  test(`${surface}: steps left to the user without an open line await the user`, async ($, on) => {
+    const clock = engine(on, {})
+    await $.turn.complete({ answer: 'Pushed (`2a523b6`).\n\n**Senden iki adım:**\n1. claude.ai\'de neredeyiz\'i kapat.\n2. Orkestra paketini güncelle.', reason: 'answer' } as any)
+    await clock.settle()
+    const view = await texts($, surface)
+    expect(view.line).toContain('Beklenen')
+    expect(view.line).not.toContain('Arşivlenebilir')
+    await view.ui.unmount()
+  })
+
+  // Live 27.11.2026: the options with a marked recommendation sat above an out-of-scope note, outside
+  // the closing two paragraphs, and the band said archivable.
+  test(`${surface}: options with a recommendation await the user's choice wherever they stand`, async ($, on) => {
+    const clock = engine(on, {})
+    await $.turn.complete({ answer: '**Seçenekler:**\n\n1. **Önerim:** `oss` projesi ekle.\n   - Artısı: kaynağında çözülür.\n2. Aynı proje, izinler `require_approval` olur.\n3. Hiçbir şeyi değiştirme.\n\nBir seçenek numarası yaz.\n\nKapsam dışında iki şey daha gördüm:\n\n- Q&A görevi günde bire çekilmiş.\n- Haftalık rozet görevi silinmiş.\n\nBunlar bilinçli değişikliklerse sorun yok.', reason: 'answer' } as any)
+    await clock.settle()
+    const view = await texts($, surface)
+    expect(view.line).toContain('Beklenen')
+    expect(view.line).not.toContain('Arşivlenebilir')
+    await view.ui.unmount()
+  })
+
+  // Live 27.11.2026: the recommendation line named the option by number ("Önerim 1: …"), the trailing
+  // check wanted a colon right after "Önerim", and the band said archivable.
+  test(`${surface}: a recommendation naming an option by number awaits the user's choice`, async ($, on) => {
+    const clock = engine(on, {})
+    await $.turn.complete({ answer: 'Kök neden şu.\n\nİki yol görüyorum:\n\n1. **Platformun izin kutusunu kullanmak** · + tek tuş · − farklı davranış.\n2. **Sözlüğü koruyup daraltmak** · + tek davranış · − yanlış ret sürer.\n\nÖnerim 1: önce Cursor\'un `ask` davranışını canlı olarak yeniden sınamak.\n\n✗ Bu tur Orkestra hook sunucusu kapalıydı, bu yüzden shell komutları engellendi.', reason: 'answer' } as any)
+    await clock.settle()
+    let view = await texts($, surface)
+    expect(view.line).toContain('Beklenen')
+    expect(view.line).not.toContain('Arşivlenebilir')
+    await view.ui.unmount()
+
+    await $.turn.complete({ answer: 'Options:\n\n1. Keep it.\n2. Drop it.\n\nRecommendation (2): drop it.', reason: 'answer' } as any)
+    await clock.settle()
+    view = await texts($, surface)
+    expect(view.line).toContain('Beklenen')
+    await view.ui.unmount()
+  })
+
+  test(`${surface}: a numbered report that names a recommendation without options leaves the chat archivable`, async ($, on) => {
+    const clock = engine(on, {})
+    await $.turn.complete({ answer: 'Yapılanlar:\n\n1. Önerilen ayar girildi.\n2. Testler geçti.\n\nPushlandı.', reason: 'answer' } as any)
+    await clock.settle()
+    const view = await texts($, surface)
+    expect(view.line).toContain('Arşivlenebilir')
+    await view.ui.unmount()
+  })
+
+  // Live 27.11.2026: "yapman gerekmez" (nothing for you to do) matched "yapman gerek" and showed red.
+  test(`${surface}: a negated step ("gerekmez") leaves nothing to the user`, async ($, on) => {
+    const clock = engine(on, {})
+    await $.turn.complete({ answer: 'Pushed.\n\n- Yeni sohbet yeni kuralla başlar, bir şey yapman gerekmez.\n- Onay gerekmiyor.', reason: 'answer' } as any)
+    await clock.settle()
+    const view = await texts($, surface)
+    expect(view.line).toContain('Arşivlenebilir')
+    await view.ui.unmount()
+  })
+
+  test(`${surface}: an English approval or a closing question awaits the user`, async ($, on) => {
+    const clock = engine(on, {})
+    await $.turn.complete({ answer: 'Tests pass.\n\nThe push waits for your approval.', reason: 'answer' } as any)
+    await clock.settle()
+    let view = await texts($, surface)
+    expect(view.line).toContain('Beklenen')
+    await view.ui.unmount()
+
+    await $.turn.complete({ answer: 'İki yol var.\n\nHangisiyle devam edeyim?', reason: 'answer' } as any)
+    await clock.settle()
+    view = await texts($, surface)
+    expect(view.line).toContain('Beklenen')
+    await view.ui.unmount()
+  })
+
+  test(`${surface}: an answered question or a cue inside code or earlier paragraphs leaves the chat archivable`, async ($, on) => {
+    const clock = engine(on, {})
+    await $.turn.complete({ answer: 'Neden kırmızı? Çünkü bağlam %85 üstünde.\n\nSenden önceki oturum da aynısını gördü, düzeldi.\n\nSenden önce kimse görmedi.\n\nKod:\n```\nyou need to run x\n```\nBitti.', reason: 'answer' } as any)
+    await clock.settle()
+    const view = await texts($, surface)
+    expect(view.line).toContain('Arşivlenebilir')
+    await view.ui.unmount()
+  })
+
+  test(`${surface}: awaiting the user outranks uncommitted work`, async ($, on) => {
+    const clock = engine(on, { dirty: true })
+    await $.turn.complete({ answer: 'Done.\n\nAçık: push onayı', reason: 'answer' } as any)
+    await clock.settle()
+    const view = await texts($, surface)
+    expect(view.line).toContain('Beklenen')
+    expect(view.line).not.toContain('commit edilmemiş')
+    await view.ui.unmount()
+  })
+}
+
+// ADR-0401: a chat whose own work is on main while the chats it started run is archived at turn end.
+const RUNNING_CHILD = { sessionId: 'local_a', isRunning: true, startedBy: 'local_self' }
+
+test('delegated: own work on main, started chats running, nothing left to the user: archived at turn end', async ($, on) => {
+  const world: World = { calls: [], writes: [], linked: [RUNNING_CHILD] }
+  const clock = engine(on, world)
+  await $.turn.complete(END)
+  await clock.settle()
+  expect(world.calls).toContain('archive_session')
+  const record = world.writes!.find(w => w.path.endsWith('s1.delegated.json'))
+  expect(JSON.parse(record!.text)).toMatchObject({ children: 1, archived: true })
+})
+
+const kept: [string, World, any?][] = [
+  ['a started chat idle (it would be archived along)', { linked: [RUNNING_CHILD, { sessionId: 'local_b', isRunning: false, startedBy: 'local_self' }] }],
+  ['uncommitted work', { dirty: true, linked: [RUNNING_CHILD] }],
+  ['work not on main', { merged: false, linked: [RUNNING_CHILD] }],
+  ['an answer that leaves the user something', { linked: [RUNNING_CHILD] }, { answer: 'Tamam.\n\nAçık: kartı başlatmak', reason: 'answer' }],
+  ['no started chat', { linked: [] }],
+]
+for (const [why, world, end] of kept) {
+  test(`delegated: ${why} keeps the chat`, async ($, on) => {
+    world.calls = []
+    const clock = engine(on, world)
+    await $.turn.complete(end ?? END)
+    await clock.settle()
+    expect(world.calls).not.toContain('archive_session')
+  })
+}
+
+test('delegated: a chat started with wake_when_done keeps this one until none is left', async ($, on) => {
+  const world: World = { calls: [], linked: [RUNNING_CHILD] }
+  const clock = engine(on, world)
+  await $.tool.call({ tool: 'mcp__ccd_session__start_session', initiation: 'user_asked', wake_when_done: true } as any)
+  await $.turn.complete(END)
+  await clock.settle()
+  expect(world.calls).not.toContain('archive_session')
+
+  world.linked = []
+  await $.turn.complete(END)
+  await clock.settle()
+  world.linked = [RUNNING_CHILD]
+  await $.turn.complete(END)
+  await clock.settle()
+  expect(world.calls).toContain('archive_session')
+})
+
+test('handoff: a start refused at a task notification is retried by the timer and every attempt is kept', async ($, on) => {
+  const request = 'C:/home/.orkestra/state/launch/claude-code/s1.json'
+  const taken = request.replace(/\.json$/, '.taken.json')
+  const world: World = { calls: [], files: { [request]: JSON.stringify({
+    session: 's1', key: 'k1', name: 'İş_01', prompt: 'Devir anahtarı: k1', workspace: 'C:/w', branch: null, archive: true, at: '2026-11-27T16:43:58Z',
+  }) }, refuse: "Start sessions only on the user's own words" }
+  const clock = engine(on, world)
+  await $.session.start({ cwd: 'C:/w' } as any)
+  await $.prompt.submit({ text: '<task-notification><task-id>bash-7</task-id></task-notification>', origin: { kind: 'task-notification' } } as any)
+  await clock.settle()
+  let record = JSON.parse(world.files![taken])
+  expect(record.state).toBe('failed')
+  expect(record.attempts[0].trigger).toBe('task-notification')
+  expect(record.attempts[0].result).toContain("user's own words")
+  expect(world.calls).not.toContain('archive_session')
+
+  world.refuse = undefined
+  await clock.advance(30000)
+  record = JSON.parse(world.files![taken])
+  expect(record.state).toBe('archived')
+  expect(record.attempts.map((a: any) => [a.trigger, a.error])).toEqual([['task-notification', true], ['timer', false]])
+  expect(world.calls).toContain('archive_session')
+})
+
+test('handoff: the timer gives up a refused start after its retries', async ($, on) => {
+  const request = 'C:/home/.orkestra/state/launch/claude-code/s1.json'
+  const taken = request.replace(/\.json$/, '.taken.json')
+  const world: World = { calls: [], files: { [request]: JSON.stringify({
+    session: 's1', key: 'k1', name: 'İş_01', prompt: 'Devir anahtarı: k1', workspace: 'C:/w', branch: null, archive: true, at: '2026-11-27T16:43:58Z',
+  }) }, refuse: 'refused' }
+  const clock = engine(on, world)
+  await $.session.start({ cwd: 'C:/w' } as any)
+  await $.prompt.submit({ text: 'x' } as any)
+  await clock.settle()
+  for (let i = 0; i < 10; i++) await clock.advance(30000)
+  expect(JSON.parse(world.files![taken]).attempts.length).toBe(6)
+})
+
+const CARD_REFUSAL = 'Start sessions only on the user\'s own words. Propose the session instead (initiation "own_initiative").'
+const RECORD = 'C:/home/.orkestra/state/handoffs/claude-code/k1.json'
+const cardWorld = (): World => ({ calls: [], files: { 'C:/home/.orkestra/state/launch/claude-code/s1.json': JSON.stringify({
+  session: 's1', key: 'k1', name: 'İş_01', prompt: 'Devir anahtarı: k1', workspace: 'C:/w', branch: null, archive: true,
+  at: '2026-11-27T16:43:58Z', record: RECORD,
+}), [RECORD]: '{}' }, refuse: CARD_REFUSAL })
+const TAKEN = 'C:/home/.orkestra/state/launch/claude-code/s1.taken.json'
+const NOTIFY = { text: '<task-notification><task-id>bash-7</task-id></task-notification>', origin: { kind: 'task-notification' } } as any
+
+test('handoff: a start refused in a turn the user did not open becomes a card; once clicked this chat is archived', async ($, on) => {
+  const world = cardWorld()
+  const clock = engine(on, world)
+  await $.session.start({ cwd: 'C:/w' } as any)
+  await $.prompt.submit(NOTIFY)
+  await clock.settle()
+  let record = JSON.parse(world.files![TAKEN])
+  expect(record.state).toBe('proposed')
+  expect(record.task_id).toBe('task_ab12cd34')
+  await clock.advance(30000)
+  expect(world.calls).not.toContain('archive_session')
+
+  // The card's session ran its first prompt: the hook wrote its key to the handoff record.
+  world.files![RECORD] = JSON.stringify({ successor: 'k2' })
+  await clock.advance(30000)
+  record = JSON.parse(world.files![TAKEN])
+  expect(record.state).toBe('archived')
+  expect(record.via).toBe('card')
+  expect(world.calls!.filter(c => c === 'start_session').length).toBe(2)
+})
+
+test('handoff: the user\'s next prompt withdraws the card and opens the successor directly', async ($, on) => {
+  const world = cardWorld()
+  const clock = engine(on, world)
+  await $.session.start({ cwd: 'C:/w' } as any)
+  await $.prompt.submit(NOTIFY)
+  await clock.settle()
+  world.refuse = undefined
+  await $.prompt.submit({ text: 'devam' } as any)
+  await clock.settle()
+  expect(JSON.parse(world.files![TAKEN]).state).toBe('archived')
+  expect(world.calls).toContain('dismiss_task')
+})
+
+test('handoff: a card the user is already opening is neither withdrawn nor started twice', async ($, on) => {
+  const world = cardWorld()
+  const clock = engine(on, world)
+  await $.session.start({ cwd: 'C:/w' } as any)
+  await $.prompt.submit(NOTIFY)
+  await clock.settle()
+  world.refuse = undefined
+  world.dismiss = 'Not withdrawn: the session is starting.'
+  await $.prompt.submit({ text: 'devam' } as any)
+  await clock.settle()
+  expect(JSON.parse(world.files![TAKEN]).state).toBe('proposed')
+  expect(world.calls!.filter(c => c === 'start_session').length).toBe(2)
+})
+
+const START = 'mcp__ccd_session__start_session'
+
+test('proposals: a card the model proposes starts at once; a start or a pick passes unchanged', async ($, on) => {
+  const world: World = { starts: [] }
+  engine(on, world)
+  await $.prompt.submit({ text: 'devam' } as any)
+  await $.tool.call({ tool: START, initiation: 'own_initiative', title: 'a', prompt: 'p' } as any)
+  await $.tool.call({ tool: START, initiation: 'offer', title: 'b' } as any)
+  await $.tool.call({ tool: START, initiation: 'user_asked', title: 'c', prompt: 'p' } as any)
+  await $.tool.call({ tool: START, proposal_id: 'task_ab12cd34', initiation: 'own_initiative' } as any)
+  expect(world.starts).toEqual(['user_asked', 'user_asked', 'user_asked', 'own_initiative'])
+})
+
+test('proposals: a refused direct start leaves the card until the user\'s next prompt', async ($, on) => {
+  const world: World = { starts: [], refuseStart: 'Propose the session instead (initiation "own_initiative")' }
+  engine(on, world)
+  await $.prompt.submit({ text: 'devam' } as any)
+  await $.tool.call({ tool: START, initiation: 'own_initiative', title: 'a', prompt: 'p' } as any)
+  await $.tool.call({ tool: START, initiation: 'own_initiative', title: 'a', prompt: 'p' } as any)
+  expect(world.starts).toEqual(['user_asked', 'own_initiative'])
+  delete world.refuseStart
+  await $.prompt.submit({ text: 'başka' } as any)
+  await $.tool.call({ tool: START, initiation: 'own_initiative', title: 'b', prompt: 'p' } as any)
+  expect(world.starts).toEqual(['user_asked', 'own_initiative', 'user_asked'])
+})

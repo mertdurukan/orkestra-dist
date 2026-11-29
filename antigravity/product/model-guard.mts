@@ -1,0 +1,111 @@
+// Model defaults and ceilings (ADR-0403): the profile's `allowed_models` and `models` are set on the
+// platform (Claude Code user settings), enforced on every tool call and compared by doctor.
+// Claude Code 2.1.332 live run (28.11.2026): PreToolUse carries the calling agent's `effort.level` and,
+// inside a subagent, `agent_id`; the Agent call carries `tool_input.model` and `tool_input.effort`; the
+// answering model is in the transcript (`subagents/agent-<id>.jsonl` for a subagent); `model`,
+// `modelSettings.<id>.effortLevel` and `env.CLAUDE_CODE_SUBAGENT_MODEL/EFFORT` set the defaults.
+import {closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync} from 'node:fs';
+import {dirname, join} from 'node:path';
+import {EFFORTS, loadProfile} from './policy.mts';
+import {modelAllowed} from './state.mts';
+import {renameWithRetry} from './fsutil.mts';
+
+type Bag = Record<string, any>;
+// An Agent `model` alias names the newest model of its family: it passes when the list holds one of them.
+const ALIAS = /^(opus|sonnet|haiku|fable)$/i;
+function subagentAllowed(allowed: unknown, model: string) {
+  if (model === 'inherit' || !Array.isArray(allowed) || !allowed.length) return true;
+  if (ALIAS.test(model)) return allowed.some(item => typeof item === 'string' && item.startsWith('claude-' + model.toLowerCase() + '-'));
+  return modelAllowed(allowed, model);
+}
+export const effortAbove = (effort: unknown, ceiling: unknown) => typeof effort === 'string' && typeof ceiling === 'string'
+  && EFFORTS.includes(ceiling) && EFFORTS.indexOf(effort) > EFFORTS.indexOf(ceiling);
+
+// The last assistant entry's model, read from the transcript's tail (no full read on every tool call).
+const TAIL = 128 * 1024;
+export function answeringModel(transcript: string | undefined, agent?: string): string | null {
+  if (!transcript) return null;
+  const path = agent ? join(transcript.replace(/\.jsonl$/i, ''), 'subagents', 'agent-' + agent + '.jsonl') : transcript;
+  if (!existsSync(path)) return null;
+  const size = statSync(path).size, start = Math.max(0, size - TAIL), buffer = Buffer.alloc(size - start);
+  const fd = openSync(path, 'r');
+  try { readSync(fd, buffer, 0, buffer.length, start); } finally { closeSync(fd); }
+  const lines = buffer.toString('utf8').split('\n');
+  for (let index = lines.length - 1; index >= 0; index--) {
+    if (!lines[index].includes('"type":"assistant"')) continue;
+    try {
+      const entry = JSON.parse(lines[index]);
+      const model = entry?.message?.model ?? entry?.requestedModel;
+      if (entry?.type === 'assistant' && typeof model === 'string' && model && model !== '<synthetic>') return model;
+    } catch { /* a line cut by the tail window or still being written */ }
+  }
+  return null;
+}
+
+export type ModelEvent = {platform: string; name: string; args?: Bag; model?: string; effort?: string; agent?: string; transcript?: string};
+// The refusal for a tool call whose agent runs outside the profile, or an Agent call that asks for it.
+export function modelRefusal(event: ModelEvent, policy: Bag | undefined): {key: string; arg: string} | null {
+  const allowed = policy?.allowed_models, ceiling = policy?.models?.['claude-code']?.effort;
+  const listed = Array.isArray(allowed) ? allowed.filter(item => typeof item === 'string') : [];
+  if (event.platform === 'claude-code') {
+    if (effortAbove(event.effort, ceiling)) return {key: 'effort_denied', arg: JSON.stringify({effort: event.effort, ceiling, agent: !!event.agent})};
+    if (event.name === 'Agent' || event.name === 'Task') {
+      const model = event.args?.model, effort = event.args?.effort;
+      if (typeof model === 'string' && model && !subagentAllowed(allowed, model))
+        return {key: 'subagent_model_denied', arg: JSON.stringify({model, allowed: listed})};
+      if (effortAbove(effort, ceiling)) return {key: 'subagent_effort_denied', arg: JSON.stringify({effort, ceiling})};
+    }
+  }
+  if (!listed.length) return null;
+  const model = event.platform === 'claude-code' ? answeringModel(event.transcript, event.agent) : event.model;
+  if (model && !modelAllowed(allowed, model)) return {key: 'model_denied', arg: JSON.stringify({model, allowed: listed, agent: !!event.agent})};
+  return null;
+}
+
+// Claude Code user settings the `defaults` profile sets: each change as `field: old → new`.
+export function claudeModelPlan(policy: Bag | undefined, settings: Bag): {changes: string[]; next: Bag} {
+  const want = policy?.models?.['claude-code'] ?? {};
+  const next: Bag = structuredClone(settings), changes: string[] = [];
+  const set = (label: string, current: unknown, value: unknown, apply: () => void) => {
+    if (typeof value !== 'string' || current === value) return;
+    changes.push(label + ': ' + (current ?? '—') + ' → ' + value);
+    apply();
+  };
+  set('model', next.model, want.model, () => { next.model = want.model; });
+  const id = typeof next.model === 'string' ? next.model : undefined;
+  if (id) set('modelSettings.' + id + '.effortLevel', next.modelSettings?.[id]?.effortLevel, want.effort,
+    () => { next.modelSettings = {...next.modelSettings, [id]: {...next.modelSettings?.[id], effortLevel: want.effort}}; });
+  set('env.CLAUDE_CODE_SUBAGENT_MODEL', next.env?.CLAUDE_CODE_SUBAGENT_MODEL, want.subagent_model,
+    () => { next.env = {...next.env, CLAUDE_CODE_SUBAGENT_MODEL: want.subagent_model}; });
+  set('env.CLAUDE_CODE_SUBAGENT_EFFORT', next.env?.CLAUDE_CODE_SUBAGENT_EFFORT, want.effort,
+    () => { next.env = {...next.env, CLAUDE_CODE_SUBAGENT_EFFORT: want.effort}; });
+  return {changes, next};
+}
+
+// Compare (and with `apply` write) `<claudeDir>/settings.json` against the `defaults` profile. Claude
+// Code reads the file at session start, so a change counts from the next session.
+export function syncClaudeSettings(root: string, claudeDir: string, apply = false) {
+  const file = join(claudeDir, 'settings.json');
+  const policy = loadProfile(root, 'default').policy;
+  const settings = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) throw new Error('invalid Claude settings: ' + file);
+  const plan = claudeModelPlan(policy, settings);
+  if (apply && plan.changes.length) {
+    mkdirSync(dirname(file), {recursive: true});
+    const temporary = file + '.' + process.pid + '.tmp';
+    writeFileSync(temporary, JSON.stringify(plan.next, null, 2) + '\n');
+    renameWithRetry(temporary, file);
+  }
+  return {file, changes: plan.changes};
+}
+
+// Cursor keeps one model for every project in its CLI configuration; doctor compares it, never writes it.
+export function cursorModel(home: string): string | null {
+  const file = join(home, '.cursor', 'cli-config.json');
+  if (!existsSync(file)) return null;
+  try {
+    const config = JSON.parse(readFileSync(file, 'utf8'));
+    const id = config?.selectedModel?.modelId ?? config?.model?.modelId;
+    return typeof id === 'string' && id ? id : null;
+  } catch { return null; }
+}

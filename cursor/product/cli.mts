@@ -1,0 +1,198 @@
+#!/usr/bin/env node
+import { parseArgs } from 'node:util';
+import { rootPath, Store, PLATFORMS } from './state.mts';
+import { configCommand, loadProfile, setSetting } from './policy.mts';
+import { chooseContinuation, repairOutput } from './workflow.mts';
+import { doctor } from './doctor.mts';
+import { health, report } from './health.mts';
+import { promptAudit } from './prompt-audit.mts';
+import { migrate } from './migrate.mts';
+import { mcpCommand } from './mcp.mts';
+import { ensureShortcut, moveRoot } from './location.mts';
+import { serveSettings } from './settings-ui.mts';
+import { turkish } from './config-messages.mts';
+import { readFileSync } from 'node:fs';
+import { CATALOG_SQL, compareSchemas } from './environments.mts';
+
+// Record commands (attempt, diagnose, claim, renew, transfer) are gone: loops, locks, receipts,
+// usage and the actual model are recorded by the platform hooks; diagnosis is `summary --field teshis`.
+const commands = ['init', 'doctor', 'settings-path', 'settings-export', 'settings-import', 'settings-set', 'settings-location', 'settings-ui', 'profile',
+  'start', 'status', 'checkpoint', 'close', 'handoff', 'archive',
+  'pause', 'resume', 'cancel', 'replan', 'approve', 'summary', 'continuation', 'metrics', 'migrate', 'finding', 'gate-verdict', 'mcp', 'env-check'];
+
+// One syntax line per command: `--help` returns them and a malformed call names its own line, so a
+// model never has to guess the form (25.11.2026: 42 of 58 launcher failures were guessed forms).
+export const USAGE: Record<string, string> = {
+  init: 'init [--apply]', doctor: 'doctor [--project ID] [--repair] | doctor --all | doctor prompt-audit', 'settings-path': 'settings-path',
+  'settings-export': 'settings-export [PATH]', 'settings-import': 'settings-import PATH [--apply]',
+  'settings-set': 'settings-set PROJECT.FIELD VALUE', 'settings-location': 'settings-location FOLDER [--apply]',
+  'settings-ui': 'settings-ui [--shortcut]', profile: 'profile',
+  start: 'start --title TEXT --criterion TEXT [--criterion TEXT ...] [--scope GLOB]',
+  status: 'status TASK', checkpoint: 'checkpoint TASK --note TEXT',
+  summary: 'summary TASK --field istek|teshis|sonuc|kalan|kararlar --note TEXT [--field F --note TEXT ...]',
+  close: 'close TASK', handoff: 'handoff TASK', archive: 'archive TASK [--note TEXT]',
+  pause: 'pause TASK', resume: 'resume TASK', cancel: 'cancel TASK',
+  replan: 'replan TASK --criterion TEXT [--criterion TEXT ...] [--scope GLOB] [--quote TEXT]', approve: 'approve TASK --note onay',
+  continuation: 'continuation --options JSON --ratio R', metrics: 'metrics [--gate scope_shell|scope_tool]',
+  finding: 'finding add TASK --title TEXT --note TEXT',
+  'gate-verdict': 'gate-verdict --gate scope_shell|scope_tool --seq N --verdict ok|false [--note TEXT]',
+  migrate: 'migrate --from FOLDER --project ID [--apply]',
+  mcp: 'mcp status | mcp enable|disable jira|github|postgresql [--platform claude-code|cursor|antigravity] [--apply]',
+  'env-check': 'env-check --sql | env-check TASK --work FILE --reference FILE',
+};
+export const HELP = {
+  usage: 'node cli.mts --platform ID --project ID COMMAND ...; in a package: node launcher.mjs --surface cli task --project PROJECT [--model MODEL] COMMAND ...',
+  commands: USAGE,
+};
+
+export async function run(argv: string[], root = rootPath()) {
+  if (argv.includes('--help') || argv.includes('-h')) return HELP;
+  const named = argv.find(arg => Object.hasOwn(USAGE, arg));
+  try {
+    return await command(argv, root);
+  } catch (error) {
+    // Argument errors carry the command's own syntax line; state errors pass through unchanged.
+    const text = error instanceof Error ? error.message : String(error);
+    if (named && /^(Unknown option|Option '|unknown command|excess|summary field|nonempty text|each --field)/.test(text))
+      throw new Error(text + '\nusage: ' + USAGE[named]);
+    throw error;
+  }
+}
+
+async function command(argv: string[], root: string) {
+  const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
+    help: { type: 'boolean', short: 'h' }, platform: { type: 'string' }, project: { type: 'string' },
+    model: { type: 'string' }, surface: { type: 'string', default: 'cli' },
+    title: { type: 'string' }, criterion: { type: 'string', multiple: true },
+    note: { type: 'string', multiple: true },
+    apply: { type: 'boolean' }, revision: { type: 'string' },
+    field: { type: 'string', multiple: true },
+    options: { type: 'string' }, ratio: { type: 'string' }, scope: { type: 'string', multiple: true },
+    repair: { type: 'boolean' }, all: { type: 'boolean' }, from: { type: 'string' }, quote: { type: 'string' }, gate: { type: 'string' },
+    seq: { type: 'string' }, verdict: { type: 'string' }, shortcut: { type: 'boolean' },
+    sql: { type: 'boolean' }, work: { type: 'string' }, reference: { type: 'string' },
+  } });
+  const [command, subject, stage, ...extra] = positionals;
+  if (values.help) return HELP;
+  if (!commands.includes(command) || extra.length || (stage !== undefined && !['settings-set','finding','mcp'].includes(command)))
+    throw new Error('unknown command or excess arguments');
+  if (command === 'continuation') {
+    // Continue, compact or hand off: measured options in, one choice out. Malformed adapter JSON
+    // gets one deterministic repair (the outermost array), never a second attempt.
+    const options = await repairOutput(values.options ?? '', value => {
+      if (!Array.isArray(value)) throw new Error('options must be a JSON array');
+      return value;
+    }, async raw => raw.slice(raw.indexOf('['), raw.lastIndexOf(']') + 1));
+    const ratio = Number(values.ratio);
+    if (!Number.isFinite(ratio) || ratio < 0) throw new Error('capacity ratio required');
+    return {choice: chooseContinuation(options, ratio)};
+  }
+  if (command === 'doctor') {
+    if (subject === 'prompt-audit') return promptAudit(root, {cwd: process.cwd()});
+    if (subject !== undefined) throw new Error('unknown command or excess arguments');
+    // --all: setup checks, every push test suite and database reachability as one list of geçti/uyarı/geçmedi lines.
+    if (values.all) { const r = await health(root, {cwd: process.cwd()}); return {report: report(r.items), ok: r.ok}; }
+    return doctor(root, {project: values.project, cwd: process.cwd(), repair: !!values.repair});
+  }
+  if (command === 'settings-location') {
+    // Moves the data root; dry run unless --apply. The old folder is kept.
+    if (!subject) throw new Error('settings-location FOLDER required');
+    return moveRoot(subject, !!values.apply);
+  }
+  if (command === 'settings-ui') {
+    // The settings page runs until the page is closed; --shortcut (re)creates the desktop shortcut.
+    if (subject) throw new Error('excess arguments');
+    if (values.shortcut) return ensureShortcut(root, {force: true});
+    const running = await serveSettings();
+    console.log(JSON.stringify({url: running.url, note: 'Sayfayı kapatınca servis durur.'}));
+    await running.closed;
+    return {closed: true};
+  }
+  if (command === 'settings-set') {
+    if (!subject || stage === undefined) throw new Error('settings-set PROJECT.FIELD VALUE required');
+    return setSetting(root, subject, stage);
+  }
+  if (command === 'init' || command.startsWith('settings-'))
+    return configCommand(root, command, subject, !!values.apply);
+  if (command === 'migrate') {
+    // Plugin credential folder -> device.yaml references; names only, dry run unless --apply.
+    if (!values.from || !values.project || subject) throw new Error('migrate needs --from FOLDER and --project ID');
+    return migrate(root, {from: values.from, project: values.project, apply: !!values.apply});
+  }
+  if (command === 'mcp') {
+    // On-demand MCP server in this workspace's MCP file (ADR-0372); dry run unless --apply.
+    if (!subject) throw new Error('mcp needs status, enable or disable');
+    return mcpCommand(process.cwd(), {action: subject, service: stage, platform: values.platform, apply: !!values.apply});
+  }
+  // Environment contract (ADR-0396): the catalog query both databases answer read-only.
+  if (command === 'env-check' && values.sql) {
+    if (subject) throw new Error('excess arguments');
+    return {sql: CATALOG_SQL};
+  }
+  const {platform, project, model, surface, title, criterion} = values;
+  if (!platform || !project || !Object.hasOwn(PLATFORMS, platform)) throw new Error('explicit platform and project required');
+  if (!['cli', 'ide'].includes(surface)) throw new Error('invalid surface');
+  if (command === 'profile') return loadProfile(root, project);
+  const store = new Store(root, platform, project);
+  try {
+    if (command === 'start') return store.start({ title, criteria: criterion, model, surface,
+      profile: loadProfile(root, project), scope: values.scope });
+    if (command === 'metrics') return values.gate === undefined ? store.metrics() : store.scopeReview(values.gate);
+    // A person's verdict on a shadow record (ADR-0365 S7); the agent's shell is refused this command.
+    if (command === 'gate-verdict') return store.gateVerdict(values.gate ?? '', Number(values.seq), values.verdict ?? '', values.note?.at(-1));
+    if (command === 'finding') {
+      if (subject !== 'add' || !stage) throw new Error('unknown command or excess arguments');
+      if ((values.note ?? []).length > 1) throw new Error('excess arguments: one --note');
+      return store.finding(stage, {title, note: values.note?.[0]});
+    }
+    if (!subject) throw new Error('task identifier required');
+    if (command === 'status') return store.status(subject);
+    if (command === 'env-check') {
+      // Work against reference schema snapshots (ADR-0396); shadow: the result is recorded, nothing is refused.
+      if (!values.work || !values.reference) throw new Error('env-check needs --work FILE and --reference FILE');
+      const roles = loadProfile(root, project).policy.environments ?? {};
+      const read = (file: string) => JSON.parse(readFileSync(file, 'utf8'));
+      const result = compareSchemas(read(values.work), read(values.reference), {work: roles.work?.schema, reference: roles.reference?.schema});
+      store.event(store.resolve(subject), 'env_check', {drift: result.drift, compared: result.compared,
+        missing: result.missing.length, extra: result.extra.length, changed: result.changed.length});
+      return result;
+    }
+    if (command === 'handoff') return store.handoff(subject);
+    if (command === 'archive') return store.archive(subject, values.note?.at(-1));
+    const fields = values.field ?? [], notes = values.note ?? [];
+    if (command === 'summary') {
+      // Several fields in one call (I-275, ADR-0361): pairs in order, written together or not at all.
+      if (!fields.length || fields.length !== notes.length) throw new Error('each --field needs one --note');
+      return store.update(subject, 'summary', {fields: fields.map((field, index) => [field, notes[index]])});
+    }
+    if (notes.length > 1) throw new Error('excess arguments: one --note');
+    const details: Record<string, unknown> = { ...values, field: fields[0], note: notes[0], stage };
+    return store.update(subject, command, details);
+  } finally {
+    store.close();
+  }
+}
+
+// Record commands print a brief task: each output enters the model's context and is re-read on every
+// later turn (live3c: ~1.5k characters per call). `status` keeps the full view.
+const BRIEF = new Set(['start', 'summary']);
+export function brief(task: any) {
+  return {id: task.id, short: task.short, status: task.status, phase: task.phase};
+}
+
+try {
+  const argv = process.argv.slice(2);
+  const result: any = await run(argv);
+  if (typeof result?.report === 'string') { console.log(result.report); if (!result.ok) process.exitCode = 1; }
+  else {
+  const named = argv.find(arg => BRIEF.has(arg));
+  console.log(JSON.stringify(named && result && Array.isArray(result.criteria) && result.summary ? brief(result) : result));
+  if (result && 'blocked' in result && result.blocked) process.exitCode = 2;
+  }
+} catch (error) {
+  // Settings commands are run by people: their configuration errors are worded in Turkish.
+  const message = error instanceof Error ? error.message : 'command failed';
+  const person = process.argv.slice(2).some(arg => /^(?:init|doctor|settings-\w+)$/.test(arg));
+  console.error(person ? turkish(message) : message);
+  process.exitCode = 2;
+}

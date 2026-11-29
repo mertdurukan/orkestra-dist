@@ -1,0 +1,23 @@
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+// Closed open items (ADR-0404): an ADR that closes an item a document lists as open names that document
+// on a `**Kapatır:**` line; the document must then cite the ADR. P09-YUK.md kept "Açık iş: SessionStart'ı
+// da sunucuya almak" after ADR-0373 had done it, and a recommendation was built on it (28.11.2026).
+export type Finding = {adr: string; doc: string; problem: 'missing'|'uncited'};
+
+export function closedItems(root: string): Finding[] {
+  const dir = join(root, 'docs', 'adr');
+  const findings: Finding[] = [];
+  for (const name of readdirSync(dir).filter(n => /^ADR-\d+.*\.md$/.test(n)).sort()) {
+    const id = name.match(/^ADR-\d+/)![0];
+    const line = readFileSync(join(dir, name), 'utf8').match(/^\*\*Kapatır:\*\*(.*)$/m);
+    if (!line) continue;
+    for (const doc of [...line[1].matchAll(/`([^`]+)`/g)].map(m => m[1])) {
+      const path = join(root, doc);
+      if (!existsSync(path)) findings.push({adr: id, doc, problem: 'missing'});
+      else if (!new RegExp(`\\b${id}\\b`).test(readFileSync(path, 'utf8'))) findings.push({adr: id, doc, problem: 'uncited'});
+    }
+  }
+  return findings;
+}

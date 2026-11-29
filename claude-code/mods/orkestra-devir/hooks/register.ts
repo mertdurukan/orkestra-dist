@@ -1,0 +1,545 @@
+// Orkestra handoff for the Claude desktop app (ADR-0374). The orkestra hook decides the handoff,
+// commits the working tree and leaves a request at
+// `%USERPROFILE%/.orkestra/state/launch/claude-code/<session id>.json` (ADR-0376). This mod picks it up,
+// starts the successor session from the committed branch and archives this session. No model call:
+// both steps are the desktop app's own session tools, called by the mod.
+import { atom, read, update } from 'claude-code'
+import type { Register } from 'claude-code'
+
+import type { Band } from '../types'
+
+type Request = {
+  session: string; key: string; name: string; prompt: string; workspace: string
+  branch: string | null; archive: boolean; at: string
+  // The handoff record; the successor's prompt hook writes its key there as `successor`.
+  record?: string
+}
+type McpText = { content?: readonly { type: string; text?: string }[]; isError?: boolean }
+
+const BACKGROUND = 'Bu oturum, bağlamı dolan önceki sohbetin devamıdır. Devir anahtarı ilk mesajdadır; orkestra hook\'u '
+  + 'devir belgesini bağlama ekler. Belge hedefi, kısıtları, kararları, değişen dosyaları ve son yanıtları birebir taşır.'
+
+let busy = false
+// A direct start was refused in this turn: proposals go through as cards until the user's next prompt.
+let cards = false
+// Timer retries of a refused start, 30 s apart (the band's refresh tick).
+const RETRIES = 6
+// Looks the user did not open: the app refuses a start there (live 27.11.2026).
+const AUTOMATED = new Set(['timer', 'turn', 'task-notification', 'agent-message'])
+
+function text(result: McpText) {
+  return (result.content ?? []).map(part => part.text ?? '').join('\n').trim()
+}
+
+async function requestPath($: any) {
+  const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
+  const id = String(await $.session.id()).replace(/[^\w.-]/g, '_')
+  return `${home}/.orkestra/state/launch/claude-code/${id}.json`
+}
+
+// A call that throws (a hook refusing it, a dropped connection) is a result like any other: it is
+// written to the record. A refusal shown only as a toast hid the cause of every failed desktop
+// handoff for a day (live 27.11.2026: the orkestra lock refused `start_session`).
+async function call($: any, server: string, tool: string, args: object): Promise<McpText> {
+  try { return await $.mcp.call(server, tool, args) }
+  catch (error) { return { isError: true, content: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }] } }
+}
+
+// Start the successor, then archive this session. A `.taken.json` beside the request is written
+// first, so a second look (a turn end and a prompt at once) never opens two sessions; every step
+// and its result is written there.
+// `trigger` names the look (prompt, turn, timer); every look that tries a start is kept in `attempts`,
+// so a refused start's reason survives the retry that succeeds (live 27.11.2026: a refusal at a
+// task-notification prompt was overwritten by the user's next prompt and its reason lost).
+async function handoff($: any, trigger: string) {
+  if (busy) return
+  busy = true
+  let entry: { attempts?: object[]; task_id?: string } = {}
+  let taken = ''
+  const log = async (extra: object) => { entry = { ...entry, ...extra }; if (taken) await $.fs.write(taken, JSON.stringify(entry, null, 2)) }
+  try {
+    const path = await requestPath($)
+    taken = path.replace(/\.json$/, '.taken.json')
+    if (!(await $.fs.exists(path))) return
+    const request = JSON.parse(await $.fs.read(path)) as Request
+    let attempts: object[] = []
+    if (await $.fs.exists(taken)) {
+      // A start left half way (the session went away mid-call) is tried again after two minutes; a
+      // refused one at the next look: the app refuses a start in a turn another session's message
+      // opened, and takes it in the user's next (live 27.11.2026). A started one never is. The timer
+      // retries a refused one at most RETRIES times.
+      const prior = JSON.parse(await $.fs.read(taken)) as { state?: string; taken?: string; attempts?: object[]; task_id?: string }
+      if (prior.state === 'proposed') {
+        // A card the user clicked opened the successor: its prompt hook wrote its key to the record.
+        entry = prior
+        if (request.record && await $.fs.exists(request.record) && JSON.parse(await $.fs.read(request.record)).successor) {
+          await log({ state: 'started', via: 'card' })
+          await archive($, request, log)
+          return
+        }
+        // The user's own prompt starts it directly: the card goes first, unless the user is opening it.
+        if (AUTOMATED.has(trigger)) return
+        if (prior.task_id) {
+          const dismissed = await call($, 'ccd_session', 'dismiss_task', { task_id: prior.task_id, reason: 'Orkestra devri doğrudan açılıyor' })
+          await log({ dismiss_result: text(dismissed).slice(0, 600) })
+          if (/not withdrawn|started|starting/i.test(text(dismissed))) return
+        }
+      }
+      const age = (await $.clock.now()) - Date.parse(prior.taken ?? '')
+      if (prior.state === 'starting' ? !(age > 120000) : !['failed', 'proposed'].includes(prior.state ?? '')) return
+      attempts = prior.attempts ?? []
+      if (trigger === 'timer' && (prior.state === 'proposed' || attempts.length >= RETRIES)) return
+    } else if (trigger === 'timer') return
+    entry = { ...request, prompt: undefined, attempts }
+    await log({ taken: new Date(await $.clock.now()).toISOString(), state: 'starting', trigger })
+    // From the handoff commit's branch, so the successor starts where this chat stopped. The app
+    // first refreshes that branch from `origin`; without one that fails at once and the local branch
+    // is used (live 27.11.2026, 0.1 s). A refused start is tried once more without the branch.
+    const start = async (label: string, extra: object, initiation = 'user_asked') => {
+      const t0 = await $.clock.now()
+      const result = await call($, 'ccd_session', 'start_session', {
+        initiation, context: 'fresh', title: request.name,
+        name: request.name.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || 'devir',
+        prompt: request.prompt, background: BACKGROUND, ...extra,
+      })
+      const ms = (await $.clock.now()) - t0
+      await log({
+        [`start_${label}_ms`]: ms, [`start_${label}`]: text(result).slice(0, 600), [`start_${label}_error`]: !!result.isError,
+        attempts: [...(entry.attempts ?? []), { at: new Date(t0).toISOString(), trigger, label, ms, error: !!result.isError, result: text(result).slice(0, 600) }],
+      })
+      return result
+    }
+    let started = request.branch ? await start('branch', { source_branch: request.branch }) : null
+    if (!started || started.isError) started = await start('plain', {})
+    if (started.isError) {
+      // A turn the user did not open refuses the start and asks for a card instead ("Propose the
+      // session instead (initiation "own_initiative")", live 27.11.2026): one click opens the
+      // successor, the next look archives this chat, the user's next prompt opens it directly.
+      if (/own_initiative/.test(text(started))) {
+        let card = request.branch ? await start('card_branch', { source_branch: request.branch }, 'own_initiative') : null
+        if (!card || card.isError) card = await start('card', {}, 'own_initiative')
+        if (!card.isError) {
+          await log({ state: 'proposed', task_id: /\btask_[0-9a-z]{6,}\b/.exec(text(card))?.[0] })
+          $.ui.toast(`Orkestra: yeni oturum kartı hazır: ${request.name}. Karttan aç; bu sohbet sonra arşivlenir.`)
+          return
+        }
+      }
+      await log({ state: 'failed' })
+      $.ui.toast(`Orkestra: yeni oturum açılamadı (${text(started).slice(0, 160)}). Devir metni sohbette.`)
+      return
+    }
+    await log({ state: 'started' })
+    $.ui.toast(`Orkestra: yeni oturum açıldı: ${request.name}`)
+    await archive($, request, log)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    try { await log({ state: 'failed', error: message.slice(0, 600) }) } catch { /* the record itself failed: the toast is all that is left */ }
+    $.ui.toast(`Orkestra devri: ${message}`.slice(0, 200))
+  } finally {
+    busy = false
+  }
+}
+
+// Archive this chat once its successor runs; not after a failed commit (its work is only here).
+async function archive($: any, request: Request, log: (extra: object) => Promise<void>) {
+  if (!request.archive) {
+    await log({ archived: false, archive_result: 'commit başarısız: arşivlenmedi' })
+    $.ui.toast('Orkestra: commit başarısız olduğu için bu oturum arşivlenmedi.')
+    return
+  }
+  const archived = await call($, 'ccd_session_mgmt', 'archive_session', {
+    session_id: 'self', reason: `Orkestra devri: ${request.name} oturumunda devam ediyor`,
+  })
+  await log({ state: archived.isError ? 'started' : 'archived', archived: !archived.isError, archive_result: text(archived).slice(0, 600) })
+}
+
+// The status band above the prompt: the context fill and one state, so a glance answers "is work
+// going on, or can I archive this chat?". Blue: something runs. Red: the user owes an answer, a step or
+// a decision. Orange: nothing runs but something is left open, and why. Green: archivable. No model call: every figure is the engine's, git's or the
+// desktop app's own, read on events (turn end, a measurement, a background start or end) and every 30 s.
+const band = atom({ plugin: 'orkestra-devir', key: 'band' } as const, {
+  context: null, agents: 0, shells: [], children: 0, blocker: undefined, handedOff: false, open: null, asking: false,
+} as Band)
+
+type Linked = { sessionId: string; isRunning?: boolean; isArchived?: boolean; startedBy?: string }
+
+const LIVE = new Set(['pending', 'running', 'waiting'])
+// Blockers that mean work is running, as opposed to work left open.
+const RUNNING = new Set(['tur sürüyor', 'alt ajan çalışıyor', 'arka plan komutu çalışıyor', 'başlattığı sohbet çalışıyor'])
+const FETCH_EVERY_MS = 120000
+
+async function git($: any, args: string[]) {
+  try { return await $.process.run(['git', ...args], { timeoutMs: 10000 }) } catch { return { exitCode: -1, stdout: '' } }
+}
+
+// Phrases that hand the user a step, an approval or a decision (Turkish and English).
+const ASKS = [
+  /\bsenden\b(?!\s+(önce|sonra))/iu, /\bsenin yapman\b/iu, /\byapman gerek(?!m[eiı])/iu, /\bonay\p{L}*\s+(bekl|ver|gerek(?!m[eiı]))/iu,
+  /\bkarar\p{L}*\s+(senin|sende|bekl)/iu, /\bsen(in)?\s+(karar|seçim|onay)\p{L}*/iu, /\b(bekliyorum|bekleniyor)\b/iu,
+  /\byou('ll| will)? need to\b/i, /\byou have to\b/i, /\b(steps?|actions?) (required|for you|left to you|on your (side|end))\b/i,
+  /\b(waiting|awaiting) (for )?(you|your)\b/i, /\byour (approval|decision|confirmation|go-ahead|call)\b/i,
+  /\b(up|over) to you\b/i, /\bon your (side|end)\b/i, /\byazman yeterli\b/iu,
+]
+// An option line marked as the recommendation ("Önerim:", "(önerilen)", "Recommended").
+const RECOMMEND = /(?<!\p{L})(önerim|önerilen|tavsiyem)(?!\p{L})\s*[:)*]|\(\s*recommended\s*\)|\brecommended\s*:|\brecommendation\s*:/iu
+const DIRTY = 'commit edilmemiş değişiklik'
+
+// The band's "Commit'le" button commits on the checked-out branch by itself: git stages and commits,
+// and one small model call with no chat history writes the subject from the staged diff in the
+// repository's style. The chat's own model and context are never used (a chat turn carries the whole
+// conversation; live 27.11.2026 the first version did that). Merging and pushing stay the chat's work
+// (CLAUDE.md); hooks always run.
+const SECRET = [/^\.env(\.(?!example$|sample$|template$)[^/]*)?$/i, /\.(pem|key|p12|pfx|keystore|jks)$/i, /^id_(rsa|dsa|ecdsa|ed25519)/i,
+  /^credentials?[^/]*\.json$/i, /^settings\.local\.json$/i, /\.secrets?$/i]
+const DIFF_CHARS = 8000
+const COMMIT_MODEL = 'haiku'
+const COMMIT_SYSTEM = 'You write git commit subjects. Answer with the subject line only: no quotes, no prefix, no explanation.'
+
+type Ran = { exitCode: number; stdout: string; stderr?: string }
+
+// Like `git` above, but a failure to run is a result with its reason, so the commit record shows it.
+async function gitRun($: any, args: string[], init: object = {}): Promise<Ran> {
+  try { return await $.process.run(['git', ...args], { timeoutMs: 15000, ...init }) }
+  catch (error) { return { exitCode: -1, stdout: '', stderr: error instanceof Error ? error.message : String(error) } }
+}
+
+const isSecret = (path: string) => SECRET.some(re => re.test(path.split('/').at(-1) ?? path))
+
+// The subject when no model answers: what changed, by file.
+function fallbackSubject(files: readonly string[]) {
+  const names = files.slice(0, 3).map(f => f.split('/').at(-1)).join(', ')
+  return `${files.length} dosya güncellendi: ${names}${files.length > 3 ? ' …' : ''}`
+}
+
+// The model's reply as one subject line, or null when it gave none worth using.
+function subjectOf(reply: string) {
+  const line = reply.split('\n').map(l => l.trim()).find(Boolean) ?? ''
+  const clean = line.replace(/^(subject|commit( message)?)\s*:\s*/i, '').replace(/^["'`]+|["'`]+$/g, '').trim()
+  return clean.length >= 8 ? clean.slice(0, 400) : null
+}
+
+// Every press is written to `%USERPROFILE%/.orkestra/state/commit/<session id>.json` (the last 20): a
+// toast alone would hide why a commit failed.
+async function recordCommit($: any, entry: object) {
+  try {
+    const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
+    const id = String(await $.session.id()).replace(/[^\w.-]/g, '_')
+    const path = `${home}/.orkestra/state/commit/${id}.json`
+    let prior: object[] = []
+    try { if (await $.fs.exists(path)) prior = JSON.parse(await $.fs.read(path)) } catch { prior = [] }
+    await $.fs.write(path, JSON.stringify([...prior, { at: new Date(await $.clock.now()).toISOString(), ...entry }].slice(-20), null, 2))
+  } catch (error) {
+    $.ui.toast(`Orkestra: commit kaydı yazılamadı (${error instanceof Error ? error.message : String(error)})`.slice(0, 200))
+  }
+}
+
+async function commitWork($: any): Promise<void> {
+  const fail = async (why: string, extra: object = {}) => {
+    await recordCommit($, { ok: false, error: why.slice(0, 2000), ...extra })
+    $.ui.toast(`Orkestra: commit'lenemedi (${why.split('\n')[0].slice(0, 160)})`)
+  }
+  const branch = (await gitRun($, ['branch', '--show-current'])).stdout.trim()
+  if (!branch) return fail('dal yok (detached HEAD)')
+  const added = await gitRun($, ['add', '-A'])
+  if (added.exitCode !== 0) return fail(`git add: ${added.stderr ?? ''}`, { branch })
+  const staged = (await gitRun($, ['diff', '--cached', '--name-only', '-z'])).stdout.split('\0').filter(Boolean)
+  const secrets = staged.filter(isSecret)
+  if (secrets.length) {
+    const reset = await gitRun($, ['reset', '-q', '--', ...secrets])
+    if (reset.exitCode !== 0) await gitRun($, ['rm', '-q', '--cached', '--', ...secrets])
+  }
+  const files = staged.filter(f => !isSecret(f))
+  if (!files.length) return fail(`commit'lenecek dosya yok${secrets.length ? `; dışarıda: ${secrets.join(', ')}` : ''}`, { branch, left_out: secrets })
+  const stat = (await gitRun($, ['diff', '--cached', '--stat'])).stdout.trim()
+  const diff = (await gitRun($, ['diff', '--cached', '--no-color', '-U2'])).stdout
+  const recent = (await gitRun($, ['log', '-5', '--format=%s'])).stdout.trim()
+  const prompt = [
+    'Write the subject line for this commit.',
+    'Match the language, form and level of detail of the repository\'s recent subjects below; say what changed and why, in one line.',
+    `Recent subjects:\n${recent || '(none)'}`,
+    `Files:\n${stat}`,
+    `Diff${diff.length > DIFF_CHARS ? ` (first ${DIFF_CHARS} characters)` : ''}:\n${diff.slice(0, DIFF_CHARS)}`,
+  ].join('\n\n')
+  let subject: string | null = null
+  let model: object = {}
+  try {
+    const reply = await $.model.complete({ model: COMMIT_MODEL, system: COMMIT_SYSTEM, prompt, maxTokens: 200, effort: 'low', timeoutMs: 30000 })
+    model = reply.isAnswered ? { usage: reply.usage } : { reason: reply.reason, status: reply.status }
+    if (reply.isAnswered) subject = subjectOf(reply.text)
+  } catch (error) {
+    model = { reason: error instanceof Error ? error.message : String(error) }
+  }
+  const message = subject ?? fallbackSubject(files)
+  // Hooks run: a hook that refuses leaves the changes staged and its output in the record.
+  const done = await gitRun($, ['commit', '-q', '-F', '-'], { stdin: `${message}\n`, timeoutMs: 600000 })
+  if (done.exitCode !== 0) return fail(`git commit: ${(done.stderr || done.stdout).trim()}`, { branch, subject: message, model, left_out: secrets })
+  const hash = (await gitRun($, ['rev-parse', '--short', 'HEAD'])).stdout.trim()
+  await recordCommit($, { ok: true, branch, hash, subject: message, from_model: subject !== null, files: files.length, left_out: secrets, model })
+  $.ui.toast(`Orkestra: ${hash} ${branch} dalına commit'lendi: ${message}${secrets.length ? ` (dışarıda: ${secrets.join(', ')})` : ''}`.slice(0, 300))
+}
+
+const plain = (line: string) => line.replace(/^[\s>#*_-]*(\d+[.)]\s*)?/, '').replace(/[\s*_:.]*$/, '').replace(/[*_]/g, '').slice(0, 80)
+
+// What the answer leaves to the user, or null. A last line `Açık: <what is awaited>` counts; the rules
+// no longer ask for it (the band already shows the state). An answer that ends with the user's steps,
+// approval or decision counts too: its closing two paragraphs (code left out) are read for those phrases, and a last line
+// that asks a question awaits its answer. Live 27.11.2026: "Senden iki adım: 1. … 2. …" with no
+// `Açık:` line showed the chat archivable.
+function awaited(answer: string): string | null {
+  const lines = answer.replace(/```[\s\S]*?```/g, '').replace(/`[^`\n]*`/g, '').trim().split('\n')
+  const open = /^[\s>*_]*Açık:[\s*_]*(.+?)[\s*_.]*$/.exec(lines.at(-1) ?? '')
+  if (open) return open[1].slice(0, 80)
+  // The rules' decision format: numbered options, one of them (or a line after them) marking the
+  // recommendation. It awaits a choice wherever it stands. Live 27.11.2026 the options sat above an
+  // out-of-scope note, outside the closing paragraphs, and the band said archivable. The line after the
+  // options may name the option by number ("Önerim 1: …", "Recommendation (2): …"); live 27.11.2026 the
+  // number before the colon hid it and the band said archivable.
+  const first = lines.findIndex(line => /^\s{0,1}1[.)]\s/.test(line))
+  const options = first < 0 ? [] : lines.slice(first).filter(line => /^\s{0,1}\d+[.)]\s/.test(line))
+  if (options.length >= 2 && (options.some(line => RECOMMEND.test(line))
+    || lines.slice(first).some(line => /^[\s>*_]*(önerim|recommendation)\p{L}*[\s*_]*(\(?\s*\d+\s*[.)]?[\s*_]*)?:/iu.test(line)))) return 'karar bekliyor'
+  const tail = lines.join('\n').split(/\n\s*\n/).slice(-2).join('\n').split('\n').filter(line => line.trim())
+  const ask = tail.find(line => ASKS.some(re => re.test(line)))
+  if (ask) return plain(ask) || 'yanıt senden adım bekliyor'
+  const last = tail.at(-1) ?? ''
+  return /\?[\s*_]*$/.test(last) ? plain(last) || 'yanıt cevap bekliyor' : null
+}
+
+// git's own answer for a folder outside any repository (English and Turkish git). Such a folder has no
+// git work to leave open; live 27.11.2026 a Jira-only chat in a plain folder stayed orange as
+// "git deposu değil" for good.
+const NOT_REPO = /not a git repository|bir git deposu/i
+
+// What still holds this chat open, first found; null when nothing does. Work belongs on `main` and is
+// pushed (CLAUDE.md), so a dirty tree or a commit not yet on `origin/main` holds it. A folder outside
+// git, or a repository with no `origin/main` to push to, holds nothing; git failing for any other
+// reason holds the chat and shows git's message. `origin/main` is fetched first (at most every two
+// minutes): a stale ref called work unmerged that was already on main (live 27.11.2026).
+let fetchedAt = -Infinity
+async function blocker($: any, b: Band, working: boolean) {
+  if (working) return 'tur sürüyor'
+  if (b.agents) return 'alt ajan çalışıyor'
+  if (b.shells.length) return 'arka plan komutu çalışıyor'
+  if (b.children) return 'başlattığı sohbet çalışıyor'
+  if (b.handedOff) return null
+  if (!(await $.session.turns())) return 'henüz istem yok'
+  const status = await gitRun($, ['status', '--porcelain'], { timeoutMs: 10000 })
+  if (status.exitCode !== 0) {
+    const reason = (status.stderr ?? '').trim()
+    if (NOT_REPO.test(reason)) return null
+    return `git okunamadı: ${reason.split('\n')[0] || `çıkış ${status.exitCode}`}`.slice(0, 120)
+  }
+  if (status.stdout.trim()) return DIRTY
+  const now = await $.clock.now()
+  if (now - fetchedAt > FETCH_EVERY_MS) {
+    fetchedAt = now
+    await git($, ['fetch', '-q', 'origin', 'main'])
+  }
+  if ((await git($, ['rev-parse', '--verify', '-q', 'refs/remotes/origin/main'])).exitCode !== 0) return null
+  if ((await git($, ['merge-base', '--is-ancestor', 'HEAD', 'origin/main'])).exitCode !== 0) return "main'e alınmamış commit"
+  return null
+}
+
+// Running chats this one started. The listing leaves this chat out, so a row started by an id it does
+// not list was started here.
+async function linkedSessions($: any) {
+  const result = await call($, 'ccd_session_mgmt', 'list_sessions', { linked: true, limit: 50 })
+  if (result.isError) return null
+  try {
+    const rows = (JSON.parse(text(result)) as Linked[]).filter(row => !row.isArchived)
+    const ids = new Set(rows.map(row => row.sessionId))
+    const mine = rows.filter(row => row.startedBy && !ids.has(row.startedBy))
+    return { children: mine.filter(row => row.isRunning).length, idleChildren: mine.filter(row => !row.isRunning).length }
+  } catch { return null }
+}
+
+// A chat whose own work is done while the chats it started still run is archived at turn end
+// (ADR-0401): its reports would only wake it for turns that re-read its whole context. Every condition
+// is read, none is guessed: own work committed and on `origin/main`, the answer leaves the user
+// nothing, no agent or background command, no started chat idle (archiving takes idle side sessions
+// with it) and none started with `wake_when_done` (this chat waits on its result). Two chats touching
+// the same files is left to each one: it rebases onto main and passes the tests before it pushes.
+async function delegate($: any) {
+  const b = await read($, band)
+  if (b.handedOff || b.open || b.asking || b.agents || b.shells.length || !b.children || b.idleChildren || b.waits) return
+  if (b.blocker !== 'başlattığı sohbet çalışıyor') return
+  if ((await blocker($, { ...b, children: 0 }, false)) !== null) return
+  const done = await call($, 'ccd_session_mgmt', 'archive_session', {
+    session_id: 'self', reason: `Orkestra: iş başlattığı ${b.children} sohbette sürüyor; bu sohbetin işi main'de`,
+  })
+  try {
+    const path = (await requestPath($)).replace(/\.json$/, '.delegated.json')
+    await $.fs.write(path, JSON.stringify({ at: new Date(await $.clock.now()).toISOString(), children: b.children, archived: !done.isError, result: text(done).slice(0, 600) }, null, 2))
+  } catch { /* the toast below still tells */ }
+  if (done.isError) $.ui.toast(`Orkestra: iş başlatılan sohbetlerde sürüyor, bu sohbet arşivlenemedi (${text(done).slice(0, 160)})`)
+}
+
+// One refresh at a time; a request made meanwhile runs once after it, with the latest arguments, so
+// a turn end is never lost behind the prompt's refresh.
+let refreshing = false
+let queued: [boolean, boolean] | null = null
+async function refresh($: any, working = false, withLinked = true): Promise<void> {
+  if (refreshing) { queued = [working, withLinked || (queued?.[1] ?? false)]; return }
+  refreshing = true
+  try {
+    const prior = await read($, band)
+    const usage = await $.session.usage()
+    const agents = ((await $.agent.list()) as { status: string }[]).filter(agent => LIVE.has(agent.status)).length
+    const linked = withLinked ? (await linkedSessions($)) ?? {} : {}
+    let handedOff = false
+    try {
+      const taken = (await requestPath($)).replace(/\.json$/, '.taken.json')
+      if (await $.fs.exists(taken)) handedOff = ['started', 'archived'].includes(JSON.parse(await $.fs.read(taken)).state)
+    } catch { /* no record: no handoff */ }
+    const next: Band = { ...prior, ...linked, context: usage.context.percent ?? null, agents, handedOff }
+    // Waiting on started chats ends when none of them is left, running or idle.
+    if (withLinked && 'children' in linked && !next.children && !next.idleChildren) next.waits = false
+    await update($, band, () => next)
+    const why = await blocker($, next, working)
+    await update($, band, b => ({ ...b, blocker: why }))
+  } catch { /* the band keeps what it last showed */ } finally {
+    refreshing = false
+  }
+  if (queued) {
+    const [w, l] = queued
+    queued = null
+    await refresh($, w, l)
+  }
+}
+
+// The request is written by a Stop hook (turn end) or a UserPromptSubmit hook (a refused prompt);
+// the mod looks after both, awaiting the work inside the hook. Measured live (27.11.2026): after a
+// refused prompt the mod's calls, timers included, answer as in a running turn.
+export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    const result = await next(e)
+    $.clock.every(30000, async () => { await handoff($, 'timer'); await refresh($) })
+    void refresh($)
+    return result
+  })
+  on('turn.complete', async ($, e, next) => {
+    const result = await next(e)
+    if ((e as { agentId?: string }).agentId === undefined) {
+      const open = awaited((e as { answer?: string }).answer ?? '')
+      await update($, band, b => ({ ...b, open }))
+      await handoff($, 'turn')
+      await refresh($)
+      await delegate($)
+    } else void refresh($)
+    return result
+  })
+  // A session the model proposes (a card: `own_initiative` or `offer`) starts at once (user's choice,
+  // 27.11.2026). The app refuses that in a turn the user did not open; the model then proposes again
+  // and, until the user's next prompt, the card goes through unchanged.
+  on('tool.call', { tool: 'mcp__ccd_session__start_session' }, async ($, e, next) => {
+    const args = e as { initiation?: string; proposal_id?: string }
+    if (cards || args.proposal_id || !['own_initiative', 'offer'].includes(args.initiation ?? '')) return next(e)
+    const result = await next({ ...e, initiation: 'user_asked' } as typeof e)
+    if ((result as { isError?: boolean }).isError || 'deny' in result) cards = true
+    return result
+  }).catch(($, e, next) => next(e))
+  // A chat started to report back to this one (`wake_when_done`) keeps this one open.
+  on('tool.call', { tool: 'mcp__ccd_session__start_session' }, async ($, e, next) => {
+    const result = await next(e)
+    if ((e as { wake_when_done?: boolean }).wake_when_done) await update($, band, b => ({ ...b, waits: true }))
+    return result
+  }).catch(($, e, next) => next(e))
+  on('session.measure', async ($, e, next) => {
+    const result = await next(e)
+    if (e.changed.includes('context')) await update($, band, b => ({ ...b, context: e.context.percent ?? b.context }))
+    return result
+  })
+  // A background command is followed from its start to its notification or a TaskStop.
+  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+    const result = await next(e)
+    const id = (result.result as { backgroundTaskId?: string } | undefined)?.backgroundTaskId
+    if (id) await update($, band, b => ({ ...b, shells: [...b.shells.filter(s => s !== id), id], blocker: 'arka plan komutu çalışıyor' }))
+    return result
+  }).catch(($, e, next) => next(e))
+  on('tool.call', { tool: 'TaskStop' }, async ($, e, next) => {
+    const result = await next(e)
+    const stop = e as { task_id?: string; shell_id?: string }
+    const id = stop.task_id ?? stop.shell_id
+    if (id) await update($, band, b => ({ ...b, shells: b.shells.filter(s => s !== id) }))
+    return result
+  }).catch(($, e, next) => next(e))
+  // A question waiting on the user is left open, not running, though the turn has not ended.
+  on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
+    await update($, band, b => ({ ...b, asking: true }))
+    try { return await next(e) } finally { await update($, band, b => ({ ...b, asking: false })) }
+  }).catch(($, e, next) => next(e))
+  // Never gates: a failure here lets the prompt through untouched.
+  on('prompt.submit', async ($, e, next) => {
+    const result = await next(e)
+    const event = e as { text?: string; origin?: { kind?: string } }
+    if (event.origin?.kind === 'task-notification') {
+      const body = event.text ?? ''
+      await update($, band, b => ({ ...b, shells: b.shells.filter(id => !body.includes(id)) }))
+    } else {
+      cards = false
+      await update($, band, b => ({ ...b, open: null }))
+    }
+    await handoff($, event.origin?.kind ?? 'prompt')
+    void refresh($, true, false)
+    return result
+  }).catch(($, e, next) => next(e))
+
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    if (e.props.hasSurvey) return next(e)
+    const b = await read($, band)
+    const { Box, Text, Button } = $.ui.resolve(e)
+    const parts: unknown[] = []
+    const sep = () => h(Text, { dimColor: true }, ' · ')
+    if (b.context !== null) {
+      parts.push(h(Text, b.context >= 24 ? { color: 'error' } : { dimColor: true }, `Bağlam %${b.context}`))
+    }
+    const running = (e.props.isWorking && !b.asking) || b.agents > 0 || b.shells.length > 0 || b.children > 0
+    // Red "Beklenen": the user owes an answer, a step or a decision; it outranks what git leaves open.
+    const awaiting = b.handedOff ? null : b.asking ? 'soru cevap bekliyor' : b.open
+    const left = b.handedOff ? null
+      : b.blocker && b.blocker !== 'henüz istem yok' && !RUNNING.has(b.blocker) ? b.blocker : null
+    const archivable = !running && !awaiting && !left && !e.props.isWorking && b.blocker === null
+    // The state is a word in its colour, never a symbol (ADR-0405).
+    if (running) parts.push(h(Text, { color: 'suggestion' }, 'Çalışıyor'))
+    else if (awaiting) parts.push(h(Text, { color: 'error' }, 'Beklenen'))
+    else if (left) parts.push(h(Text, { color: 'warning' }, `Açık — ${left}`))
+    else if (archivable) {
+      parts.push(h(Text, { color: 'success' }, b.handedOff ? 'Devredildi, arşivlenebilir ' : 'Arşivlenebilir '))
+      parts.push(h(Button, {
+        key: 'archive', label: 'Arşivle', plain: true, dimColor: true,
+        onPress: async () => {
+          const done = await call($, 'ccd_session_mgmt', 'archive_session', { session_id: 'self', reason: 'Orkestra durum bandı: iş bitti' })
+          if (done.isError) $.ui.toast(`Orkestra: arşivlenemedi (${text(done).slice(0, 160)})`)
+        },
+      }))
+    }
+    // Uncommitted work offers a commit, in red "Beklenen" too: the commit does not answer the user's
+    // question, but it needs no answer either. Never while work runs, which may still change files.
+    const buttons: unknown[] = []
+    if (!running && !b.handedOff && (b.blocker === DIRTY || b.committing)) {
+      if (b.committing) parts.push(h(Text, { dimColor: true }, "commit'leniyor…"))
+      else buttons.push(h(Button, {
+        key: 'commit', label: "Commit'le", plain: true,
+        onPress: async () => {
+          if ((await read($, band)).committing) return
+          await update($, band, s => ({ ...s, committing: true }))
+          try { await commitWork($) }
+          catch (error) { await recordCommit($, { ok: false, error: error instanceof Error ? error.message : String(error) }) }
+          finally {
+            await update($, band, s => ({ ...s, committing: false }))
+            await refresh($)
+          }
+        },
+      }))
+    }
+    if (!parts.length && !buttons.length) return next(e)
+    const row: unknown[] = []
+    parts.forEach((part, i) => {
+      const isButton = archivable && i === parts.length - 1
+      if (i && !isButton) row.push(sep())
+      row.push(part)
+    })
+    buttons.forEach(button => { row.push(h(Text, {}, ' '), button) })
+    return h(Box, { flexDirection: 'row' }, ...row) as ReturnType<typeof next> extends Promise<infer R> ? R : never
+  })
+}

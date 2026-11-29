@@ -1,0 +1,764 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Orkestra v1.1 policy",
+  "required": [
+    "schema_version",
+    "projects"
+  ],
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "defaults": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "enum": [
+            "control",
+            "monitor"
+          ],
+          "default": "control"
+        },
+        "github": {
+          "type": "object",
+          "properties": {
+            "repository": {
+              "type": "string",
+              "pattern": "^[\\w.-]+/[\\w.-]+$"
+            },
+            "default_branch": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "allowed_push_branches": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "not": {
+                  "pattern": "\\.\\."
+                }
+              }
+            },
+            "actions": {
+              "type": "object",
+              "properties": {
+                "read": {
+                  "enum": [
+                    "allow",
+                    "require_approval",
+                    "deny"
+                  ]
+                },
+                "push": {
+                  "enum": [
+                    "allow",
+                    "require_approval",
+                    "deny"
+                  ]
+                },
+                "pr_create": {
+                  "enum": [
+                    "allow",
+                    "require_approval",
+                    "deny"
+                  ]
+                },
+                "pr_edit": {
+                  "enum": [
+                    "allow",
+                    "require_approval",
+                    "deny"
+                  ]
+                },
+                "pr_comment": {
+                  "enum": [
+                    "allow",
+                    "require_approval",
+                    "deny"
+                  ]
+                },
+                "pr_close": {
+                  "enum": [
+                    "allow",
+                    "require_approval",
+                    "deny"
+                  ]
+                },
+                "pr_merge": {
+                  "enum": [
+                    "allow",
+                    "require_approval",
+                    "deny"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "jira": {
+          "type": "object",
+          "properties": {
+            "site": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$"
+            },
+            "project_key": {
+              "type": "string",
+              "pattern": "^[A-Z][A-Z0-9]*$"
+            },
+            "actions": {
+              "type": "object",
+              "properties": {
+                "read": {
+                  "enum": [
+                    "allow",
+                    "require_approval",
+                    "deny"
+                  ]
+                },
+                "issue_create": {
+                  "enum": [
+                    "allow",
+                    "require_approval",
+                    "deny"
+                  ]
+                },
+                "issue_edit": {
+                  "enum": [
+                    "allow",
+                    "require_approval",
+                    "deny"
+                  ]
+                },
+                "issue_transition": {
+                  "enum": [
+                    "allow",
+                    "require_approval",
+                    "deny"
+                  ]
+                },
+                "issue_comment": {
+                  "enum": [
+                    "allow",
+                    "require_approval",
+                    "deny"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "postgresql": {
+          "type": "object",
+          "properties": {
+            "server": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "database": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "schema": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "environment": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "connection": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "actions": {
+              "type": "object",
+              "properties": {
+                "read": {
+                  "enum": [
+                    "allow",
+                    "require_approval",
+                    "deny"
+                  ]
+                },
+                "create": {
+                  "enum": [
+                    "allow",
+                    "require_approval",
+                    "deny"
+                  ]
+                },
+                "update": {
+                  "enum": [
+                    "allow",
+                    "require_approval",
+                    "deny"
+                  ]
+                },
+                "delete": {
+                  "enum": [
+                    "allow",
+                    "require_approval",
+                    "deny"
+                  ]
+                },
+                "inspect_roles": {
+                  "enum": [
+                    "allow",
+                    "require_approval",
+                    "deny"
+                  ]
+                },
+                "manage_roles": {
+                  "enum": [
+                    "allow",
+                    "require_approval",
+                    "deny"
+                  ]
+                },
+                "ddl": {
+                  "enum": [
+                    "allow",
+                    "require_approval",
+                    "deny"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "local": {
+          "type": "object",
+          "deprecated": true,
+          "description": "Kaldırıldı (ADR-0371): yerel süreç sandbox'ı yok; bölüm yok sayılır, silebilirsiniz."
+        },
+        "integration": {
+          "type": "object",
+          "properties": {
+            "commit": {
+              "enum": [
+                "off",
+                "turn"
+              ],
+              "default": "off"
+            },
+            "merge": {
+              "enum": [
+                "off",
+                "default_branch"
+              ],
+              "default": "off"
+            }
+          },
+          "additionalProperties": false
+        },
+        "environments": {
+          "type": "object",
+          "properties": {
+            "work": {
+              "type": "object",
+              "properties": {
+                "environment": {
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "repository": {
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "branch": {
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "server": {
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "database": {
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "schema": {
+                  "type": "string",
+                  "pattern": "\\S"
+                }
+              },
+              "additionalProperties": false
+            },
+            "reference": {
+              "type": "object",
+              "properties": {
+                "environment": {
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "repository": {
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "branch": {
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "server": {
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "database": {
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "schema": {
+                  "type": "string",
+                  "pattern": "\\S"
+                }
+              },
+              "additionalProperties": false
+            },
+            "deploy": {
+              "type": "object",
+              "properties": {
+                "environment": {
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "repository": {
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "branch": {
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "server": {
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "database": {
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "schema": {
+                  "type": "string",
+                  "pattern": "\\S"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "standards": {
+          "type": "object",
+          "properties": {
+            "branch": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "commit": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "pr_title": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "pr_body": {
+              "type": "string",
+              "pattern": "\\S"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "projects": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "enum": [
+              "control",
+              "monitor"
+            ],
+            "default": "control"
+          },
+          "github": {
+            "type": "object",
+            "properties": {
+              "repository": {
+                "type": "string",
+                "pattern": "^[\\w.-]+/[\\w.-]+$"
+              },
+              "default_branch": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "allowed_push_branches": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "not": {
+                    "pattern": "\\.\\."
+                  }
+                }
+              },
+              "actions": {
+                "type": "object",
+                "properties": {
+                  "read": {
+                    "enum": [
+                      "allow",
+                      "require_approval",
+                      "deny"
+                    ]
+                  },
+                  "push": {
+                    "enum": [
+                      "allow",
+                      "require_approval",
+                      "deny"
+                    ]
+                  },
+                  "pr_create": {
+                    "enum": [
+                      "allow",
+                      "require_approval",
+                      "deny"
+                    ]
+                  },
+                  "pr_edit": {
+                    "enum": [
+                      "allow",
+                      "require_approval",
+                      "deny"
+                    ]
+                  },
+                  "pr_comment": {
+                    "enum": [
+                      "allow",
+                      "require_approval",
+                      "deny"
+                    ]
+                  },
+                  "pr_close": {
+                    "enum": [
+                      "allow",
+                      "require_approval",
+                      "deny"
+                    ]
+                  },
+                  "pr_merge": {
+                    "enum": [
+                      "allow",
+                      "require_approval",
+                      "deny"
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          },
+          "jira": {
+            "type": "object",
+            "properties": {
+              "site": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$"
+              },
+              "project_key": {
+                "type": "string",
+                "pattern": "^[A-Z][A-Z0-9]*$"
+              },
+              "actions": {
+                "type": "object",
+                "properties": {
+                  "read": {
+                    "enum": [
+                      "allow",
+                      "require_approval",
+                      "deny"
+                    ]
+                  },
+                  "issue_create": {
+                    "enum": [
+                      "allow",
+                      "require_approval",
+                      "deny"
+                    ]
+                  },
+                  "issue_edit": {
+                    "enum": [
+                      "allow",
+                      "require_approval",
+                      "deny"
+                    ]
+                  },
+                  "issue_transition": {
+                    "enum": [
+                      "allow",
+                      "require_approval",
+                      "deny"
+                    ]
+                  },
+                  "issue_comment": {
+                    "enum": [
+                      "allow",
+                      "require_approval",
+                      "deny"
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          },
+          "postgresql": {
+            "type": "object",
+            "properties": {
+              "server": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "database": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "schema": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "environment": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "connection": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "actions": {
+                "type": "object",
+                "properties": {
+                  "read": {
+                    "enum": [
+                      "allow",
+                      "require_approval",
+                      "deny"
+                    ]
+                  },
+                  "create": {
+                    "enum": [
+                      "allow",
+                      "require_approval",
+                      "deny"
+                    ]
+                  },
+                  "update": {
+                    "enum": [
+                      "allow",
+                      "require_approval",
+                      "deny"
+                    ]
+                  },
+                  "delete": {
+                    "enum": [
+                      "allow",
+                      "require_approval",
+                      "deny"
+                    ]
+                  },
+                  "inspect_roles": {
+                    "enum": [
+                      "allow",
+                      "require_approval",
+                      "deny"
+                    ]
+                  },
+                  "manage_roles": {
+                    "enum": [
+                      "allow",
+                      "require_approval",
+                      "deny"
+                    ]
+                  },
+                  "ddl": {
+                    "enum": [
+                      "allow",
+                      "require_approval",
+                      "deny"
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          },
+          "local": {
+            "type": "object",
+            "deprecated": true,
+            "description": "Kaldırıldı (ADR-0371): yerel süreç sandbox'ı yok; bölüm yok sayılır, silebilirsiniz."
+          },
+          "integration": {
+            "type": "object",
+            "properties": {
+              "commit": {
+                "enum": [
+                  "off",
+                  "turn"
+                ],
+                "default": "off"
+              },
+              "merge": {
+                "enum": [
+                  "off",
+                  "default_branch"
+                ],
+                "default": "off"
+              }
+            },
+            "additionalProperties": false
+          },
+          "environments": {
+            "type": "object",
+            "properties": {
+              "work": {
+                "type": "object",
+                "properties": {
+                  "environment": {
+                    "type": "string",
+                    "pattern": "\\S"
+                  },
+                  "repository": {
+                    "type": "string",
+                    "pattern": "\\S"
+                  },
+                  "branch": {
+                    "type": "string",
+                    "pattern": "\\S"
+                  },
+                  "server": {
+                    "type": "string",
+                    "pattern": "\\S"
+                  },
+                  "database": {
+                    "type": "string",
+                    "pattern": "\\S"
+                  },
+                  "schema": {
+                    "type": "string",
+                    "pattern": "\\S"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "reference": {
+                "type": "object",
+                "properties": {
+                  "environment": {
+                    "type": "string",
+                    "pattern": "\\S"
+                  },
+                  "repository": {
+                    "type": "string",
+                    "pattern": "\\S"
+                  },
+                  "branch": {
+                    "type": "string",
+                    "pattern": "\\S"
+                  },
+                  "server": {
+                    "type": "string",
+                    "pattern": "\\S"
+                  },
+                  "database": {
+                    "type": "string",
+                    "pattern": "\\S"
+                  },
+                  "schema": {
+                    "type": "string",
+                    "pattern": "\\S"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "deploy": {
+                "type": "object",
+                "properties": {
+                  "environment": {
+                    "type": "string",
+                    "pattern": "\\S"
+                  },
+                  "repository": {
+                    "type": "string",
+                    "pattern": "\\S"
+                  },
+                  "branch": {
+                    "type": "string",
+                    "pattern": "\\S"
+                  },
+                  "server": {
+                    "type": "string",
+                    "pattern": "\\S"
+                  },
+                  "database": {
+                    "type": "string",
+                    "pattern": "\\S"
+                  },
+                  "schema": {
+                    "type": "string",
+                    "pattern": "\\S"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          },
+          "standards": {
+            "type": "object",
+            "properties": {
+              "branch": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "commit": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "pr_title": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "pr_body": {
+                "type": "string",
+                "pattern": "\\S"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

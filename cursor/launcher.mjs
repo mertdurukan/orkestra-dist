@@ -1,0 +1,114 @@
+import { readFileSync, existsSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { basename, isAbsolute, join } from "node:path";
+import { parseArgs } from "node:util";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { inspectCapture, probe } from "./probe.mjs";
+import { productDir } from "./runtime.mjs";
+import { selectedSettings } from "./selection.mjs";
+
+const root = fileURLToPath(new URL(".", import.meta.url));
+const metadata = JSON.parse(readFileSync(join(root, "orkestra-platform.json"), "utf8"));
+const taskCommands = new Set([
+  "profile", "start", "status", "checkpoint",
+  "close", "archive", "handoff", "pause", "cancel", "resume", "replan",
+  "approve", "summary", "metrics",
+]);
+const settingsCommands = new Set(["settings-path", "init", "settings-export", "settings-import", "settings-set", "settings-location", "settings-ui", "doctor"]);
+const usage = "node launcher.mjs --surface <cli|ide> <help|probe|inspect-capture|settings|transfer|init|doctor|settings-export|settings-import|settings-set|task>";
+
+function printGuide(names) {
+  for (const name of names) {
+    process.stdout.write(readFileSync(join(root, "docs", name + ".md"), "utf8") + "\n");
+  }
+}
+
+// The product entry runs in this process: a second Node start-up cost ~150-200 ms per task command
+// (I-277, ADR-0366). The entry reads its arguments from process.argv and sets process.exitCode.
+async function core(args) {
+  // ADR-0406: the newest signed product on the device, or this package's copy.
+  const product = metadata.product ? join(productDir(root).dir, basename(metadata.product)) : "";
+  if (!product || !existsSync(product)) {
+    throw new Error("Node ürün girişi bu pakete eklenmemiş.");
+  }
+  process.argv = [process.execPath, product, ...args];
+  process.exitCode = undefined;
+  await import(pathToFileURL(product).href);
+  return process.exitCode ?? 0;
+}
+
+function task(surface, options) {
+  const { positionals, tokens } = parseArgs({
+    args: options,
+    options: { project: { type: "string" }, model: { type: "string" } },
+    strict: false,
+    allowPositionals: true,
+    tokens: true,
+  });
+  const action = tokens.find(token => token.kind === "positional");
+  // Help needs no project: the core returns every command's syntax line.
+  if (options.includes("--help") || options.includes("-h")) return core(["--help"]);
+  // Project-free pure decision: continue, compact or hand off.
+  if (action && positionals[0] === "continuation" && action.index === 0) return core(options);
+  if (!action || !taskCommands.has(positionals[0])) {
+    throw new Error("Önce proje/model bilgisi ve bir görev komutu girin.");
+  }
+  const prefix = parseArgs({
+    args: options.slice(0, action.index),
+    options: { project: { type: "string" }, model: { type: "string" } },
+  }).values;
+  if (!prefix.project) throw new Error("--project zorunludur.");
+  if (positionals[0] === "start" && !prefix.model) throw new Error("--model zorunludur.");
+  const args = ["--platform", metadata.platform, "--surface", surface, "--project", prefix.project];
+  if (prefix.model) args.push("--model", prefix.model);
+  const rest = options.slice(action.index);
+  if (rest.some(arg => /^--(?:platform|surface|project|model)(?:=|$)/.test(arg))) {
+    throw new Error("Görev yönlendirme seçenekleri yalnız görev komutundan önce kullanılabilir.");
+  }
+  return core([...args, ...rest]);
+}
+
+async function main(args) {
+  if (args.length === 0 || args[0] === "--help") {
+    console.log(usage);
+    return 0;
+  }
+  const [flag, surface, command, ...options] = args;
+  if (flag !== "--surface" || !["cli", "ide"].includes(surface) || !command) {
+    throw new Error(usage);
+  }
+  if (command === "task") return task(surface, options);
+  if (command === "settings-import" && options.some(arg => /^--select(?:=|$)/.test(arg))) {
+    return selectedSettings(options, core);
+  }
+  if (settingsCommands.has(command)) return core([command, ...options]);
+  if (command === "probe") {
+    const { values } = parseArgs({ args: options, options: { version: { type: "string" } } });
+    console.log(JSON.stringify(probe(metadata, surface, values.version), null, 2));
+    return 0;
+  }
+  if (command === "inspect-capture") {
+    if (surface !== "cli" || options.length !== 1) throw new Error("CLI olay kaydı dosyası gerekli.");
+    console.log(JSON.stringify(inspectCapture(metadata.platform, options[0]), null, 2));
+    return 0;
+  }
+  if (command === "settings") {
+    if (!options.length) return core(["settings-path"]);
+    // Every platform: the settings page (all files on one screen, checked before saving).
+    if (options.length !== 1 || options[0] !== "--open") throw new Error("Ayar sayfasını açmak için --open kullanın.");
+    return core(["settings-ui"]);
+  }
+  if (options.length) throw new Error("Beklenmeyen komut argümanı.");
+  if (command === "help") printGuide(["kurulum", "ayarlar", "tasima"]);
+  else if (command === "transfer") printGuide(["tasima"]);
+  else throw new Error(usage);
+  return 0;
+}
+
+try {
+  process.exitCode = await main(process.argv.slice(2));
+} catch (error) {
+  console.error(error.message);
+  process.exitCode = 2;
+}
+

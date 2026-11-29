@@ -1,0 +1,2427 @@
+#!/usr/bin/env node
+// Platform hook entry: `node hooks.mts PLATFORM EVENT` reads the platform's hook JSON on stdin.
+// Blocking gates (deletion guard, configuration guard, settings request, stage and question write
+// lock, scope, working-tree write lock, loop guard, paused task, loop budget, external operation permission)
+// and the task record (checkpoint, token usage, actual model, handoff) run here, so
+// the model never calls a record command. A passing gate adds no text to the model's context.
+// Every refusal is `deny` with a reason on all three platforms; approval comes from the user's own
+// words in that turn, never from a platform `ask` dialog (not enforced by every platform).
+import {closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync} from 'node:fs';
+import {basename, dirname, isAbsolute, join, relative, resolve} from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {homedir, tmpdir} from 'node:os';
+import {fileURLToPath} from 'node:url';
+import {DatabaseSync} from 'node:sqlite';
+import yaml from './vendor/yaml/dist/index.js';
+import {approvalWord, digest, homeRoot, identifier, limitMode, present, readText, redact, rootPath, writeText, LOCATION_FILE, PLATFORMS, Store, transaction, UNKNOWN_MODEL} from './state.mts';
+import {branchMatches, loadProfile} from './policy.mts';
+import {calibration, decideHandoff, decisionWindow, noteCompactions, DEFAULTS, handoffDirectory, handoffDocument, MARKER, performHandoff, readRecord, remainingCalls,
+  sessionKey, successorPrompt, writeRecord, type HandoffRecord, type Launch} from './handoff.mts';
+import {openSuccessor, type Open} from './successor.mts';
+import {endTurn, turnLine} from './integration.mts';
+import {message} from './messages.mts';
+import {describeEnvironments, needsEnvironments} from './environments.mts';
+import {projectRules, pullInBackground} from './config-sync.mts';
+import {MIN_STEMS, repositoryFile, repositoryOf, stems, topicConfig, topicKeys, TOUCH_MS, withTopics} from './topics.mts';
+import {cacheLifetime, noteUnpriced, profileFor, windowFor, writeUnits} from './models.mts';
+import {modelRefusal, syncClaudeSettings} from './model-guard.mts';
+
+type Bag = Record<string, any>;
+export type Phase = 'pre'|'post'|'failed'|'prompt'|'stop'|'compact'|'start'|'other';
+export type HookEvent = {
+  platform: string; event: string; phase: Phase; tool: 'shell'|'write'|'delete'|'mcp'|'other';
+  name: string; command?: string; path?: string; args?: Bag; cwd: string; session: string;
+  transcript?: string; prompt?: string; exitCode?: number; repeat?: boolean; ratio?: number; title?: string;
+  model?: string; step?: number; message?: string;
+  // Claude Code: the calling agent's effort level and, inside a subagent, its id (ADR-0403).
+  effort?: string; agent?: string;
+  // Cursor (live capture 2026-11-26, ADR-0367 revision 6): preCompact carries the exact context
+  // (`context_tokens`, `context_window_size`); stop and afterAgentResponse carry the turn's summed
+  // model-call usage (`usage`), never a share of the window.
+  tokens?: number; window?: number; usage?: {input: number; read: number; write: number; output: number};
+};
+// notice: a line for the user only (Claude Code `systemMessage`); it adds nothing to the model's context.
+export type Outcome = {decision?: 'allow'|'deny'|'ask'; block?: boolean; reason?: string; context?: string; notice?: string};
+
+const PHASES: Record<string, Phase> = {
+  PreToolUse:'pre', PostToolUse:'post', PostToolUseFailure:'failed', UserPromptSubmit:'prompt', Stop:'stop',
+  PreCompact:'compact', SessionStart:'start', preToolUse:'pre', beforeShellExecution:'pre', beforeMCPExecution:'pre',
+  postToolUse:'post', postToolUseFailure:'failed', beforeSubmitPrompt:'prompt', stop:'stop', preCompact:'compact',
+  sessionStart:'start',
+  // Antigravity runs PreInvocation before every model call; the first one of a turn is the prompt event.
+  PreInvocation:'prompt',
+};
+const SHELL = /^(bash|powershell|shell|run_command|run_shell_command|execute_command)$/i;
+const WRITE = /^(write|edit|multiedit|notebookedit|write_to_file|replace_file_content|multi_replace_file_content|write_file|replace)$/i;
+const pick = (value: Bag | undefined, keys: string[]) => {
+  for (const key of keys) if (typeof value?.[key] === 'string' && value[key]) return value[key] as string;
+  return undefined;
+};
+const parseArgs = (value: unknown): Bag => {
+  if (value && typeof value === 'object') return value as Bag;
+  // A tool input that is no JSON object (a raw patch text) is kept as `input`, never dropped.
+  if (typeof value === 'string') try { const parsed = JSON.parse(value); return parsed && typeof parsed === 'object' ? parsed : {input: value}; } catch { return {input: value}; }
+  return {};
+};
+// Antigravity sends each argument value JSON-encoded (agy 1.5.18 live run 27.11.2026: `write_file`
+// {"Path":"\"C:\\...\\notes.txt\"","Content":"\"x\""}); a quoted value is decoded once.
+const unquoted = (args: Bag): Bag => Object.fromEntries(Object.entries(args).map(([key, value]) => {
+  if (typeof value !== 'string' || value.length < 2 || value[0] !== '"' || !value.endsWith('"')) return [key, value];
+  try { const decoded = JSON.parse(value); return [key, typeof decoded === 'string' ? decoded : value]; } catch { return [key, value]; }
+}));
+// Exit code from a failure text. Claude Code writes `Exit code 3`; a tool error text such as
+// `exit status 2` or `exited with code 2` is read the same way; unknown failure text counts as 1.
+export const exitOf = (text: unknown) => {
+  const match = /exit(?:ed)?(?: with)?(?: code| status)?:?\s*(-?\d+)/i.exec(String(text ?? ''));
+  return match ? Number(match[1]) : 1;
+};
+
+// One event shape for the three platforms (field names from their official hook references and the
+// Antigravity live run of 2026-11-25: `toolCall`, `workspacePaths`, `lastUserInput`, `modelName`, `error`).
+const whole = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : undefined;
+export function normalize(platform: string, event: string, raw: Bag): HookEvent {
+  if (!Object.hasOwn(PLATFORMS, platform)) throw new Error('unsupported platform');
+  const phase = PHASES[event] ?? 'other';
+  let name = '', args: Bag = {}, cwd = '', session = '', transcript: string | undefined;
+  let prompt: string | undefined, repeat = false, ratio: number | undefined, title: string | undefined;
+  let model: string | undefined, step: number | undefined, message: unknown, effort: string | undefined, agent: string | undefined;
+  let tokens: number | undefined, window: number | undefined, usage: HookEvent['usage'];
+  if (platform === 'claude-code') {
+    name = String(raw.tool_name ?? ''); args = parseArgs(raw.tool_input);
+    cwd = raw.cwd; session = raw.session_id; transcript = raw.transcript_path; prompt = raw.prompt;
+    repeat = !!raw.stop_hook_active; message = raw.last_assistant_message; title = raw.session_title; model = raw.model?.id ?? raw.model;
+    const level = raw.effort?.level ?? raw.effort;
+    if (typeof level === 'string' && level) effort = level;
+    if (typeof raw.agent_id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(raw.agent_id)) agent = raw.agent_id;
+  } else if (platform === 'cursor') {
+    if (event === 'beforeShellExecution') { name = 'Shell'; args = {command: raw.command}; }
+    else if (event === 'beforeMCPExecution') { name = 'MCP:' + (raw.mcp_server_name ?? '') + ':' + (raw.tool_name ?? ''); args = parseArgs(raw.tool_input); }
+    else { name = String(raw.tool_name ?? ''); args = parseArgs(raw.tool_input); }
+    // The IDE window sends `cwd: ""` for shell commands and its roots as `/C:/…` (live 27.11.2026);
+    // the CLI sends `C:\…`. Either way the folder is the workspace root, in Windows form.
+    cwd = uriDrive(raw.cwd || raw.workspace_roots?.[0]); session = raw.conversation_id; transcript = raw.transcript_path;
+    prompt = raw.prompt; repeat = Number(raw.loop_count ?? 0) > 0; model = cursorModel(raw);
+    if (typeof raw.context_usage_percent === 'number') ratio = raw.context_usage_percent / 100;
+    tokens = whole(raw.context_tokens) || undefined; window = whole(raw.context_window_size) || undefined;
+    if (whole(raw.input_tokens) !== undefined) usage = {input: raw.input_tokens, read: whole(raw.cache_read_tokens) ?? 0,
+      write: whole(raw.cache_write_tokens) ?? 0, output: whole(raw.output_tokens) ?? 0};
+  } else {
+    name = String(raw.toolCall?.name ?? ''); args = unquoted(parseArgs(raw.toolCall?.args));
+    cwd = raw.workspacePaths?.[0] ?? raw.cwd; session = raw.conversationId; transcript = raw.transcriptPath;
+    prompt = raw.lastUserInput; model = raw.modelName;
+    if (Number.isSafeInteger(raw.stepIdx)) step = raw.stepIdx;
+  }
+  const bare = name.replace(/^MCP:/, '');
+  const tool = SHELL.test(name) ? 'shell' : WRITE.test(name) ? 'write' : /^delete$/i.test(name) ? 'delete'
+    : name.startsWith('mcp__') || name.startsWith('MCP:') || /^mcp_/.test(name) ? 'mcp' : 'other';
+  const failed = phase === 'failed' || (phase === 'post' && platform === 'antigravity' && !!raw.error);
+  return {platform, event, phase: failed ? 'failed' : phase, tool, name: bare, args,
+    command: tool === 'shell' ? pick(args, ['command','CommandLine','commandLine','cmd']) : undefined,
+    path: tool === 'write' || tool === 'delete' ? pick(args, ['file_path','notebook_path','path','Path','target_file','TargetFile','AbsolutePath']) : undefined,
+    cwd: typeof cwd === 'string' && cwd ? cwd : process.cwd(), session: String(session ?? 'unknown'),
+    transcript, prompt, repeat, ratio, title, message: typeof message === 'string' ? message : undefined, model: typeof model === 'string' && model ? model : undefined, step,
+    ...(effort ? {effort} : {}), ...(agent ? {agent} : {}),
+    ...(tokens !== undefined ? {tokens} : {}), ...(window !== undefined ? {window} : {}), ...(usage ? {usage} : {}),
+    // Antigravity sends an empty `error` for a command that ran and exited non-zero, so its success is
+    // unknown here; `antigravityExit` reads the code from the transcript step.
+    exitCode: failed ? exitOf(raw.error ?? raw.error_message) : phase === 'post' && platform !== 'antigravity' ? 0 : undefined};
+}
+// A drive in URI path form (`/C:/Mert/x`, `/c:/`) as a Windows path (`C:/Mert/x`).
+function uriDrive(value: unknown) {
+  return typeof value === 'string' ? value.replace(/^\/([a-z]:)(?=[\\/]|$)/i, (_, drive: string) => drive.toUpperCase()) : value;
+}
+// Cursor names the model by its slug (`composer-2.5`, `claude-opus-5-5-high`); a context choice the
+// user made (`model_params` `{id: 'context', value: '300k'}`) travels as the `[context=…]` suffix
+// `windowFor` reads.
+function cursorModel(raw: Bag) {
+  const model = typeof raw.model === 'string' && raw.model ? raw.model : typeof raw.model_id === 'string' ? raw.model_id : undefined;
+  const context = Array.isArray(raw.model_params) ? raw.model_params.find((item: Bag) => item?.id === 'context')?.value : undefined;
+  return model && typeof context === 'string' && /^\d+(?:\.\d+)?[km]$/i.test(context) && !model.includes('[') ? `${model}[context=${context}]` : model;
+}
+// Cursor's stop usage sums every model call of the turn, and `input_tokens` already holds the cache
+// reads (live: 14131 input with 14016 read in a one-call turn). The context the next request starts
+// from is at least the mean call. Calls: one per tool-call line after the last user message, plus the
+// answer (the final text line may not be written yet when stop runs). Parallel tool calls on separate
+// lines count more calls and give a lower context: the safe side (no early handoff).
+export function cursorContext(usage: NonNullable<HookEvent['usage']>, transcript: string | undefined) {
+  const input = usage.input >= usage.read ? usage.input : usage.input + usage.read + usage.write;
+  if (!(input > 0)) return null;
+  let calls = 1;
+  if (transcript && existsSync(transcript)) {
+    const lines = readText(transcript).split('\n').filter(line => line.trim());
+    for (let index = lines.length - 1; index >= 0; index--) {
+      let entry: Bag; try { entry = JSON.parse(lines[index]); } catch { continue; }
+      if (entry?.role === 'user') break;
+      if (entry?.role === 'assistant' && Array.isArray(entry.message?.content)
+        && entry.message.content.some((part: Bag) => part?.type === 'tool_use')) calls++;
+    }
+  }
+  return Math.round(input / calls) + usage.output;
+}
+// Antigravity (agy 1.5.16, IDE 2.8.0): the transcript line whose `step_index` equals the hook's
+// `stepIdx` carries "Command exited with code N" once the step is done. No line, no code: undefined.
+export function antigravityExit(transcript: string | undefined, step: number | undefined) {
+  if (!transcript || step === undefined || !existsSync(transcript)) return undefined;
+  let code: number | undefined;
+  for (const line of readFileSync(transcript, 'utf8').split('\n')) {
+    if (!line.includes('"step_index":' + step)) continue;
+    try {
+      const entry = JSON.parse(line);
+      const match = entry?.step_index === step && /Command exited with code (-?\d+)/.exec(String(entry.content ?? ''));
+      if (match) code = Number(match[1]);
+    } catch { /* partial line while the platform writes */ }
+  }
+  return code;
+}
+
+// ---- gates ---------------------------------------------------------------------------------
+const DELETION: RegExp[] = [
+  /\brm\s+(?:-[a-z]*\s+)*-[a-z]*(?:r[a-z]*f|f[a-z]*r)\b/i, /\brm\s+(?:-[a-z]+\s+)*(?:-r|-R|--recursive)\b/,
+  /\bremove-item\b[^|;]*-recurse\b/i, /\b(?:rmdir|rd)\s+\/s\b/i, /\bdel\s+(?:\/[a-z]\s+)*\/s\b/i,
+  /\bgit\s+clean\s+-[a-z]*f/i, /\bgit\s+reset\s+--hard\b/i,
+  /\bgit\s+branch\s+-D\b/, /\bfind\b.*\s-delete\b/i, /\bdrop\s+(?:table|database|schema)\b/i, /\btruncate\s+(?:table\s+)?\w/i,
+  /\bdelete\s+from\s+[\w."]+\s*(?:;|$|')/i,
+];
+export function deletion(text: string | undefined) {
+  return !!text && DELETION.some(pattern => pattern.test(text));
+}
+// A force push rewrites remote history. Only a push the line runs counts, as in `externalAction`:
+// a commit message or a grep pattern that mentions one is data (27.11.2026). Inline code and a
+// dynamic program name cannot be split into words, so their text is read whole (the safe side).
+const FORCE_TEXT = /\bgit\b.*\bpush\b.*(?:\s--force(?:-with-lease)?\b|\s-[a-z]*f[a-z]*\b|\s\+\S)/i;
+const FORCE_WORD = /^(?:--force(?:-with-lease(?:=.*)?|-if-includes)?|-[a-zA-Z]*f[a-zA-Z]*|\+.+)$/;
+export function forcePush(command: string | undefined) {
+  if (!command) return false;
+  const {runs, code} = invoked(command);
+  return runs.some(words => gitSubcommand(words) === 'push'
+      ? words.some(word => word.dynamic || FORCE_WORD.test(word.text))
+      : !!words[0]?.dynamic && FORCE_TEXT.test(words.map(w => w.text).join(' ')))
+    || code.some(text => FORCE_TEXT.test(text));
+}
+function sqlAction(sql: string): string | null {
+  if (/\b(?:grant|revoke)\b|\b(?:create|alter|drop)\s+(?:role|user)\b/i.test(sql)) return 'manage_roles';
+  if (/\b(?:create|alter|drop|truncate)\s+(?:table|schema|index|view|database|function|sequence)\b/i.test(sql)) return 'ddl';
+  // TRUNCATE without TABLE and LOCK take ACCESS EXCLUSIVE-class locks that stall every reader (ADR-0389).
+  if (/\btruncate\s+(?:only\s+)?[\w."]+|\block\s+(?:table\b|[\w."]+\s+in\s+[a-z ]+\bmode\b)/i.test(sql)) return 'ddl';
+  if (/\binsert\s+into\b/i.test(sql)) return 'create';
+  if (/\bupdate\s+[\w."]+\s+set\b/i.test(sql)) return 'update';
+  if (/\bdelete\s+from\b/i.test(sql)) return 'delete';
+  return null;
+}
+// Rovo tools that only read but carry no read verb (discover, executeRead, user info).
+const ATLASSIAN_READ = /^(?:discover|executeread|atlassianuserinfo|getaccessibleatlassianresources|search|fetch|lookupjiraaccountid)$/i;
+// External operation → profile action rule (`v11/policy.mts` ACTIONS).
+export function externalAction(event: HookEvent): {service: string; action: string} | null {
+  if (event.tool === 'shell' && event.command) {
+    const command = event.command;
+    // Only a command the line runs counts; `grep "git push"` or `echo gh pr merge` is data (27.11.2026).
+    const {runs, code} = invoked(command);
+    const named = (pattern: RegExp) => runs.some(words => words[0]?.dynamic && pattern.test(words.map(w => w.text).join(' ')))
+      || code.some(text => pattern.test(text));
+    if (runs.some(words => gitSubcommand(words) === 'push') || named(/\bgit\b.*\bpush\b/i)) return {service:'github', action:'push'};
+    const listed = runs.map(ghPr).find(Boolean) ?? /\bgh\b.*\bpr\s+(create|edit|comment|close|merge)\b/i.exec(code.join('\n'))?.[1]?.toLowerCase();
+    if (listed) return {service:'github', action:'pr_' + listed};
+    if (/\bpsql\b/i.test(command)) { const action = sqlAction(command); if (action) return {service:'postgresql', action}; }
+    return null;
+  }
+  if (event.tool !== 'mcp') return null;
+  const name = event.name.toLowerCase();
+  const jira = (text: string) => {
+    if (/comment/.test(text)) return {service:'jira', action:'issue_comment'};
+    if (/transition/.test(text)) return {service:'jira', action:'issue_transition'};
+    if (/create/.test(text)) return {service:'jira', action:'issue_create'};
+    if (/edit|update/.test(text)) return {service:'jira', action:'issue_edit'};
+    return null;
+  };
+  // Atlassian Rovo MCP v2 runs discovered operations through executeWrite/executeDestructive; the
+  // operation is an argument, not the tool name. A Jira operation takes its Jira rule; anything else
+  // (Confluence, unknown, destructive) has no profile rule and is denied (fail-closed).
+  const leaf = name.split(/__|:/).at(-1) ?? name;
+  if (/^execute(write|destructive)$/.test(leaf) && /atlassian|rovo|jira|confluence/.test(name)) {
+    const operation = String(pick(event.args, ['name']) ?? '').toLowerCase();
+    if (leaf === 'executedestructive') return {service:'atlassian', action:'destructive:' + operation};
+    return (/jira|issue|worklog/.test(operation) ? jira(operation) : null) ?? {service:'atlassian', action:'write:' + operation};
+  }
+  // A service's MCP tool that is neither a known rule nor a reader is a write without a profile rule:
+  // denied (fail-closed). Live run 27.11.2026: Rovo `createConfluenceContent`, `addWorklogToJiraIssue`
+  // and GitHub `create_issue`, `create_branch` passed unclassified before.
+  // The reader test needs the tool name's own case (`getJiraIssue`: a verb, then a capital).
+  const tool = event.name.split(/__|:/).at(-1) ?? event.name;
+  const unknownWrite = (service: string) => reader(tool) || ATLASSIAN_READ.test(leaf) ? null : {service, action:'write:' + leaf};
+  if (/jira/.test(name)) return reader(tool) ? null : jira(name) ?? unknownWrite('jira');
+  if (/github|pull_request|pullrequest/.test(name)) {
+    if (reader(tool)) return null;
+    if (/merge/.test(name)) return {service:'github', action:'pr_merge'};
+    if (/comment|review/.test(name)) return {service:'github', action:'pr_comment'};
+    if (/create_pull_request|createpullrequest/.test(name)) return {service:'github', action:'pr_create'};
+    if (/update_pull_request|updatepullrequest/.test(name)) return {service:'github', action:'pr_edit'};
+    if (/push_files|create_or_update_file|delete_file/.test(name)) return {service:'github', action:'push'};
+    return unknownWrite('github');
+  }
+  if (/atlassian|rovo|confluence/.test(name)) return unknownWrite('atlassian');
+  const sql = pick(event.args, ['sql','query','statement']);
+  if (sql && /sql|postgres|pg/.test(name)) { const action = sqlAction(sql); if (action) return {service:'postgresql', action}; }
+  return null;
+}
+// A question turn ends with "?" and carries no explicit work request. A request counts only in a
+// sentence that is not itself a question ("Bunu düzeltelim mi?" stays a question): an approval word,
+// a Turkish "let's" form (-alım/-elim, not negative, not a think/look verb) or a write imperative.
+const NOT_WORK = /^(diye|deye|bak|gör|düşün|konuş|tartış|anla|incele|bekle|sora|araştır|okuya|öğren|hesapla|kontrol)/;
+const IMPERATIVES = new Set(['düzelt','ekle','kur','sil','uygula','güncelle','değiştir','başla','oluştur','kaldır','taşı',
+  'düzeltin','ekleyin','uygulayın','güncelleyin','değiştirin','başlayın','oluşturun','kaldırın','fix','implement','add','update',
+  'kaydet','yaz','çıkar','özetle','kaydedin','yazın','çıkarın','özetleyin','save','write']);
+function workRequest(sentence: string) {
+  if (approvalWord(sentence)) return true;
+  const lower = sentence.toLocaleLowerCase('tr');
+  if (/\b(let'?s|go ahead|do it)\b/.test(lower)) return true;
+  return lower.split(/[^\p{L}]+/u).some(word => IMPERATIVES.has(word)
+    || (/^\p{L}{2,}(y?alım|y?elim)$/u.test(word) && !/m[ae]y?(alım|elim)$/u.test(word) && !NOT_WORK.test(word)));
+}
+// A Turkish polite request is phrased as a question: an aorist or ability verb and the second-person
+// question particle ("Bunu bir çıkarır mısın?", "yazabilir misiniz?"). A talk or think verb stays a
+// question ("anlatır mısın?"), and so does the progressive ("yapıyor musun?"). Wrong deny, 27.11.2026.
+const TALK = /^(anlat|açıkla|söyle|bil|hatırla|yorumla|değerlendir|öner|sor)/;
+function politeRequest(sentence: string) {
+  const words = sentence.toLocaleLowerCase('tr').split(/[^\p{L}]+/u).filter(Boolean);
+  return words.some((word, at) => at > 0 && /^m[ıiuü]s[ıiuü]n([ıiuü]z)?$/u.test(word)
+    && /^\p{L}{2,}([ae]bilir|[aeıiuü]?r)$/u.test(words[at - 1]) && !/yor$/u.test(words[at - 1])
+    && !NOT_WORK.test(words[at - 1]) && !TALK.test(words[at - 1]));
+}
+const sentences = (prompt: string) => prompt.split(/(?<=[.!?\n])/).filter(part => part.trim());
+export function isQuestion(prompt: unknown) {
+  if (typeof prompt !== 'string' || !/\?\s*$/.test(prompt.trim())) return false;
+  const parts = sentences(prompt);
+  return !parts.filter(part => !/\?\s*$/.test(part.trim())).some(workRequest) && !parts.some(politeRequest);
+}
+// Root cause first (ADR-0381): the user's prompt reports a fault (a symptom, an error, "why").
+// Stems with Turkish suffixes; "hatasız", "sorunsuz" are no report; "kök neden" is the noun "root cause".
+// English words end at a word boundary: "Bugün" (today) is no "bug" (ADR-0407).
+const PROBLEM = /(?<![\p{L}])(?:hata(?!s[ıi]z)|sorun(?!suz)|bozu[kl]|çalışm[ıi]yor|çalışmad[ıi]|çök|patl[aı]|takıl|olmuyor|olmad[ıi]|gelmiyor|açılmıyor|beklenmedik|(?<!kök\s+)neden|niye|(?:errors?|bugs?|fail(?:s|ed|ing|ure|ures)?|broken|crash(?:es|ed|ing)?|exceptions?|not working|doesn'?t work|why)(?![\p{L}]))/iu;
+// A fault word in a hypothetical frame reports nothing (ADR-0407): "birisi sorun yaşadığında", "hata
+// olursa", "sorun yaşanmaması için", "hataları önlemek", "çöktüğünde", "when the request fails",
+// "error handling". A demonstrative ("bu hata olduğunda") keeps it a report about a known fault.
+const OCCUR = '(?:yaşa|ol|çık|al|ver|oluş|gel|karşılaş)';
+const WHEN = '(?:[dt][ıiuü]ğ[ıiuü](?:m[ıiuü]z|n[ıiuü]z|m)?n?d[ae]|[ıiuü]?nc[ae]|(?:[aeıiuü]?r|m[ae]z)?s[ae])(?![\\p{L}])';
+const GENERIC = new RegExp([
+  `(?<![\\p{L}])(?<!(?:^|[^\\p{L}])(?:bu|şu|o)\\s+)(?:hata|sorun)(?!y?s[ae])\\p{L}*\\s+(?:\\p{L}+\\s+)?(?:${OCCUR}\\p{L}*?(?:${WHEN}|m[ae]m[ae]s|m[ae]s[ıi]n(?![\\p{L}])|m[ae]y[ae]c[ae]k)|önle|engelle|önüne\\s+geç|kaçın|durumunda|halinde|yönetim)`,
+  `(?<![\\p{L}])(?<!(?:^|[^\\p{L}])(?:bu|şu|o)\\s+)(?:çök|patla|takıl|çalışma)\\p{L}*?${WHEN}`,
+  `\\b(?:when|if|whenever|in\\s+case)\\s+(?:\\S+\\s+){0,3}?(?:fails?|errors?|crash(?:es)?|breaks?)\\b`,
+  `\\b(?:error|exception)[\\s-]+handling\\b|\\b(?:error|bug)[\\s-]free\\b|\\b(?:prevent|avoid|handl[ei])(?:ng)?\\s+(?:\\S+\\s+)?(?:bugs|errors|failures|crashes)\\b`,
+].join('|'), 'giu');
+export function problemReport(prompt: unknown) {
+  return typeof prompt === 'string' && PROBLEM.test(prompt.replace(GENERIC, ' '));
+}
+// The lock guards the fix, not the user's notes: a turn whose request is to record or write up
+// something ("Bunu hafızaya kaydedelim", "özet çıkarır mısın?") is no fault report when it asks for no
+// fix, even if problems are its subject (wrong deny, 27.11.2026). A fix verb anywhere keeps the lock.
+const RECORD = /(?<![\p{L}])(?:kaydet|kayded|hafıza|belgele|özetle|özet|raporla|listele|çıkar|not\s+al|yaz(?!ılım)|write\s+(?:up|down)|save|record|note\s+down|remember)/iu;
+const FIX = /(?<![\p{L}])(?:düzelt|çöz|onar|gider|değiştir|güncelle|uygula|kaldır|sil|fix|repair|patch|resolve|change)/iu;
+export function diagnosisTurn(prompt: unknown) {
+  if (!problemReport(prompt)) return false;
+  const text = prompt as string;
+  if (FIX.test(text)) return true;
+  return !sentences(text).some(part => RECORD.test(part) && (workRequest(part) || politeRequest(part)));
+}
+// A command that observes nothing (navigation, echo) is no evidence for a root cause.
+const NO_EVIDENCE = /^\s*(?:cd|pwd|ls|dir|echo|clear|cls|git\s+status)\b[^;&|]*$/i;
+// The user explicitly asks for a settings change in this turn.
+export function settingsRequest(prompt: unknown) {
+  return typeof prompt === 'string' && /(^|[^\p{L}])(ayar|settings?|profil|izin|configur|yapılandır)/iu.test(prompt);
+}
+// Scope change (P8): `cli.mts replan` needs `--quote` with at least three words copied verbatim from
+// this turn's user prompt. Shadow by default (event only); ORKESTRA_GATE_SCOPE_CHANGE=ihlal denies.
+export function scopeBreach(event: HookEvent, prompt: string | null) {
+  if (event.tool !== 'shell' || !event.command || !/\bcli\.mts\b/.test(event.command) || !/\breplan\b/.test(event.command)) return false;
+  const match = /--quote(?:=|\s+)(?:"([^"]*)"|'([^']*)'|(\S+))/.exec(event.command);
+  const quote = (match?.[1] ?? match?.[2] ?? match?.[3] ?? '').trim();
+  return quote.split(/\s+/).filter(Boolean).length < 3 || !prompt?.includes(quote);
+}
+// A settings or verdict command counts only when the line runs the orkestra CLI with it, as in
+// `forcePush`: `node … cli.mts settings-set`, `node … launcher.mjs --surface cli settings-ui`,
+// `orkestra mcp enable`. A grep pattern, a file name (`settings-ui.mts`) or a commit message that
+// mentions one is data (27.11.2026). The command word must follow the CLI's name or a dynamic word
+// (`node $CLI settings-set`); a dynamic program name and inline code are read as text (the safe side).
+const SETTINGS_WORD = /^settings-(?:set|import|location|ui)$/i;
+const SETTINGS_TEXT = /\bsettings-(?:set|import|location|ui)\b(?![.\w-])|\bmcp\W{1,4}(?:enable|disable)\b/i;
+// A verdict on a shadow gate record is a person's judgement (ADR-0365 S7).
+const VERDICT_WORD = /^gate-verdict$/i;
+const VERDICT_TEXT = /\bgate-verdict\b(?![.\w-])/i;
+// `orkestra` is the product's bin (ADR-0382).
+const CLI_NAME = /^(?:cli\.mts|launcher\.mjs|orkestra(?:\.(?:cmd|ps1|exe|mjs))?)$/i;
+function cliCommand(command: string, word: RegExp, text: RegExp, mcp = false) {
+  const {runs, code} = invoked(command);
+  return runs.some(words => {
+    if (words[0]?.dynamic) return text.test(words.map(w => w.text).join(' '));
+    const at = words.findIndex((item, index) => !item.dynamic && (word.test(item.text)
+      || mcp && /^mcp$/i.test(item.text) && /^(?:enable|disable)$/i.test(words[index + 1]?.text ?? '')));
+    return at > 0 && words.slice(0, at).some(item => item.dynamic || CLI_NAME.test(item.text.replace(/^.*[\\/]/, '')));
+  }) || code.some(item => text.test(item));
+}
+export const settingsCommand = (command: string) => cliCommand(command, SETTINGS_WORD, SETTINGS_TEXT, true);
+export const verdictCommand = (command: string) => cliCommand(command, VERDICT_WORD, VERDICT_TEXT);
+const CONFIG_FILE = /\b(?:orchestrator|device)\.yaml\b|(?:\.orkestra|LOCALAPPDATA%?[\\/]Orkestra|Local[\\/]Orkestra)[\\/](?:config|state|location\.json)(?![\w.-])/i;
+// Not a bare `orkestra/state`: the repository itself is named orkestra and holds `state.mts`.
+// Configuration, task state and the pointer to a chosen data root (`location.json` in the home root):
+// an agent that could rewrite the pointer could swap in a configuration of its own.
+function guarded(root: string) {
+  const paths = [join(root, 'config'), join(root, 'state')];
+  try { paths.push(join(homeRoot(), LOCATION_FILE)); } catch { /* no home folder: no pointer */ }
+  return paths;
+}
+const SHELL_WRITE = /(?:^|[^<>=!-])>{1,2}(?!=)|\b(?:set-content|add-content|out-file|new-item|copy-item|move-item|remove-item|rename-item|tee|sed\s+-i|cp|mv|copy|move|del|rm|echo)\b/i;
+// A shell write into the configuration or task state: a placed target there, or a write that cannot be
+// placed on a line that names those files. Reading them (`cat orchestrator.yaml; echo ---`) is no write;
+// the whole-line test (a writer word anywhere plus the file name anywhere) refused it (27.11.2026).
+// A target named by a variable is read through the line's own literal assignments (`W=/x`, `$f="$s\a"`,
+// `p='a.md'`); only a target that still cannot be placed falls back to the line naming those files
+// (`W=/x; rm $W/a; grep x device.yaml` was refused, 27.11.2026).
+function configWrite(command: string, cwd: string, root: string | undefined) {
+  if (!root) return CONFIG_FILE.test(command) && SHELL_WRITE.test(command);
+  const candidate = shellTargets(command, cwd);
+  if (!candidate) return false;
+  const paths = guarded(root);
+  const hits = (target: string) => paths.some(path => within(path, target)) || /^(?:orchestrator|device)\.yaml$/i.test(basename(target));
+  if (candidate.targets.some(hits)) return true;
+  // `%LOCALAPPDATA%` (cmd) is a literal to the reader, so its target lands in the wrong folder.
+  if (CONFIG_FILE.test(command) && candidate.targets.some(target => /%\w+%/.test(target))) return true;
+  const values = bindings(command);
+  return candidate.open.some(({text, directory}) => {
+    let path = text === null ? null : expand(text, values);
+    if (path === null) return CONFIG_FILE.test(command);
+    if (CONFIG_FILE.test(path)) return true;
+    path = drivePath(path.replace(/^~(?=[\\/]|$)/, () => homedir()));
+    if (!isAbsolute(path) && directory === null) return CONFIG_FILE.test(command);
+    return hits(resolve(directory ?? cwd, path));
+  });
+}
+// Literal assignments on a command line, shell (`W=/x`, `export W="x"`), PowerShell (`$f = "x"`) and
+// inline code (`p = 'x'`). A name assigned twice, by an expression, by a compound operator or by a loop,
+// `with ... as`, `read` has no value.
+function bindings(command: string) {
+  const values = new Map<string, string | null>();
+  for (const match of command.matchAll(/\b(?:for(?:each)?\s*\(?\s*\$?|as\s+|read\s+(?:-\w+\s+)*)([A-Za-z_]\w*)/gi))
+    values.set(match[1].toLowerCase(), null);
+  const pattern = /(?:^|[\s;&|(])\$?([A-Za-z_]\w*)(\s*)([+\-*/.|&?:]?)=(?![=~])(\s*)/g;
+  for (let match; (match = pattern.exec(command));) {
+    const rest = command.slice(pattern.lastIndex);
+    const quoted = /^(?:"([^"]*)"|'([^']*)')(?=[\s;&|),]|$)/.exec(rest);
+    const bare = !match[2] && !match[4] ? /^[^\s;&|'"`()]+(?=[\s;&|)]|$)/.exec(rest) : null;
+    const value = match[3] ? null : quoted ? quoted[1] ?? quoted[2] : bare ? bare[0] : null;
+    const name = match[1].toLowerCase();
+    values.set(name, values.has(name) && values.get(name) !== value ? null : value);
+  }
+  return values;
+}
+// A target's text with its variables replaced; null when one has no known value (or a substitution remains).
+function expand(text: string, values: Map<string, string | null>, depth = 0): string | null {
+  if (depth > 4) return null;
+  const bare = /^[A-Za-z_]\w*$/.test(text) ? values.get(text.toLowerCase()) : undefined;
+  if (bare !== undefined) return bare === null ? null : expand(bare, values, depth + 1);
+  let unknown = false;
+  const out = text.replace(/\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)(?!:)/g, (_, braced, plain) => {
+    const value = values.get((braced ?? plain).toLowerCase());
+    const inner = value == null ? null : expand(value, values, depth + 1);
+    if (inner === null) unknown = true;
+    return inner ?? '';
+  });
+  return unknown || /[$`\x01]|%\w+%/.test(out) ? null : out;
+}
+// Shell-authored code (ADR-0384): heredocs, `echo >`, `sed -i` and inline interpreter code pass the
+// text through shell quoting, which eats backslashes and escapes (a Windows path in a mode file broke
+// twice, 27.11.2026). Source files are written with Write/Edit; temporary and scratch folders are free.
+const CODE_FILE = /\.(?:[cm]?[jt]sx?|py|pyw|rb|go|rs|java|kts?|cs|c|h|cc|cpp|hpp|php|swift|scala|lua|sh|bash|ps1|psm1|sql|vue|svelte)$/i;
+const SCRATCH = /(?:^|[\\/])(?:tmp|temp|scratch(?:pad)?)(?:[\\/]|$)/i;
+export function shellCode(command: string, cwd: string): string | null {
+  const authored: string[] = [];
+  shellTargets(command, cwd, cwd, 0, authored);
+  const code = authored.find(target => CODE_FILE.test(target) && !SCRATCH.test(target) && !within(tmpdir(), target));
+  return code === undefined ? null : code.replaceAll('\\', '/');
+}
+const writes = (event: HookEvent) => event.tool === 'write' || event.tool === 'delete'
+  || (event.tool === 'shell' && /\bgit\s+commit\b/i.test(event.command ?? ''));
+function within(parent: string, child: string) {
+  const difference = relative(resolve(parent).toLowerCase(), resolve(child).toLowerCase());
+  return difference === '' || (!difference.startsWith('..') && !isAbsolute(difference));
+}
+function inScope(event: HookEvent, scope: string[], workspace: string) {
+  if (!scope.length || !event.path) return true;
+  return placed(resolve(event.cwd, event.path), scope, workspace);
+}
+// Workspace-relative form of an absolute target (forward slashes); outside the workspace: the absolute path.
+function shown(target: string, workspace: string) {
+  const difference = relative(resolve(workspace), target).replaceAll('\\','/');
+  return difference.startsWith('..') || isAbsolute(difference) ? target.replaceAll('\\','/') : difference || '.';
+}
+// Windows file names ignore letter case, so placement does too there (`SRC\a.ts` is inside `src`).
+const fold = (text: string) => process.platform === 'win32' ? text.toLowerCase() : text;
+// The nearest checkout holding `start` and its shared git folder: a `.git` folder is its own; a worktree's
+// `.git` file points at `<repo>/.git/worktrees/<name>`, whose `commondir` names the shared folder.
+function checkout(start: string): {root: string; common: string} | null {
+  for (let dir = start; ; dir = dirname(dir)) {
+    const dot = join(dir, '.git');
+    try {
+      if (statSync(dot).isDirectory()) return {root: dir, common: resolve(dot)};
+      const gitdir = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dot, 'utf8'))?.[1];
+      if (!gitdir) return null;
+      const own = resolve(dir, gitdir);
+      let common = own;
+      try { common = resolve(own, readFileSync(join(own, 'commondir'), 'utf8').trim()); } catch { /* no commondir: a plain gitdir */ }
+      return {root: dir, common};
+    } catch { /* no .git here */ }
+    if (dirname(dir) === dir) return null;
+  }
+}
+// The folder scope entries are relative to: the workspace, or a git worktree of the workspace's own
+// repository that holds the target (Claude desktop runs sessions in `<workspace>/.claude/worktrees/<name>`,
+// where `src/ok.txt` became `.claude/worktrees/<name>/src/ok.txt` and was refused, 27.11.2026).
+// A checkout of another repository is not the workspace.
+function scopeBase(target: string, workspace: string) {
+  const own = checkout(resolve(workspace)), held = checkout(dirname(target));
+  if (!own || !held || fold(held.root) === fold(resolve(workspace))) return workspace;
+  return fold(held.common) === fold(own.common) ? held.root : workspace;
+}
+function placed(target: string, scope: string[], workspace: string) {
+  const difference = fold(relative(resolve(scopeBase(target, workspace)), target).replaceAll('\\','/'));
+  if (difference.startsWith('..') || isAbsolute(difference)) return false;
+  return scope.map(fold).some(entry => difference === entry || difference.startsWith(entry + '/'));
+}
+
+// ---- scope boundary (ADR-0365 S1, S2) ------------------------------------------------------------
+// Write candidates the file-tool gate does not see: shell writers, patch tools, MCP file writes and
+// unknown tools with a path argument. Targets are absolute paths; `unresolved` marks a write whose
+// target cannot be placed (variable, subshell, missing argument), which counts as a breach.
+// `open` keeps each target that could not be placed: its text (a variable, `~/x`; null when none) and the
+// folder then current (null when unknown).
+type Candidate = {targets: string[]; unresolved: boolean; open: {text: string | null; directory: string | null}[]};
+type Word = {text: string; dynamic: boolean};
+type Segment = {words: Word[]; redirects: (Word | null)[]; group?: '(' | ')'};
+const NULL_DEVICE = /^(?:\/dev\/null|nul|\$null)$/i;
+// Heredoc bodies and PowerShell here-strings are data for the command, not commands.
+// `bodies` collects them for a program that reads its code from stdin (`python - <<EOF`).
+function withoutBodies(command: string, bodies?: string[]) {
+  const text = command.replace(/@(['"])\r?\n[\s\S]*?\r?\n\1@/g, "''");
+  const lines = text.split(/\r?\n/), kept: string[] = [];
+  let pending: {word: string; dash: boolean}[] = [], body: string[] = [];
+  for (const line of lines) {
+    if (pending.length) {
+      const head = pending[0];
+      if ((head.dash ? line.trim() : line) === head.word) { pending.shift(); bodies?.push(body.join('\n')); body = []; }
+      else body.push(line);
+      continue;
+    }
+    kept.push(line);
+    // Only a `<<` outside quotes opens a heredoc (`echo "<<EOF"` is text).
+    let quote = '';
+    for (let index = 0; index < line.length; index++) {
+      const char = line[index];
+      if (quote) { if (char === quote) quote = ''; else if (char === '\\' && quote === '"') index++; continue; }
+      if (char === "'" || char === '"') { quote = char; continue; }
+      if (char !== '<' || line[index + 1] !== '<' || line[index - 1] === '<' || line[index + 2] === '<') continue;
+      const match = /^<<(-?)\s*(['"]?)([A-Za-z_][\w-]*)\2/.exec(line.slice(index));
+      if (match) { pending.push({word: match[3], dash: match[1] === '-'}); index += match[0].length - 1; }
+    }
+  }
+  return kept.join('\n');
+}
+// A small shell reader: words with their quoting, command separators and output redirections.
+// `text` comes without heredoc bodies (`withoutBodies`).
+function segments(text: string): Segment[] {
+  const result: Segment[] = [];
+  let segment: Segment = {words: [], redirects: []};
+  let word: Word | null = null, redirect = false, input = false;
+  const finish = () => {
+    if (!word) return;
+    if (redirect) segment.redirects.push(word);
+    else if (!input) segment.words.push(word);
+    word = null; redirect = false; input = false;
+  };
+  const split = () => {
+    finish();
+    if (redirect) segment.redirects.push(null);
+    redirect = false; input = false;
+    if (segment.words.length || segment.redirects.length) result.push(segment);
+    segment = {words: [], redirects: []};
+  };
+  const append = (chunk: string, dynamic = false) => {
+    word ??= {text: '', dynamic: false};
+    word.text += chunk; word.dynamic ||= dynamic;
+  };
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index];
+    if (char === "'") {
+      const end = text.indexOf("'", index + 1);
+      const stop = end < 0 ? text.length : end;
+      append(text.slice(index + 1, stop)); index = stop; continue;
+    }
+    if (char === '"') {
+      // Bash escapes `\"` and `\\`, PowerShell escapes with a backtick and keeps `\` literal. Read
+      // with the bash escapes first; a string that then never closes is a PowerShell one.
+      const read = (bash: boolean) => {
+        let chunk = '', dynamic = false, at = index + 1;
+        for (; at < text.length && text[at] !== '"'; at++) {
+          if (bash && text[at] === '\\' && (text[at + 1] === '"' || text[at + 1] === '\\')) { chunk += text[++at]; continue; }
+          if (text[at] === '`' && text[at + 1] !== undefined) { chunk += text[++at]; dynamic ||= !'"`$'.includes(text[at]); continue; }
+          if (text[at] === '$') dynamic = true;
+          chunk += text[at];
+        }
+        return {chunk, dynamic, at};
+      };
+      let quoted = read(true);
+      if (quoted.at >= text.length) { const plain = read(false); if (plain.at < text.length) quoted = plain; }
+      append(quoted.chunk, quoted.dynamic); index = quoted.at; continue;
+    }
+    // A PowerShell backtick before a quote outside a string escapes it.
+    if (char === '`' && (text[index + 1] === '"' || text[index + 1] === "'")) { append(text[++index]); continue; }
+    if (char === '$' && text[index + 1] === '(') {
+      let depth = 0, at = index + 1;
+      for (; at < text.length; at++) { if (text[at] === '(') depth++; else if (text[at] === ')' && --depth === 0) break; }
+      append(text.slice(index, at + 1), true); index = at; continue;
+    }
+    // PowerShell's null variable is a fixed name, not a value: `2>$null` is the null device.
+    if (char === '$' && /^\$null(?![\w:])/i.test(text.slice(index))) { append(text.slice(index, index + 5)); index += 4; continue; }
+    if (char === '$' || char === '`') { append(char, true); continue; }
+    // A comment runs to the line end; `#` inside a word is text.
+    if (char === '#' && !word) { while (index + 1 < text.length && text[index + 1] !== '\n') index++; continue; }
+    // Bash escapes: `\ ` keeps a space in the word, `\` before a line break continues the line.
+    if (char === '\\' && text[index + 1] === '\n') { index++; continue; }
+    if (char === '\\' && (text[index + 1] === ' ' || text[index + 1] === '\t')) { append(text[++index]); continue; }
+    if (/\s/.test(char) && char !== '\n') { finish(); continue; }
+    if (char === '\n' || char === ';' || char === '|' || char === '{' || char === '}') { split(); continue; }
+    // A subshell: a marker segment opens and closes it, so its `cd` does not leak out.
+    if (char === '(' || char === ')') { split(); result.push({words: [], redirects: [], group: char}); continue; }
+    if (char === '&') {
+      if (text[index + 1] === '>') { finish(); redirect = true; index += text[index + 2] === '>' ? 2 : 1; continue; }
+      split(); continue;
+    }
+    // PowerShell `*>` and `*>>` redirect every stream.
+    if (char === '*' && !word && text[index + 1] === '>') continue;
+    if (char === '>') {
+      if (text[index + 1] === '=') { append('>='); index++; continue; }
+      if (word && /^\d$/.test(word.text) && !word.dynamic) word = null;
+      finish();
+      if (text[index + 1] === '>' || text[index + 1] === '|') index++;
+      if (text[index + 1] === '&') {
+        index++;
+        while (/[\d-]/.test(text[index + 1] ?? '')) index++;
+        continue;
+      }
+      redirect = true; continue;
+    }
+    if (char === '<') {
+      finish();
+      while (text[index + 1] === '<') index++;
+      input = true; continue;
+    }
+    append(char);
+  }
+  split();
+  return result;
+}
+const SWITCH = /^--?[A-Za-z]/;
+const PS_VALUES = new Set(['value','itemtype','encoding','destination','path','literalpath','filepath','name','include',
+  'exclude','filter','newname','width','erroraction','stream','delimiter','target','credential','variable','outfile','uri','destinationpath','method','body','headers','contenttype']);
+const PS_ALIASES: Record<string, string> = {ni:'new-item', ri:'remove-item', cpi:'copy-item', mi:'move-item', rni:'rename-item',
+  ren:'rename-item', ac:'add-content', iwr:'invoke-webrequest', irm:'invoke-restmethod'};
+function powershellArgs(words: Word[]) {
+  const named: Record<string, Word> = {}, positional: Word[] = [];
+  for (let index = 0; index < words.length; index++) {
+    const item = words[index];
+    if (!item.dynamic && /^-[A-Za-z]/.test(item.text)) {
+      const [name, inline] = item.text.slice(1).toLowerCase().split(/:(.*)/s);
+      if (inline !== undefined) named[name] = {text: inline, dynamic: item.dynamic};
+      else if (PS_VALUES.has(name) && index + 1 < words.length) named[name] = words[++index];
+      continue;
+    }
+    positional.push(item);
+  }
+  return {named, positional};
+}
+// Targets a single command writes, as words; `null` in the list marks a missing target.
+// Words before the command itself: shell keywords, wrappers that run the next word, their switches.
+const PREFIX = new Set(['then','do','else','elif','if','while','until','!','time','exec','command','builtin','nohup','env','sudo','doas','nice','ionice','stdbuf','timeout']);
+function writerTargets(words: Word[]): (Word | null)[] | null {
+  let fed = false;
+  for (;;) {
+    const first = words[0];
+    if (!first) return null;
+    // `VAR=x cmd` (bash) and `$x = cmd` (PowerShell) assign; the command follows.
+    if (!first.dynamic && /^\w+=/.test(first.text)) { words = words.slice(1); continue; }
+    if (/^\$[\w:]+$/.test(first.text) && words[1]?.text === '=') { words = words.slice(2); continue; }
+    if (/^\$[\w:]+=$/.test(first.text)) { words = words.slice(1); continue; }
+    const lower = first.text.toLowerCase();
+    if (!first.dynamic && (PREFIX.has(lower) || lower === 'xargs')) {
+      fed ||= lower === 'xargs';
+      words = words.slice(1);
+      // The wrapper's own switches and their values (`sudo -u me`, `nice -n 5`, `timeout 10`).
+      while (words[0] && !words[0].dynamic && (/^-/.test(words[0].text) || /^\d+[smhd]?$/.test(words[0].text))) {
+        const option = words[0].text;
+        words = words.slice(1);
+        if (/^-[unCgpIsLPEdaf]$/.test(option) && words[0] && !(lower === 'xargs' && option === '-0')) words = words.slice(1);
+      }
+      continue;
+    }
+    break;
+  }
+  if (words[0].dynamic) return null;
+  // xargs hands the writer targets from its input: they cannot be placed.
+  if (fed) { const found = writerTargets(words); return found && found.map(() => null); }
+  const head = words[0].text.toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '');
+  const name = PS_ALIASES[head] ?? head;
+  const rest = words.slice(1);
+  // Operands: switches (`-f`, `--force`, `/q`) are dropped; after `--` every word is an operand.
+  const plain = (list: Word[]) => {
+    const end = list.findIndex(item => !item.dynamic && item.text === '--');
+    const before = end < 0 ? list : list.slice(0, end), after = end < 0 ? [] : list.slice(end + 1);
+    return [...before.filter(item => item.dynamic || !(SWITCH.test(item.text) || /^\/[a-z]$/i.test(item.text))), ...after];
+  };
+  const all = (list: Word[]) => list.length ? list : [null];
+  switch (name) {
+    case 'sed': {
+      if (!rest.some(item => !item.dynamic && (/^-[A-Za-z]*i/.test(item.text) || item.text === '--in-place' || item.text.startsWith('--in-place=')))) return null;
+      const files: Word[] = [];
+      let script = rest.some(item => /^(?:-[A-Za-z]*[ef]|--expression|--file)$/.test(item.text));
+      for (let index = 0; index < rest.length; index++) {
+        const item = rest[index];
+        if (!item.dynamic && /^(?:-[A-Za-z]*[ef]|--expression|--file)$/.test(item.text)) { index++; continue; }
+        if (!item.dynamic && item.text.startsWith('-')) continue;
+        if (!script) { script = true; continue; }
+        files.push(item);
+      }
+      return all(files);
+    }
+    case 'tee': return plain(rest);
+    case 'cp': case 'copy': case 'mv': case 'move': {
+      // `-t DIR` / `--target-directory=DIR` names the destination; every operand is then a source.
+      let target: Word | null | undefined, operands: Word[] = [];
+      for (let index = 0; index < rest.length; index++) {
+        const item = rest[index], text = item.dynamic ? '' : item.text;
+        if (text === '-t' || text === '--target-directory') { target = rest[++index] ?? null; continue; }
+        const inline = /^(?:--target-directory=|-t)(.+)$/.exec(text);
+        if (inline && !text.startsWith('--') || text.startsWith('--target-directory=')) { target = {text: inline![1], dynamic: false}; continue; }
+        operands.push(item);
+      }
+      operands = plain(operands);
+      const moves = name === 'mv' || name === 'move';
+      if (target !== undefined) return moves ? [...operands, target] : [target];
+      return operands.length >= 2 ? (moves ? operands : [operands.at(-1)!]) : [null];
+    }
+    case 'tee-object': {
+      const {named, positional} = powershellArgs(rest);
+      if (named.variable) return null;
+      return [named.filepath ?? named.literalpath ?? named.path ?? positional[0] ?? null];
+    }
+    case 'rm': case 'del': case 'erase': case 'unlink': case 'rmdir': case 'rd': case 'touch': case 'mkdir': case 'md':
+      return all(plain(rest));
+    case 'git': {
+      const sub = rest[0]?.text.toLowerCase(), args = rest.slice(1);
+      if (sub === 'mv' || sub === 'rm') return all(plain(args));
+      // `checkout -- FILE` rewrites files (a branch switch is no file write here); `restore` rewrites
+      // the working tree unless it only touches the index.
+      if (sub === 'checkout') { const end = args.findIndex(item => item.text === '--'); return end < 0 ? null : all(args.slice(end + 1)); }
+      if (sub === 'restore') {
+        const flags = args.filter(item => !item.dynamic).map(item => item.text);
+        if (flags.some(text => /^(?:-S|--staged)$/.test(text)) && !flags.some(text => /^(?:-W|--worktree)$/.test(text))) return null;
+        const files: Word[] = [];
+        for (let index = 0; index < args.length; index++) {
+          if (/^(?:-s|--source)$/.test(args[index].text)) { index++; continue; }
+          if (!args[index].dynamic && args[index].text.startsWith('-') && args[index].text !== '--') continue;
+          if (args[index].text !== '--') files.push(args[index]);
+        }
+        return all(files);
+      }
+      return null;
+    }
+    // `perl -i` / `ruby -i` edit in place like `sed -i`.
+    case 'perl': case 'ruby': {
+      if (!rest.some(item => !item.dynamic && /^-[A-Za-z]*i/.test(item.text))) return null;
+      const files: Word[] = [];
+      let script = rest.some(item => /^-[A-Za-z]*e$/.test(item.text));
+      for (let index = 0; index < rest.length; index++) {
+        const item = rest[index];
+        if (!item.dynamic && /^-[A-Za-z]*e$/.test(item.text)) { index++; continue; }
+        if (!item.dynamic && item.text.startsWith('-')) continue;
+        if (!script) { script = true; continue; }
+        files.push(item);
+      }
+      return all(files);
+    }
+    case 'ln': case 'install': { const list = plain(rest); return list.length >= 2 ? [list.at(-1)!] : [null]; }
+    case 'truncate': {
+      const files: Word[] = [];
+      for (let index = 0; index < rest.length; index++) {
+        if (/^(?:-s|--size|-r|--reference)$/.test(rest[index].text)) { index++; continue; }
+        if (!SWITCH.test(rest[index].text) || rest[index].dynamic) files.push(rest[index]);
+      }
+      return all(files);
+    }
+    case 'dd': { const out = rest.find(item => item.text.startsWith('of=')); return out ? [{...out, text: out.text.slice(3)}] : null; }
+    case 'xcopy': case 'robocopy': {
+      const list = rest.filter(item => item.dynamic || !/^\/[A-Za-z]+(?::\S*)?$/.test(item.text));
+      return [list[1] ?? null];
+    }
+    case 'curl': case 'wget': {
+      for (let index = 0; index < rest.length; index++) {
+        const text = rest[index].dynamic ? '' : rest[index].text;
+        if (name === 'curl' ? /^(?:-o|--output)$/.test(text) : /^(?:-O|--output-document)$/.test(text)) {
+          const out = rest[index + 1] ?? null;
+          return out && out.text === '-' ? null : [out];
+        }
+        const inline = name === 'curl' ? /^--output=(.+)$/.exec(text) : /^(?:--output-document=|-O)(.+)$/.exec(text);
+        if (inline) return inline[1] === '-' ? null : [{text: inline[1], dynamic: false}];
+      }
+      // `curl -O` and plain `wget` name the file after the URL, in the working directory.
+      return name === 'wget' || rest.some(item => /^(?:-O|--remote-name|-[A-Za-z]*O)$/.test(item.text)) ? [{text: '.', dynamic: false}] : null;
+    }
+    case 'invoke-webrequest': case 'invoke-restmethod': {
+      const {named} = powershellArgs(rest);
+      return named.outfile ? [named.outfile] : null;
+    }
+    case 'tar': {
+      const words = rest.filter(item => !item.dynamic).map(item => item.text);
+      const cluster = /^-?[A-Za-z]+$/.test(words[0] ?? '') && !words[0].startsWith('--') ? words[0] : '';
+      const has = (letter: string, long: string) => cluster.includes(letter) || words.includes(long)
+        || words.some(text => new RegExp('^-[A-Za-z]*' + letter + '[A-Za-z]*$').test(text));
+      if (has('x', '--extract') || words.includes('--get')) {
+        const at = rest.findIndex(item => item.text === '-C' || item.text === '--directory');
+        const inline = rest.find(item => item.text.startsWith('--directory='));
+        if (inline) return [{...inline, text: inline.text.slice(12)}];
+        return [at < 0 ? {text: '.', dynamic: false} : rest[at + 1] ?? null];
+      }
+      if (has('c', '--create') || has('r', '--append') || has('u', '--update')) {
+        const at = rest.findIndex(item => /^(?:-[A-Za-z]*f|--file)$/.test(item.text) || item === rest[0] && cluster.includes('f'));
+        const inline = rest.find(item => item.text.startsWith('--file='));
+        if (inline) return [{...inline, text: inline.text.slice(7)}];
+        return at < 0 ? [null] : [rest[at + 1] ?? null];
+      }
+      return null;
+    }
+    case 'unzip': {
+      if (rest.some(item => /^-[A-Za-z]*[lvtZ]$/.test(item.text))) return null;
+      const at = rest.findIndex(item => item.text === '-d');
+      return [at < 0 ? {text: '.', dynamic: false} : rest[at + 1] ?? null];
+    }
+    case 'expand-archive': {
+      const {named} = powershellArgs(rest);
+      return [named.destinationpath ?? {text: '.', dynamic: false}];
+    }
+    case 'compress-archive': {
+      const {named, positional} = powershellArgs(rest);
+      return [named.destinationpath ?? positional[1] ?? null];
+    }
+    case 'set-content': case 'add-content': case 'clear-content': case 'out-file': case 'export-csv': case 'export-clixml': case 'start-transcript': {
+      const {named, positional} = powershellArgs(rest);
+      return [named.path ?? named.literalpath ?? named.filepath ?? positional[0] ?? null];
+    }
+    case 'new-item': {
+      const {named, positional} = powershellArgs(rest);
+      const path = named.path ?? positional[0], leaf = named.name;
+      if (!path && !leaf) return [null];
+      if (!leaf) return [path!];
+      return [{text: join(path?.text ?? '.', leaf.text), dynamic: !!path?.dynamic || leaf.dynamic}];
+    }
+    case 'remove-item': {
+      const {named, positional} = powershellArgs(rest);
+      return all(named.path ? [named.path] : named.literalpath ? [named.literalpath] : positional);
+    }
+    case 'copy-item': {
+      const {named, positional} = powershellArgs(rest);
+      return [named.destination ?? positional[1] ?? null];
+    }
+    case 'move-item': {
+      const {named, positional} = powershellArgs(rest);
+      return [named.path ?? named.literalpath ?? positional[0] ?? null, named.destination ?? positional[1] ?? null];
+    }
+    case 'rename-item': {
+      const {named, positional} = powershellArgs(rest);
+      const path = named.path ?? named.literalpath ?? positional[0], next = named.newname ?? positional[1];
+      if (!path || !next) return [null];
+      return [path, {text: join(path.text, '..', next.text), dynamic: path.dynamic || next.dynamic}];
+    }
+  }
+  return null;
+}
+// Git Bash and Cygwin spell a Windows drive as `/c/...` or `/cygdrive/c/...`.
+function drivePath(text: string) {
+  if (process.platform !== 'win32') return text;
+  const match = /^\/(?:cygdrive\/)?([a-z])(\/.*)?$/i.exec(text);
+  return match ? match[1].toUpperCase() + ':' + (match[2] ?? '/') : text;
+}
+// A command another shell runs: `cmd /c X`, `bash -c X`, `powershell -Command X`. `undefined`: no
+// nested command; `null`: one that cannot be read (`-EncodedCommand`).
+function nestedCommand(words: Word[]): string | null | undefined {
+  const head = words[0]?.text.toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '');
+  const rest = words.slice(1), text = (list: Word[]) => list.map(item => item.text).join(' ');
+  if (head === 'cmd') {
+    const at = rest.findIndex(item => /^\/[ck]$/i.test(item.text));
+    return at < 0 ? undefined : text(rest.slice(at + 1));
+  }
+  if (head && /^(?:bash|sh|zsh|dash|ksh|ash)$/.test(head)) {
+    const at = rest.findIndex(item => /^-[a-z]*c[a-z]*$/.test(item.text));
+    return at < 0 || !rest[at + 1] ? undefined : rest[at + 1].text;
+  }
+  if (head === 'powershell' || head === 'pwsh') {
+    if (rest.some(item => /^-(?:e|ec|enc\w*)$/i.test(item.text))) return null;
+    const at = rest.findIndex(item => /^-c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?$/i.test(item.text));
+    return at < 0 ? undefined : text(rest.slice(at + 1));
+  }
+  return undefined;
+}
+// Bodies of `$(...)` and backtick substitutions (outside single quotes): commands that run too.
+function substitutions(command: string) {
+  const found: string[] = [];
+  for (let index = 0; index < command.length; index++) {
+    const char = command[index];
+    if (char === "'") { const end = command.indexOf("'", index + 1); if (end < 0) break; index = end; continue; }
+    if (char === '$' && command[index + 1] === '(') {
+      let depth = 0, at = index + 1;
+      for (; at < command.length; at++) { if (command[at] === '(') depth++; else if (command[at] === ')' && --depth === 0) break; }
+      found.push(command.slice(index + 2, at)); index = at; continue;
+    }
+    if (char === '`') {
+      const end = command.indexOf('`', index + 1), line = command.indexOf('\n', index + 1);
+      if (end > index + 1 && (line < 0 || end < line) && !/^["'nrt0abfv]$/.test(command.slice(index + 1, end))) {
+        found.push(command.slice(index + 1, end)); index = end;
+      }
+    }
+  }
+  return found;
+}
+// ---- write calls inside program text (inline `-c`/`-e` code, PowerShell .NET calls) ------------------
+// String literals are cut out first (`\x01N\x01`), so a call spelled inside a string is data, and an
+// argument that is exactly one literal is a placeable path. A literal is dynamic when it interpolates
+// (`"$x"`, `` `${x}` ``, `f'...'`).
+function literals(code: string, templates: boolean) {
+  const found: Word[] = [];
+  let text = '';
+  for (let index = 0; index < code.length; index++) {
+    const quote = code[index];
+    if (quote !== "'" && quote !== '"' && !(templates && quote === '`')) { text += quote; continue; }
+    let value = '', at = index + 1;
+    for (; at < code.length && code[at] !== quote; at++) {
+      if (code[at] === '\\' && (code[at + 1] === quote || code[at + 1] === '\\')) at++;
+      value += code[at];
+    }
+    const formatted = /(?:^|[^\w])[fF][rR]?$|(?:^|[^\w])[rR][fF]$/.test(text);
+    found.push({text: value, dynamic: formatted || quote === '`' && value.includes('${') || quote === '"' && value.includes('$')});
+    text += '\x01' + (found.length - 1) + '\x01';
+    index = at;
+  }
+  return {text, found};
+}
+// Arguments of the call whose `(` is at `open`, split at top-level commas.
+function callArgs(text: string, open: number) {
+  const args: string[] = [];
+  let depth = 0, start = open + 1;
+  for (let at = open; at < text.length; at++) {
+    const char = text[at];
+    if (char === '(' || char === '[' || char === '{') depth++;
+    else if (char === ')' || char === ']' || char === '}') {
+      if (--depth === 0) { args.push(text.slice(start, at)); break; }
+    } else if (char === ',' && depth === 1) { args.push(text.slice(start, at)); start = at + 1; }
+  }
+  return args.map(item => item.trim()).filter((item, index, list) => item || index < list.length - 1);
+}
+// Which arguments a call writes: indexes, `open` (mode decides), `shell` (runs a command), `self` (the
+// receiver, unknown: unresolved). Qualified names where a bare one is common for something else.
+type Api = number[] | 'open' | 'shell' | 'self';
+const FS = String.raw`(?:(?:fs|fsp|promises|fs\.promises|Deno|os|File|FileUtils)\.)`;
+const API: [RegExp, Api][] = [
+  [/^(?:(?:io|codecs|File|fs|fsp|promises|builtins)\.)?open(?:Sync)?$/, 'open'],
+  [new RegExp(`^${FS}?(?:writeFile|appendFile|writeTextFile|createWriteStream|file_put_contents)(?:Sync)?$|^File\\.(?:write|binwrite)$`), [0]],
+  [new RegExp(`^${FS}(?:rm|rm_f|rm_r|rm_rf|rmtree|remove|removedirs|delete|truncate|mkdir_p|makedirs|mkdtemp|touch)(?:Sync)?$`), [0]],
+  [/^(?:rm|rmdir|unlink|mkdir|truncate)(?:Sync)?$|^(?:fs|fsp|promises|Deno|os|File|FileUtils)\.(?:rmdir|unlink|mkdir)(?:Sync)?$/, [0]],
+  [new RegExp(`^${FS}?(?:rename|renames|replace|mv|move)(?:Sync)?$`), [0, 1]],
+  [new RegExp(`^${FS}?(?:copyFile|cp|cp_r|copy|symlink|link|ln|ln_s)(?:Sync)?$`), [1]],
+  [/^shutil\.(?:copy|copy2|copyfile|copytree|copymode|copystat)$/, [1]], [/^shutil\.move$/, [0, 1]], [/^shutil\.rmtree$/, [0]],
+  [/^(?:os\.(?:system|popen)|subprocess\.\w+|(?:child_process|cp|childProcess)\.\w+|exec(?:Sync|File|FileSync)?|spawn(?:Sync)?|system|popen|Deno\.Command)$/, 'shell'],
+  [/^\[(?:System\.)?IO\.(?:File|Directory)\]::(?:Copy|Replace)\w*$/i, [1]],
+  [/^\[(?:System\.)?IO\.(?:File|Directory)\]::Move\w*$/i, [0, 1]],
+  [/^\[(?:System\.)?IO\.(?:File|Directory)\]::(?:Write|Append|Create|Delete|Set|Encrypt|Decrypt)\w*$/i, [0]],
+  [/^(?:\[(?:System\.)?IO\.StreamWriter\]::new|(?:System\.)?IO\.StreamWriter)$/i, [0]],
+];
+// Methods on an object: a .NET save/copy writes its argument; a pathlib method writes its receiver.
+const METHOD: [RegExp, Api][] = [[/^(?:Save|SaveAs|CopyTo|MoveTo)$/, [0]], [/^(?:Delete|CreateText|AppendText)$/, 'self'],
+  [/^(?:write_text|write_bytes|touch|mkdir|unlink|rmdir|symlink_to|hardlink_to)$/, 'self']];
+const PATH_RECEIVER = /\bPath\s*\(\s*\x01(\d+)\x01\s*\)\s*\.\s*$/;
+function codeWrites(code: string, templates: boolean, place: (item: Word | null) => void, run: (command: string) => void) {
+  const {text, found} = literals(code, templates);
+  const literal = (arg: string | undefined) => {
+    const match = /^(?:\w+\s*=\s*)?\x01(\d+)\x01$/.exec(arg ?? '');
+    return match ? found[Number(match[1])] : null;
+  };
+  // A path given as a plain variable (`open(p, 'w')`, `WriteAllText($f, ...)`) stays a dynamic word with
+  // its name, so the configuration gate can read the line's assignment of it.
+  const target = (arg: string | undefined) => {
+    const name = /^(?:\w+\s*=\s*)?(\$?[A-Za-z_]\w*)$/.exec(arg?.trim() ?? '')?.[1];
+    return literal(arg) ?? (name ? {text: name, dynamic: true} : null);
+  };
+  const words = (arg: string | undefined) => {
+    const list = /^\[([^\]]*)\]$/.exec(arg ?? '')?.[1].split(',').map(item => literal(item.trim()));
+    return list && list.length && list.every(item => item && !item.dynamic) ? list.map(item => "'" + item!.text.replaceAll("'", "'\\''") + "'") : null;
+  };
+  for (const match of text.matchAll(/(\[[\w.]+\]::\w+|[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\(/g)) {
+    const name = match[1], before = text.slice(0, match.index), args = callArgs(text, match.index + match[0].length - 1);
+    // A call on an expression (`x).name(`, `'a'.name(`) is a method unless the receiver is `require('fs')`;
+    // a dotted name that is no known module call (`p.mkdir(`, `$xml.Save(`) is a method too.
+    const onValue = /[)\]\x01]\s*\.\s*$/.test(before) && !/\brequire\s*\(\s*\x01\d+\x01\s*\)\s*(?:\.\s*promises\s*)?\.\s*$/.test(before);
+    let api = onValue ? undefined : API.find(([pattern]) => pattern.test(name))?.[1];
+    if (!api && (onValue || name.includes('.'))) {
+      const leaf = name.split('.').at(-1)!, receiver = onValue ? PATH_RECEIVER.exec(before)?.[1] : undefined;
+      api = receiver !== undefined && /^(?:rename|replace)$/.test(leaf) ? [0] : METHOD.find(([pattern]) => pattern.test(leaf))?.[1];
+      if (api === 'self') { place(receiver === undefined ? null : found[Number(receiver)]); continue; }
+      if (api && receiver !== undefined) place(found[Number(receiver)]);
+    }
+    if (!api || Array.isArray(api) && !args.length) continue;
+    if (api === 'shell') {
+      const command = literal(args[0]);
+      const list = words(args[0]) ?? (command && !command.dynamic && words(args[1]) ? ["'" + command.text + "'", ...words(args[1])!] : null);
+      if (list) run(list.join(' '));
+      else if (command && !command.dynamic) run(command.text);
+      else place(null);
+      continue;
+    }
+    if (api === 'open') {
+      // Python/Ruby/Node `open(path, mode)`, Perl `open(FH, '>', path)` and `open(FH, '>path')`.
+      const mode = literal(args.find((arg, index) => index === 1 || /^mode\s*=/.test(arg)) && (args.find(arg => /^mode\s*=/.test(arg)) ?? args[1]));
+      if (args.length >= 3 && mode && /^\+?[<>]/.test(mode.text)) { if (/[>+]/.test(mode.text)) place(target(args[2])); continue; }
+      const inline = mode && /^\s*(\+?>{1,2}|\+<)\s*(.+)$/.exec(mode.text);
+      if (inline) { place({text: inline[2], dynamic: mode!.dynamic}); continue; }
+      if (args.length < 2 && !args.some(arg => /^mode\s*=/.test(arg))) continue;
+      if (!mode || mode.dynamic) { place(null); continue; }
+      if (/[wax+]/.test(mode.text)) place(target(args[0]));
+      continue;
+    }
+    for (const index of api) place(target(args[index]));
+  }
+}
+// Interpreters and the switch that hands them inline code; a shell or interpreter without a program
+// argument reads its program from stdin (a heredoc body here).
+const INTERPRETER = /^(?:python[\d.]*|py|pypy\d*|node|bun|deno|ruby|perl|php)$/;
+const CODE_SWITCH = /^(?:-c|-e|-E|-p|-r|--eval|--print|eval)$/;
+const SHELLS = /^(?:bash|sh|zsh|dash|ksh|ash|pwsh|powershell)$/;
+const MAX_SCRIPT = 64 * 1024, MAX_DEPTH = 3;
+// Commands whose output is text the shell itself produced (ADR-0384): `sed -i`, `perl -i`, `tee`,
+// PowerShell content writers. A copy, move or delete keeps the bytes and is no authored write.
+const AUTHORS = /^(?:sed|perl|ruby|tee|tee-object|set-content|add-content|ac|out-file)$/;
+function author(words: Word[]) {
+  const head = words.find(item => item.dynamic || !(PREFIX.has(item.text.toLowerCase()) || /^\w+=/.test(item.text) || /^-/.test(item.text) || /^\d+[smhd]?$/.test(item.text)));
+  return !!head && !head.dynamic && AUTHORS.test(head.text.toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, ''));
+}
+// `authored` collects targets whose content the command line writes itself: redirections, heredocs,
+// inline interpreter code and the AUTHORS commands (placed paths; a dynamic one as its text).
+export function shellTargets(command: string, cwd: string, start: string | null = cwd, depth = 0, authored?: string[]): Candidate | null {
+  let directory: string | null = start, write = false, unresolved = false;
+  let stack: (string | null)[] = [];
+  const frames: {directory: string | null; stack: (string | null)[]}[] = [];
+  const targets: string[] = [], open: Candidate['open'] = [];
+  const merge = (inner: Candidate | null) => {
+    if (!inner) return;
+    write = true; unresolved ||= inner.unresolved; targets.push(...inner.targets); open.push(...inner.open);
+  };
+  const nest = (text: string) => depth < MAX_DEPTH ? merge(shellTargets(text, cwd, directory, depth + 1, authored)) : place(null);
+  const own = (item: Word | null) => {
+    place(item);
+    if (!authored || !item || !item.text || NULL_DEVICE.test(item.text)) return;
+    const text = drivePath(item.text);
+    authored.push(item.dynamic || (!isAbsolute(text) && directory === null) ? item.text : resolve(directory ?? cwd, text));
+  };
+  // A script the shell runs or sources is read like the command line; one that cannot be read is unresolved.
+  const script = (file: Word | undefined) => {
+    if (!file || file.dynamic || directory === null && !isAbsolute(drivePath(file.text))) { place(null); return; }
+    let text: string;
+    try {
+      const path = resolve(directory ?? cwd, drivePath(file.text));
+      if (statSync(path).size > MAX_SCRIPT) { place(null); return; }
+      text = readFileSync(path, 'utf8');
+    } catch { place(null); return; }
+    nest(text);
+  };
+  const moved = (words: Word[]) => {
+    const {named, positional} = powershellArgs(words.filter(item => !/^\/d$/i.test(item.text)));
+    const found = named.path ?? named.literalpath ?? positional[0];
+    const to = found && {...found, text: drivePath(found.text)};
+    return !to || to.dynamic || to.text === '-' || to.text.startsWith('~') || /^[+-]\d+$/.test(to.text) || directory === null && !isAbsolute(to.text)
+      ? null : resolve(directory ?? cwd, to.text);
+  };
+  // `git apply` / `git am` write what the patch names; a patch that cannot be read cannot be placed.
+  const applied = (args: Word[]) => {
+    if (args.some(item => /^(?:--check|--stat|--numstat|--summary|--cached|--index-only)$/.test(item.text))) return;
+    const files = args.filter(item => item.dynamic || !item.text.startsWith('-'));
+    if (!files.length) { place(null); return; }
+    for (const file of files) {
+      if (file.dynamic || directory === null && !isAbsolute(file.text)) { place(null); continue; }
+      let text: string;
+      try { text = readFileSync(resolve(directory ?? cwd, drivePath(file.text)), 'utf8'); } catch { place(null); continue; }
+      const named = patchTargets(text);
+      if (!named.length) place(null);
+      for (const item of named) place({text: item, dynamic: false});
+    }
+  };
+  const place = (item: Word | null) => {
+    // Output thrown away is no write, so it is no candidate either (an empty scope too).
+    if (item && !item.dynamic && NULL_DEVICE.test(item.text)) return;
+    write = true;
+    if (!item || item.dynamic || !item.text || item.text.startsWith('~')) { unresolved = true; open.push({text: item?.text || null, directory}); return; }
+    const text = drivePath(item.text);
+    if (!isAbsolute(text) && directory === null) { unresolved = true; open.push({text, directory}); return; }
+    targets.push(resolve(directory ?? cwd, text));
+  };
+  for (const inner of substitutions(command)) nest(inner);
+  // .NET and object calls outside string literals (`[IO.File]::WriteAllText('a', ...)`, `$xml.Save('a')`).
+  const bodies: string[] = [], text = withoutBodies(command, bodies);
+  if (text.includes('(')) codeWrites(text, false, place, nest);
+  for (const segment of segments(text)) {
+    if (segment.group === '(') { frames.push({directory, stack: [...stack]}); continue; }
+    if (segment.group === ')') { const frame = frames.pop(); if (frame) ({directory, stack} = frame); continue; }
+    const words = segment.words, head = words[0]?.text.toLowerCase();
+    const program = head?.replace(/^.*[\\/]/, '').replace(/\.exe$/, '') ?? '';
+    // Only switches after the program: it reads its program from stdin.
+    const fromStdin = () => words.slice(1).every(item => !item.dynamic && item.text.startsWith('-'));
+    if (head === 'cd' || head === 'chdir' || head === 'set-location' || head === 'sl') directory = moved(words.slice(1));
+    else if (head === 'pushd' || head === 'push-location') {
+      if (words.length > 1) { stack.push(directory); directory = moved(words.slice(1)); }
+      else if (stack.length) { const top = stack.pop()!; stack.push(directory); directory = top; }
+    } else if (head === 'popd' || head === 'pop-location') { if (stack.length) directory = stack.pop()!; }
+    else if (head === 'source' || head === '.') script(words[1]);
+    else if (head && /\.(?:sh|ps1)$/.test(head) && !words[0].dynamic) script(words[0]);
+    else if (INTERPRETER.test(program)) {
+      const flag = ({python: /^-c$/, py: /^-c$/, pypy: /^-c$/, node: /^(?:-e|-p|--eval|--print)$/, bun: /^(?:-e|-p|--eval|--print)$/,
+        deno: /^eval$/, ruby: /^-e$/, perl: /^-[A-Za-z]*[eE]$/, php: /^-r$/} as Record<string, RegExp>)[program.replace(/[\d.]+$/, '')];
+      const at = flag ? words.findIndex((item, index) => index > 0 && !item.dynamic && flag.test(item.text)) : -1;
+      const templates = /^(?:node|bun|deno)$/.test(program);
+      if (at > 0) {
+        const code = words[at + 1];
+        if (!code || code.dynamic) place(null); else codeWrites(code.text, templates, own, nest);
+      } else if (fromStdin()) for (const body of bodies) codeWrites(body, templates, own, nest);
+      for (const item of writerTargets(words) ?? []) (author(words) ? own : place)(item);
+    } else {
+      const nested = nestedCommand(words);
+      if (nested === null) { write = true; unresolved = true; open.push({text: null, directory}); }
+      else if (nested !== undefined) nest(nested);
+      else if (SHELLS.test(program)) {
+        const file = /^(?:pwsh|powershell)$/.test(program)
+          ? words[words.findIndex(item => /^-f(?:ile)?$/i.test(item.text)) + 1]
+          : words.slice(1).find(item => item.dynamic || !item.text.startsWith('-'));
+        if (file && file !== words[0]) script(file);
+        else if (fromStdin()) for (const body of bodies) nest(body);
+      }
+      else if (head === 'git' && /^(?:apply|am)$/i.test(words[1]?.text ?? '')) applied(words.slice(2));
+      else for (const item of writerTargets(words) ?? []) (author(words) ? own : place)(item);
+    }
+    for (const item of segment.redirects) own(item);
+  }
+  return write ? {targets: [...new Set(targets)], unresolved, open} : null;
+}
+// Commands a shell line runs, as word lists: separators, wrappers (`sudo`, `env`, `VAR=x`), nested
+// shells (`bash -c`, `pwsh -Command`, `cmd /c`), substitutions and heredoc bodies a shell reads. The
+// arguments of any other program are data. Inline interpreter code, an encoded PowerShell command and
+// text past the nesting limit cannot be split into commands; they come back whole in `code` and the
+// caller reads them conservatively.
+function invoked(command: string, depth = 0): {runs: Word[][]; code: string[]} {
+  const runs: Word[][] = [], code: string[] = [];
+  if (depth > MAX_DEPTH) return {runs, code: [command]};
+  const merge = (inner: {runs: Word[][]; code: string[]}) => { runs.push(...inner.runs); code.push(...inner.code); };
+  for (const inner of substitutions(command)) merge(invoked(inner, depth + 1));
+  const bodies: string[] = [], text = withoutBodies(command, bodies);
+  for (const segment of segments(text)) {
+    if (segment.group) continue;
+    let words = segment.words;
+    for (;;) {
+      const first = words[0];
+      if (first && !first.dynamic && /^\w+=/.test(first.text)) { words = words.slice(1); continue; }
+      if (first && !first.dynamic && PREFIX.has(first.text.toLowerCase())) {
+        words = words.slice(1);
+        while (words[0] && !words[0].dynamic && /^-/.test(words[0].text)) words = words.slice(1);
+        continue;
+      }
+      break;
+    }
+    if (!words.length) continue;
+    const nested = nestedCommand(words);
+    if (nested === null) {
+      // `-EncodedCommand` is Base64 of UTF-16LE text: read it as the command it is.
+      const at = words.findIndex(item => /^-(?:e|ec|enc\w*)$/i.test(item.text));
+      const encoded = words[at + 1];
+      if (encoded && !encoded.dynamic && /^[A-Za-z0-9+/=]+$/.test(encoded.text))
+        merge(invoked(Buffer.from(encoded.text, 'base64').toString('utf16le'), depth + 1));
+      else code.push(words.map(w => w.text).join(' '));
+      continue;
+    }
+    if (nested !== undefined) { merge(invoked(nested, depth + 1)); continue; }
+    const program = words[0].text.toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '');
+    const fromStdin = words.slice(1).every(item => !item.dynamic && item.text.startsWith('-'));
+    if (SHELLS.test(program) && fromStdin) { for (const body of bodies) merge(invoked(body, depth + 1)); continue; }
+    if (INTERPRETER.test(program)) {
+      const inline = words.findIndex((item, index) => index > 0 && CODE_SWITCH.test(item.text));
+      if (inline > 0) code.push(words.slice(inline + 1).map(w => w.text).join(' '));
+      else if (fromStdin) code.push(...bodies);
+    }
+    runs.push(words);
+  }
+  return {runs, code};
+}
+// `git [-C dir] [-c key=value] [--git-dir=..] push ...` → 'push'.
+function gitIndex(words: Word[]) {
+  if (words[0]?.dynamic || words[0]?.text.toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '') !== 'git') return undefined;
+  let index = 1;
+  while (words[index] && words[index].text.startsWith('-')) {
+    index += /^(?:-C|-c|--git-dir|--work-tree|--namespace|--exec-path|--config-env)$/.test(words[index].text) ? 2 : 1;
+  }
+  return index;
+}
+function gitSubcommand(words: Word[]) {
+  const index = gitIndex(words);
+  return index === undefined ? undefined : words[index]?.text.toLowerCase();
+}
+// Branches a push updates, read from the line: `git push [remote] [refspec...]` with `-u`, `src:dst`,
+// `HEAD:dst`, `refs/heads/dst`; no refspec (or `HEAD`) is the current branch, asked from git with the
+// line's own global options (`-C dir`). null when any target cannot be told: a dynamic word, inline
+// code, `--all`/`--mirror`/`--tags`, a delete, a non-branch ref, a detached HEAD (fail-closed).
+const PUSH_VALUE = /^(?:-o|--push-option|--repo|--receive-pack|--exec)$/;
+const PUSH_MANY = /^(?:--all|--branches|--mirror|--tags|--follow-tags|--delete|--prune|-[a-zA-Z]*d[a-zA-Z]*)$/;
+const BRANCH = /^[a-zA-Z0-9][a-zA-Z0-9._/-]*$/;
+export function pushBranches(command: string, cwd: string): string[] | null {
+  const {runs, code} = invoked(command);
+  if (code.some(text => /\bgit\b.*\bpush\b/i.test(text))) return null;
+  // The current branch is the one of the folder the push runs in (after the line's own `cd`).
+  const places = pushPlaces(command, cwd);
+  let nth = 0;
+  const found: string[] = [];
+  for (const words of runs) {
+    if (words[0]?.dynamic && /\bgit\b.*\bpush\b/i.test(words.map(w => w.text).join(' '))) return null;
+    const index = gitIndex(words);
+    if (index === undefined || words[index]?.text.toLowerCase() !== 'push') continue;
+    const where = places?.[nth++]?.cwd ?? cwd;
+    const globals = words.slice(1, index);
+    if (globals.some(word => word.dynamic)) return null;
+    let current: string | null | undefined;
+    const head = () => {
+      if (current !== undefined) return current;
+      const run = spawnSync('git', [...globals.map(w => w.text), 'symbolic-ref', '--short', '-q', 'HEAD'], {cwd: where, encoding: 'utf8', windowsHide: true});
+      return current = run.status === 0 && run.stdout.trim() ? run.stdout.trim() : null;
+    };
+    const positional: string[] = [];
+    for (let at = index + 1; at < words.length; at++) {
+      const word = words[at];
+      if (word.dynamic) return null;
+      if (word.text === '--') { for (const rest of words.slice(at + 1)) { if (rest.dynamic) return null; positional.push(rest.text); } break; }
+      if (PUSH_MANY.test(word.text) || /^--(?:delete|all|mirror|tags)=/.test(word.text)) return null;
+      if (PUSH_VALUE.test(word.text)) { at++; continue; }
+      if (word.text.startsWith('-')) continue;
+      positional.push(word.text);
+    }
+    const refspecs = positional.length > 1 ? positional.slice(1) : ['HEAD'];
+    for (const refspec of refspecs) {
+      const spec = refspec.replace(/^\+/, '');
+      if (spec.startsWith(':')) return null;  // `:dst` deletes dst
+      let target = spec.includes(':') ? spec.slice(spec.lastIndexOf(':') + 1) : spec;
+      if (target === 'HEAD' || target === '@') { const branch = head(); if (!branch) return null; target = branch; }
+      target = target.replace(/^refs\/heads\//, '');
+      if (!target || target.startsWith('refs/') || !BRANCH.test(target) || target.includes('..') || target.includes('//')) return null;
+      found.push(target);
+    }
+  }
+  return found.length ? [...new Set(found)] : null;
+}
+// Where each `git push` of a line runs: `cwd` moved by the line's own `cd`/`Set-Location`/`pushd`
+// (`cwd`) and then by `git -C` (`repo`). The push's repository picks its project profile, not the
+// session folder (wrong deny 27.11.2026: an RNV session pushing C:\Mert\orkestra got the rnv rule).
+// null when a push sits where its folder cannot be told: a nested shell, a substitution, inline code,
+// a dynamic or relative-to-unknown `cd`, `--git-dir`/`--work-tree`; the caller keeps the session folder.
+export function pushPlaces(command: string, cwd: string): {cwd: string; repo: string}[] | null {
+  const pushes = invoked(command).runs.filter(words => { const at = gitIndex(words); return at !== undefined && words[at]?.text.toLowerCase() === 'push'; });
+  if (!pushes.length || substitutions(command).length) return null;
+  const places: {cwd: string; repo: string}[] = [];
+  let directory: string | null = cwd;
+  const stack: (string | null)[] = [], frames: {directory: string | null; stack: (string | null)[]}[] = [];
+  const moved = (words: Word[]) => {
+    const {named, positional} = powershellArgs(words.filter(item => !/^\/d$/i.test(item.text)));
+    const found = named.path ?? named.literalpath ?? positional[0];
+    if (!found || found.dynamic || directory === null) return null;
+    const text = drivePath(found.text);
+    return text === '-' || text.startsWith('~') || /^[+-]\d+$/.test(text) ? null : resolve(directory, text);
+  };
+  for (const segment of segments(withoutBodies(command))) {
+    if (segment.group === '(') { frames.push({directory, stack: [...stack]}); continue; }
+    if (segment.group === ')') { const frame = frames.pop(); if (frame) ({directory} = frame), stack.splice(0, stack.length, ...frame.stack); continue; }
+    const words = segment.words, head = words[0]?.dynamic ? '' : words[0]?.text.toLowerCase();
+    if (head === 'cd' || head === 'chdir' || head === 'set-location' || head === 'sl') directory = words.length > 1 ? moved(words.slice(1)) : null;
+    else if (head === 'pushd' || head === 'push-location') { stack.push(directory); directory = moved(words.slice(1)); }
+    else if (head === 'popd' || head === 'pop-location') directory = stack.length ? stack.pop()! : null;
+    const at = gitIndex(words);
+    if (at === undefined || words[at]?.text.toLowerCase() !== 'push') continue;
+    if (directory === null) return null;
+    let repo = directory;
+    for (let index = 1; index < at; index++) {
+      const word = words[index];
+      if (/^(?:--git-dir|--work-tree)(?:=|$)/.test(word.text)) return null;
+      if (word.text === '-C') { const to = words[++index]; if (!to || to.dynamic) return null; repo = resolve(repo, drivePath(to.text)); }
+      else if (/^(?:-c|--namespace|--exec-path|--config-env)$/.test(word.text)) index++;
+    }
+    places.push({cwd: directory, repo});
+  }
+  // Every push the reader found must be placed here, or one is hidden where this walk cannot see it.
+  return places.length === pushes.length ? places : null;
+}
+// Branch test for a push the profile rule would let through: branches outside `allowed_push_branches`
+// stay closed whatever the rule. A protected branch (the default branch, main, master, dev) opens only
+// when the profile names it exactly, never through a wildcard: the orkestra profile lists `main` (work
+// goes through main), a profile with `feature/*`, `fix/*` keeps main and dev closed (27.11.2026).
+const PROTECTED_BRANCHES = ['main', 'master', 'dev'];
+export function pushRefusal(event: HookEvent, github: Bag): {key: string; arg: string} | null {
+  const patterns: string[] = Array.isArray(github?.allowed_push_branches) ? github.allowed_push_branches : [];
+  const arg = (branch?: string) => JSON.stringify({branch, patterns});
+  const named = event.tool === 'mcp' ? pick(event.args, ['branch']) : undefined;
+  const branches = event.tool === 'shell' && event.command ? pushBranches(event.command, event.cwd)
+    : typeof named === 'string' && BRANCH.test(named) && !named.includes('..') ? [named] : null;
+  if (!branches) return {key: 'push_unresolved', arg: arg()};
+  const closed = [...PROTECTED_BRANCHES, ...(typeof github?.default_branch === 'string' ? [github.default_branch] : [])];
+  for (const branch of branches) {
+    if (closed.includes(branch) && !patterns.includes(branch)) return {key: 'push_protected', arg: arg(branch)};
+    if (!patterns.some(pattern => branchMatches(pattern, branch))) return {key: 'push_unlisted', arg: arg(branch)};
+  }
+  return null;
+}
+// `gh [-R repo] pr create|edit|comment|close|merge` → the action.
+function ghPr(words: Word[]) {
+  if (words[0]?.dynamic || words[0]?.text.toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '') !== 'gh') return undefined;
+  let index = 1;
+  while (words[index] && words[index].text.startsWith('-')) index += /^(?:-R|--repo)$/.test(words[index].text) ? 2 : 1;
+  const action = words[index]?.text === 'pr' ? words[index + 1]?.text.toLowerCase() : undefined;
+  return action && /^(?:create|edit|comment|close|merge)$/.test(action) ? action : undefined;
+}
+// Readers that take a path argument but never write.
+const READ_TOOL = /^(read|glob|grep|ls|view|view_file|list_dir|read_file|read_many_files|list_files|list_directory|search|find|find_by_name|codebase_search|grep_search|file_search|semantic_search|notebookread|view_code_item|read_url_content|webfetch|websearch|toolsearch|todowrite|task|agent|skill|bashoutput|killshell|read_lints)$/i;
+// A reader by name: a read verb first (`view_file_outline`, `getFileInfo`, `searchFiles`) and no write verb.
+const READ_VERB = /^(?:read|view|list|get|search|find|grep|glob|lookup|inspect|show|describe|query|lsp)(?:[_\-.]|[A-Z]|$)/;
+const reader = (leaf: string) => READ_TOOL.test(leaf) || READ_VERB.test(leaf.charAt(0).toLowerCase() + leaf.slice(1)) && !MCP_WRITE.test(leaf)
+  || /^lsp$/i.test(leaf);
+const MCP_WRITE = /(write|edit|create|move|delete|patch|replace|append|rename|copy|mkdir|update|insert|save|remove|overwrite|truncate)/i;
+// Path arguments by key name, at the top level and one level into lists and objects (`edits[].path`).
+const PATH_KEY = /^(?:paths?|files?|file_?name|file_?path|relative_?path|path_?in_?project|absolute_?path|notebook_?path|target_?(?:file|path)|(?:new|old)_?path|(?:source|destination|dest)(?:_?path)?)$/i;
+function pathArgs(args: Bag | undefined, depth = 0) {
+  const found: string[] = [];
+  for (const [key, value] of Object.entries(args ?? {})) {
+    if (PATH_KEY.test(key)) {
+      if (typeof value === 'string' && value) found.push(value);
+      else if (Array.isArray(value)) for (const item of value) if (typeof item === 'string' && item) found.push(item);
+    }
+    if (depth === 0 && value && typeof value === 'object')
+      for (const item of Array.isArray(value) ? value : [value]) if (item && typeof item === 'object') found.push(...pathArgs(item, 1));
+  }
+  return found.map(item => item.replace(/^file:\/\/(?=\/?[A-Za-z]:|\/)/i, '').replace(/^\/(?=[A-Za-z]:)/, ''));
+}
+export function patchTargets(patch: string) {
+  const found: string[] = [];
+  // Codex headers; a unified diff's `---`/`+++` pair (a lone `--- ` line is a removed `-- ` line);
+  // git's rename lines.
+  for (const match of patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File:\s*(.+?)\s*$|^\*\*\* Move to:\s*(.+?)\s*$|^--- (?:a\/)?(.+?)\s*\r?\n\+\+\+ (?:b\/)?(.+?)\s*$|^rename (?:from|to) (.+?)\s*$/gm)) {
+    for (const file of [match[1], match[2], match[3], match[4], match[5]])
+      if (file && file !== '/dev/null') found.push(file);
+  }
+  return [...new Set(found)];
+}
+export function toolTargets(event: HookEvent): Candidate | null {
+  const at = (list: string[]) => ({targets: list.map(item => resolve(event.cwd, item)), unresolved: !list.length});
+  if (event.tool === 'shell') return event.command ? shellTargets(event.command, event.cwd) : null;
+  if (event.tool === 'write' || event.tool === 'delete') return at(event.path ? [event.path] : []);
+  const leaf = event.name.split(/__|:/).at(-1) ?? event.name;
+  if (/^apply_?patch$/i.test(leaf)) return at(patchTargets(pick(event.args, ['input','patch','patch_text','content','diff']) ?? ''));
+  const paths = pathArgs(event.args);
+  if (event.tool === 'mcp') {
+    if (externalAction(event) || !MCP_WRITE.test(leaf) || !paths.length) return null;
+    return at(paths);
+  }
+  if (reader(leaf) || !paths.length) return null;
+  return at(paths);
+}
+export type Violation = {gate: 'scope_shell'|'scope_tool'; reason: 'out_of_scope'|'unresolved'|'empty_scope'; targets: string[]};
+export function scopeViolation(event: HookEvent, task: Bag | null, workspace: string): Violation | null {
+  if (!task || event.phase !== 'pre') return null;
+  const candidate = toolTargets(event);
+  if (!candidate) return null;
+  const gate = event.tool === 'shell' ? 'scope_shell' : 'scope_tool';
+  const scope: string[] = task.scope ?? [];
+  const show = (list: string[]) => list.map(item => shown(item, workspace));
+  if (!scope.length) {
+    if (!task.scope_strict || task.phase !== 'execution') return null;
+    return {gate, reason:'empty_scope', targets: show(candidate.targets)};
+  }
+  // File tools with a scope are already denied outright by `gate` (enforced since ADR-0353).
+  if (event.tool === 'write' || event.tool === 'delete') return null;
+  const outside = candidate.targets.filter(item => !placed(item, scope, workspace));
+  if (candidate.unresolved) return {gate, reason:'unresolved', targets: show(outside)};
+  return outside.length ? {gate, reason:'out_of_scope', targets: show(outside)} : null;
+}
+const clip = (text: string, max: number) => text.length > max ? text.slice(0, max - 3) + '...' : text;
+// The scope refusal names the finding command, so out-of-scope work is recorded instead of done (S4).
+export function scopeRefusal(language: unknown, task: Bag | null, detail: string) {
+  const text = message(language, 'scope', detail);
+  if (!task?.platform || !task?.project) return text;
+  return text + '\n' + message(language, 'finding', `${taskPrefix(task)} finding add ${task.short || task.id} --title "<...>" --note "<...>"`);
+}
+export type Context = {profile: Bag; task: Bag | null; question: boolean; workspace: string; root?: string;
+  approved?: boolean; settings?: boolean; diagnose?: boolean; lockedBy?: string | null; loop?: boolean; budget?: string | null;
+  model?: {key: string; arg: string} | null};
+// While a task is paused only reads and the V11 CLI's own status commands run; resume needs the user's word.
+// Anchored and without shell metacharacters, so a compound command cannot ride on it. Recording a
+// finding is no work either (ADR-0365 S3).
+const PAUSED_CLI = /^\s*(?:node\s+\S*cli\.mts|orkestra)\s+(status|metrics|cancel|resume|finding)\b[^;&|`<>\r\n]*$/i;
+export function gate(event: HookEvent, context: Context): Outcome {
+  const language = context.profile.policy?.language;
+  const deny = (key: string, arg = ''): Outcome => ({decision:'deny', reason:message(language, key, arg)});
+  const sql = event.tool === 'mcp' ? pick(event.args, ['sql','query','statement']) : undefined;
+  if (deletion(event.command) || forcePush(event.command) || deletion(sql)) return deny('deletion');
+  // Model ceiling (ADR-0403): an agent outside the profile's models or effort runs no tool.
+  if (context.model) return deny(context.model.key, context.model.arg);
+  // Paused task (ADR-0358): the user's or a budget gate's stop holds until the user resumes it.
+  if (context.task?.status === 'paused') {
+    const cli = event.tool === 'shell' ? PAUSED_CLI.exec(event.command ?? '') : null;
+    const open = event.tool === 'other' || (!!cli && (cli[1].toLowerCase() !== 'resume' || !!context.approved));
+    if (!open) return deny('paused', String(context.task.paused_reason ?? 'user'));
+  }
+  if (context.budget) return deny('budget', context.budget);
+  // Settings: the settings command needs the user's request in this turn; the agent never edits the
+  // configuration or task state files directly (views there are generated, read-only copies).
+  if (event.tool === 'shell' && event.command && verdictCommand(event.command)) return deny('gate_verdict');
+  if (event.tool === 'shell' && event.command && settingsCommand(event.command)) {
+    if (!context.settings) return deny('settings');
+    return {decision:'allow'};
+  }
+  if (context.root && (event.tool === 'write' || event.tool === 'delete') && event.path
+      && guarded(context.root).some(path => within(path, resolve(event.cwd, event.path!))))
+    return deny('config');
+  if (event.tool === 'shell' && event.command && configWrite(event.command, event.cwd, context.root)) return deny('config');
+  if (event.tool === 'shell' && event.command) { const code = shellCode(event.command, event.cwd); if (code) return deny('shell_code', code); }
+  if (writes(event)) {
+    if (context.task?.phase === 'analysis') return deny('analysis');
+    if (context.question) return deny('question');
+    if (context.diagnose) return deny('diagnosis');
+    if (!inScope(event, context.task?.scope ?? [], context.workspace))
+      return {decision:'deny', reason:scopeRefusal(language, context.task, (context.task?.scope ?? []).join(', '))};
+    // Claude Code can move to its own worktree; Cursor and Antigravity work in the workspace folder (ADR-0378).
+    if (context.lockedBy) return deny(event.platform === 'claude-code' ? 'lock' : 'lock_shared', context.lockedBy);
+  }
+  if (context.loop && event.command) return deny('loop', event.command.length > 120 ? event.command.slice(0, 117) + '...' : event.command);
+  const external = externalAction(event);
+  if (external) {
+    const rule = context.profile.policy?.[external.service]?.actions?.[external.action] ?? 'deny';
+    const label = external.service + '.' + external.action;
+    if (rule !== 'deny' && external.service === 'github' && external.action === 'push') {
+      const refused = pushRefusal(event, context.profile.policy?.github ?? {});
+      if (refused) return deny(refused.key, refused.arg);
+    }
+    if (rule === 'allow') return {decision:'allow'};
+    // Claude Code honours `ask` in every tested permission mode; Cursor skips it for file writes and under
+    // --force, so the other platforms keep deny + the approval word (ADR-0349 rev. 1).
+    if (rule === 'require_approval') return context.approved ? {decision:'allow'}
+      : event.platform === 'claude-code' ? {decision:'ask', reason:message(language, 'approval_ask', label)} : deny('approval', label);
+    return deny('denied', label);
+  }
+  return {decision:'allow'};
+}
+// A refusal that names a command gives its runnable form, so the model does not guess the syntax
+// (25.11.2026 measurement: 42 of 58 launcher failures were guessed forms). In a package the hook
+// sits in product/ next to ../launcher.mjs; in the repository cli.mts is beside it. A downloaded product
+// (ADR-0406) runs outside the package; entry.mjs names the package in ORKESTRA_PACKAGE_ROOT.
+const HERE = fileURLToPath(new URL('.', import.meta.url));
+export function taskPrefix(task: Bag) {
+  const launcher = resolve(process.env.ORKESTRA_PACKAGE_ROOT || join(HERE, '..'), 'launcher.mjs');
+  if (existsSync(launcher))
+    return `node "${launcher}" --surface ${task.surface === 'ide' ? 'ide' : 'cli'} task --project ${task.project}`;
+  return `node "${join(HERE, 'cli.mts')}" --platform ${task.platform} --project ${task.project}`;
+}
+// ---- handoff (ADR-0367) -----------------------------------------------------------------------
+// Headless sessions start their own successor; an interactive chat is moved by the user.
+const headless = (platform: string, entry: string | undefined) => platform === 'claude-code' && !!entry && /^sdk/.test(entry);
+const RESUME = /\b(?:burada devam|continue here)\b/i;
+// The user's own handoff command (ADR-0387): `takeover` or `handoff`, slash optional, as the whole
+// prompt, so a sentence that mentions it does not hand off. Picked from the slash menu it arrives as
+// `/orkestra:handoff` (revision 2).
+const MANUAL = /^\s*(?:\/(?:orkestra:)?)?(?:takeover|handoff)\s*$/i;
+function handedOff(language: unknown, record: Pick<HandoffRecord, 'name' | 'context' | 'opened' | 'archived' | 'commit'>, prompt: string) {
+  return message(language, 'handed_off', JSON.stringify({name: record.name, context: record.context, prompt,
+    opened: record.opened, archived: record.archived, commit: record.commit}));
+}
+// The successor opener (ADR-0374) with what the platform tells about the surface.
+const opener = (options: Options, state: HookState, env: Bag, cwd?: string) =>
+  ({open: options.open, entry: state.entry, model: state.answering ?? state.model, env, cwd});
+// Turn end (and compaction): decide with the measured context.
+// Cache write price of the answering model in cache-read tokens; an unpriced model is noted for doctor.
+function priced(root: string, platform: string, state: HookState) {
+  const model = state.answering ?? state.model;
+  const profile = profileFor(model);
+  const units = writeUnits(profile, cacheLifetime(profile, state.ttl));
+  if (units === null && model && model !== UNKNOWN_MODEL) noteUnpriced(root, platform, model);
+  return units;
+}
+function stopHandoff(root: string, store: Store, task: Bag, event: HookEvent, state: HookState, workspace: string, options: Options): Outcome | null {
+  if (state.context === undefined) return null;
+  if (state.successorOf && !state.baseRecorded) {
+    store.event(task.id, 'handoff_base', {context: state.context});
+    state.baseRecorded = true;
+  }
+  if (state.handoff || task.status !== 'open') return null;
+  const values = calibration(store);
+  // A headless turn ends its process: the next `-p --resume` process wrote the whole conversation to
+  // the cache again on every turn (C10 r8, handoff-dose-claude-resume.json), so its next call is cold.
+  const decision = decideHandoff({context: state.context, window: decisionWindow(root, event.platform, state.window ?? windowFor(null)),
+    cold: headless(event.platform, state.entry), write: priced(root, event.platform, state),
+    remaining: remainingCalls(task as any, values.calls_per_criterion, values.min_calls), ...values});
+  if (decision.choice !== 'handoff') {
+    // Compaction keeps the chat: a backup document goes back in after it (SessionStart `compact`).
+    if (event.phase === 'compact') {
+      const directory = join(store.directory, 'handoffs');
+      mkdirSync(directory, {recursive: true});
+      writeFileSync(join(directory, sessionKey(event.session) + '.compact.md'),
+        handoffDocument({task, archive: '-', transcript: event.transcript, workspace}));
+    }
+    return null;
+  }
+  const done = performHandoff({store, taskId: task.id, session: event.session, decision, workspace, transcript: event.transcript,
+    name: event.title, headless: headless(event.platform, state.entry), launch: options.launch, root, platform: event.platform,
+    ...opener(options, state, options.env ?? process.env, event.cwd)});
+  // The user chose "burada devam" on this record: no new notice, no lock.
+  if (!done.created && done.record.old_session === 'resumed') return null;
+  state.handoff = done.key;
+  releaseLock(root, digest([event.platform, event.session]));
+  if (done.record.launch === 'started') return {};
+  // Cursor and Antigravity show no Stop message to the user: the paste text comes with the refusal of
+  // the next prompt (Antigravity PreInvocation, revision 7), before any model call.
+  return {notice: handedOff(task.language, done.record, done.record.prompt)};
+}
+// The two calls a handed-off desktop chat still makes (ADR-0374): the successor's start, carrying
+// this handoff's key in its prompt, and the archive of the chat itself.
+export function successorCall(event: Pick<HookEvent, 'name' | 'args'>, key: string) {
+  if (event.name === 'mcp__ccd_session__start_session') return MARKER.exec(String(event.args?.prompt ?? ''))?.[1] === key;
+  if (event.name === 'mcp__ccd_session_mgmt__archive_session') return event.args?.session_id === 'self';
+  return false;
+}
+// Where this chat's handoff records may be: the project store, then root `state/handoffs/<platform>`.
+const recordDirectories = (root: string, platform: string, store: Store | null) =>
+  [...(store ? [handoffDirectory(root, platform, store)] : []), handoffDirectory(root, platform, null)];
+// Prompt: a handed-off chat refuses the prompt before any model call and hands over the paste text;
+// a successor gets the document into its context; a return after the cache expired re-decides with
+// the cache write the next call would pay. Work of unknown size (no store, no open task, or a task
+// whose criteria are all proven) counts as `min_calls` (revision 9) and hands off only here: a new
+// request is new work, a finished chat nobody returns to costs nothing (revision 3).
+function promptHandoff(platform: string, root: string, env: Bag, event: HookEvent, state: HookState, now: number, options: Options): Outcome | null {
+  const found = findProject(root, event.cwd, env);
+  const stored = !!found && existsSync(join(root, 'state', platform, found.project, 'task-v1.sqlite3'));
+  if (!stored && !state.handoff && !state.context && !MARKER.test(event.prompt ?? '') && !MANUAL.test(event.prompt ?? '')) return null;
+  const prompt = event.prompt ?? '';
+  const store = stored ? new Store(root, platform, found!.project) : null;
+  const directories = recordDirectories(root, platform, store);
+  const language = (taskId: string) => {
+    if (taskId && store) return store.task(taskId).language;
+    try { return found ? loadProfile(root, found.project).policy?.language : undefined; } catch { return undefined; }
+  };
+  try {
+    if (state.handoff) {
+      const record = readRecord(directories, state.handoff);
+      if (record?.old_session === 'archived') {
+        if (!RESUME.test(prompt)) return {block: true, reason: handedOff(language(record.task), record, successorPrompt(record, state.handoff, prompt))};
+        record.old_session = 'resumed';
+        writeRecord(record, state.handoff);
+        if (record.task && store) store.event(record.task, 'handoff_resumed', {});
+      }
+      state.handoff = undefined;
+      return null;
+    }
+    const marker = MARKER.exec(prompt);
+    if (marker && marker[1] !== sessionKey(event.session)) {
+      const record = readRecord(directories, marker[1]);
+      if (record && existsSync(record.document)) {
+        if (!record.successor) { record.successor = sessionKey(event.session); writeRecord(record, marker[1]); }
+        state.successorOf = marker[1];
+        return {context: readFileSync(record.document, 'utf8')};
+      }
+    }
+    // `takeover` / `handoff`: hand off now whatever the cost rule says (ADR-0387). Open work goes with its task, as
+    // above; the command itself is not a pending request. A chat resumed after an earlier handoff
+    // locks again and points at the successor it already has (one record per session).
+    if (MANUAL.test(prompt)) {
+      const active = store?.active() ?? null;
+      const values = store ? calibration(store) : {...DEFAULTS};
+      const open = active?.status === 'open' ? active : null;
+      const remaining = open ? remainingCalls(open, values.calls_per_criterion, values.min_calls) : null;
+      const decision = {...decideHandoff({context: state.context ?? 0, window: decisionWindow(root, platform, state.window ?? windowFor(null)), remaining, ...values}),
+        choice: 'handoff' as const, reason: 'user' as const};
+      const working = !!open && !!remaining;
+      const done = performHandoff({store, taskId: working ? open!.id : null, session: event.session, decision,
+        workspace: found?.workspace ?? event.cwd, transcript: event.transcript, name: event.title, headless: headless(platform, state.entry),
+        launch: options.launch, root, platform, finished: working ? null : open, ...opener(options, state, env, event.cwd)});
+      if (!done.created && done.record.old_session === 'resumed') {
+        done.record.old_session = 'archived';
+        writeRecord(done.record, done.key);
+      }
+      state.handoff = done.key;
+      releaseLock(root, digest([platform, event.session]));
+      return {block: true, reason: handedOff(language(working ? open!.id : ''), done.record, done.record.prompt)};
+    }
+    // A prompt the user did not write (a background task's notification, another session's message)
+    // hands off nothing: the desktop app refuses a session start in such a turn (live 27.11.2026) and the
+    // refused prompt's result was lost. The user's next prompt hands off with the same rule.
+    if (!state.context || AUTOMATED_PROMPT.test(prompt.trim())) return null;
+    const active = store?.active() ?? null;
+    const values = store ? calibration(store) : {...DEFAULTS};
+    if (!active || remainingCalls(active, values.calls_per_criterion) === 0) {
+      const lifetime = cacheLifetime(profileFor(state.answering ?? state.model), state.ttl);
+      const cold = headless(platform, state.entry) || (!!state.lastAt && lifetime !== null && now - state.lastAt > lifetime * 1000);
+      const decision = decideHandoff({context: state.context, window: decisionWindow(root, platform, state.window ?? windowFor(null)), remaining: null,
+        cold, write: priced(root, platform, state), ...values});
+      if (decision.choice !== 'handoff') return null;
+      const finished = active?.status === 'open' ? active : null;
+      const done = performHandoff({store, taskId: null, session: event.session, decision, workspace: found?.workspace ?? event.cwd,
+        transcript: event.transcript, name: event.title, headless: headless(platform, state.entry), launch: options.launch,
+        pending: prompt, root, platform, finished, ...opener(options, state, env, event.cwd)});
+      if (!done.created && done.record.old_session === 'resumed') return null;
+      state.handoff = done.key;
+      releaseLock(root, digest([platform, event.session]));
+      return {block: true, reason: handedOff(language(''), done.record, done.record.prompt)};
+    }
+    if (!store) return null;
+    // A cache whose lifetime is not published (Gemini implicit caching) is never assumed cold.
+    const lifetime = cacheLifetime(profileFor(state.answering ?? state.model), state.ttl);
+    if (headless(platform, state.entry) || !state.context || !state.lastAt || lifetime === null || now - state.lastAt <= lifetime * 1000) return null;
+    const task = active;
+    if (!task || task.status !== 'open') return null;
+    const decision = decideHandoff({context: state.context, window: decisionWindow(root, platform, state.window ?? windowFor(null)), cold: true, write: priced(root, platform, state),
+      remaining: remainingCalls(task, values.calls_per_criterion, values.min_calls), ...values});
+    if (decision.choice !== 'handoff') return null;
+    const done = performHandoff({store, taskId: task.id, session: event.session, decision, workspace: found!.workspace,
+      transcript: event.transcript, name: event.title, headless: false, pending: prompt, root, platform, ...opener(options, state, env, event.cwd)});
+    if (!done.created && done.record.old_session === 'resumed') return null;
+    state.handoff = done.key;
+    releaseLock(root, digest([platform, event.session]));
+    return {block: true, reason: handedOff(task.language, done.record, done.record.prompt)};
+  } finally { store?.close(); }
+}
+
+// ---- working-tree write lock -------------------------------------------------------------------
+// One writer per working tree across sessions and platforms, for the length of a turn (ADR-0378): the
+// lock goes when the holder's turn ends (Stop), is handed off or the holder stops sending events. Every
+// event of the holder renews it for LOCK_TTL_MS; a shell command keeps it for LOCK_INFLIGHT_MS until
+// its PostToolUse (Claude Code's longest Bash timeout), so a long test run keeps its tree. A released
+// row stays with until=0 and names the last writer, which the holder's next prompt reports when it is
+// another session. No model command is involved.
+export const LOCK_TTL_MS = 2 * 60 * 1000;
+export const LOCK_INFLIGHT_MS = 10 * 60 * 1000;
+const LOCKS_TABLE = 'PRAGMA busy_timeout=15000; CREATE TABLE IF NOT EXISTS locks(tree TEXT PRIMARY KEY, holder TEXT NOT NULL, label TEXT NOT NULL, until INTEGER NOT NULL)';
+const lockPath = (root: string) => join(root, 'state', 'write-locks-v1.sqlite3');
+// Rows written before ADR-0378 ran 15 minutes from the last write and were never released at Stop: a
+// session whose turn had ended still held its tree (live 27.11.2026, revision 1). The first open by
+// this code puts their live rows on the heartbeat, `user_version` 1 marks the table as done. A live
+// holder's next write takes the lock again.
+function openLocks(db: DatabaseSync, now: number) {
+  db.exec(LOCKS_TABLE);
+  if (Number((db.prepare('PRAGMA user_version').get() as any).user_version) >= 1) return;
+  transaction(db, () => {
+    if (Number((db.prepare('PRAGMA user_version').get() as any).user_version) >= 1) return;
+    db.prepare('UPDATE locks SET until=? WHERE until>?').run(now + LOCK_TTL_MS, now + LOCK_TTL_MS);
+    db.exec('PRAGMA user_version=1');
+  });
+}
+function withLocks<T>(root: string, use: (db: DatabaseSync) => T, fallback: T, now = Date.now()): T {
+  if (!existsSync(lockPath(root))) return fallback;
+  const db = new DatabaseSync(lockPath(root));
+  try { openLocks(db, now); return use(db); } finally { db.close(); }
+}
+// The lock key is the git work tree that holds the write target, not the project workspace of
+// device.yaml: sessions in separate worktrees of one repository (Claude Desktop
+// `<repo>/.claude/worktrees/<name>`) no longer block each other, and a target outside any work tree
+// (e.g. a memory file under ~/.claude) takes no lock (ADR-0352 revision 1). A worktree has a `.git`
+// file, a main checkout a `.git` directory; plain fs checks, no git process.
+export function workTree(target: string): string | null {
+  for (let directory = resolve(target); ; directory = dirname(directory)) {
+    if (existsSync(join(directory, '.git'))) return directory;
+    if (dirname(directory) === directory) return null;
+  }
+}
+export function writeLock(root: string, workspace: string, holder: string, label: string, now = Date.now(), ttl = LOCK_TTL_MS): string | null {
+  mkdirSync(join(root, 'state'), {recursive:true});
+  const db = new DatabaseSync(lockPath(root));
+  try {
+    openLocks(db, now);
+    const tree = resolve(workspace).toLowerCase();
+    // The holder's own lock with more than half its TTL left needs no write (one commit per half TTL).
+    const held = db.prepare('SELECT holder,until FROM locks WHERE tree=?').get(tree);
+    if (held && held.holder === holder && Number(held.until) - now > ttl / 2) return null;
+    return transaction(db, () => {
+      const row = db.prepare('SELECT holder,label,until FROM locks WHERE tree=?').get(tree);
+      if (row && row.holder !== holder && Number(row.until) > now) return String(row.label);
+      db.prepare('INSERT OR REPLACE INTO locks VALUES(?,?,?,?)').run(tree, holder, label, now + ttl);
+      return null;
+    });
+  } finally { db.close(); }
+}
+
+// Heartbeat: the holder's live locks run `ttl` from now. Written only when less than half is left, or
+// to shorten a shell command's longer hold once it finished (one commit per minute at most).
+export function renewLocks(root: string, holder: string, now = Date.now(), ttl = LOCK_TTL_MS) {
+  const target = now + ttl;
+  withLocks(root, db => { db.prepare('UPDATE locks SET until=? WHERE holder=? AND until>? AND (until<? OR until>?)')
+    .run(target, holder, now, target - ttl / 2, target); }, undefined, now);
+}
+
+// Trees another session wrote to after this session's turn ended, as "tree (writer)".
+export function changedTrees(root: string, holder: string, trees: string[]): string[] {
+  if (!trees.length) return [];
+  return withLocks(root, db => trees.flatMap(tree => {
+    const row = db.prepare('SELECT holder,label FROM locks WHERE tree=?').get(tree);
+    return row && row.holder !== holder ? [tree + ' (' + String(row.label) + ')'] : [];
+  }), [] as string[]);
+}
+
+// The live lock of another session on a work tree, as its label; null when free or held by `holder`.
+export function lockedBy(root: string, tree: string, holder: string, now = Date.now()): string | null {
+  return withLocks(root, db => {
+    const row = db.prepare('SELECT holder,label,until FROM locks WHERE tree=?').get(resolve(tree).toLowerCase());
+    return row && row.holder !== holder && Number(row.until) > now ? String(row.label) : null;
+  }, null as string | null, now);
+}
+
+// ---- turn-end integration (ADR-0380) -----------------------------------------------------------
+// The profile's `integration` runs at the end of every turn of a registered project: commit on the
+// session's branch, then a local merge into the default branch. Stage 1 (analysis) writes no commit,
+// a handed-off chat does nothing (the handoff commits itself). The result is one user-only line.
+function integrateTurn(root: string, found: {project: string} | null, holder: string, event: HookEvent, task: Bag | null,
+  state: HookState, store: Store | null, now: number): Outcome | null {
+  if (!found || state.handoff || task?.phase === 'analysis') return null;
+  let policy: Bag;
+  try { policy = loadProfile(root, found.project).policy; } catch { return null; }
+  const settings = policy.integration ?? {};
+  if (settings.commit !== 'turn' && settings.merge !== 'default_branch') return null;
+  const tree = workTree(event.cwd);
+  if (!tree) return null;
+  const prompt = AUTOMATED_PROMPT.test((state.promptText ?? '').trim()) ? '' : (state.promptText ?? '');
+  const summary = clip(redact((task?.title || prompt).split('\n').map(line => line.trim()).find(Boolean) ?? ''), 72) || 'tur sonu';
+  const template = typeof policy.standards?.commit === 'string' ? policy.standards.commit : '{task}: {summary}';
+  const commitMessage = task ? template.replaceAll('{task}', task.short ?? task.id).replaceAll('{summary}', summary) : 'Tur sonu: ' + summary;
+  const target = typeof policy.github?.default_branch === 'string' ? policy.github.default_branch : 'main';
+  const result = endTurn(tree, settings, target, commitMessage, other => lockedBy(root, other, holder, now));
+  if (store && task && (result.commit !== 'off' && result.commit !== 'clean' || !['off', 'none', 'contained'].includes(result.merge)))
+    store.event(task.id, 'turn_integration', {commit: result.commit, merge: result.merge, branch: result.branch ?? null,
+      target, head: result.head ?? null, ...(result.reason ? {reason: result.reason} : {})});
+  const line = turnLine(result);
+  return line ? {notice: line} : null;
+}
+// Two user-only lines at turn end (integration, handoff) are shown together.
+const withNotice = (outcome: Outcome, extra: Outcome | null): Outcome =>
+  !extra?.notice ? outcome : {...outcome, notice: outcome.notice ? extra.notice + '\n' + outcome.notice : extra.notice};
+
+// The holder's turn ended (ADR-0378) or it was handed off (ADR-0367 revision 8): all of its locks go
+// at once (the key is the target's tree, so it may hold several). The rows stay with until=0 as the
+// trees' last writer. Returns the trees it held.
+export function releaseLock(root: string, holder: string): string[] {
+  return withLocks(root, db => {
+    const trees = db.prepare('SELECT tree FROM locks WHERE holder=? AND until>0').all(holder).map((row: any) => String(row.tree));
+    if (trees.length) db.prepare('UPDATE locks SET until=0 WHERE holder=?').run(holder);
+    return trees;
+  }, [] as string[]);
+}
+
+// ---- record ----------------------------------------------------------------------------------
+function git(cwd: string, args: string[]) {
+  const result = spawnSync('git', args, {cwd, encoding:'utf8', windowsHide:true, timeout:10000});
+  return result.status === 0 ? result.stdout.trim() : null;
+}
+export function checkpointNote(workspace: string) {
+  const head = git(workspace, ['rev-parse','--short','HEAD']);
+  if (head === null) return null;
+  const changed = (git(workspace, ['status','--porcelain']) ?? '').split('\n').filter(Boolean).map(line => line.slice(3));
+  return `HEAD ${head}; changed ${changed.length}` + (changed.length ? ': ' + changed.slice(0, 10).join(', ') : '');
+}
+// Working-tree fingerprint for the loop guard: HEAD, status and diff. Outside git: none (no guard).
+export function treeFingerprint(workspace: string) {
+  const head = git(workspace, ['rev-parse','HEAD']);
+  if (head === null) return null;
+  // Untracked files count by content (status alone collapses a new folder into one line).
+  const untracked = (git(workspace, ['ls-files','--others','--exclude-standard']) ?? '').split('\n').filter(Boolean);
+  const hashes = untracked.length ? spawnSync('git', ['hash-object','--stdin-paths'], {cwd:workspace, encoding:'utf8',
+    windowsHide:true, timeout:10000, input:untracked.join('\n')}).stdout : '';
+  return digest([head, git(workspace, ['diff','HEAD']), untracked, hashes]);
+}
+// Complete lines appended since `offset`; a partial last line waits for the next read.
+function appended(path: string, offset: number) {
+  const size = statSync(path).size;
+  if (size <= offset) return {lines: [] as string[], offset: size};
+  const fd = openSync(path, 'r');
+  const buffer = Buffer.alloc(size - offset);
+  try { readSync(fd, buffer, 0, buffer.length, offset); } finally { closeSync(fd); }
+  const text = buffer.toString('utf8');
+  const whole = text.slice(0, text.lastIndexOf('\n') + 1);
+  return {lines: whole.split('\n'), offset: offset + Buffer.byteLength(whole)};
+}
+// Claude Code transcript (JSONL): assistant entries carry message.usage; one message can span lines.
+export function transcriptUsage(path: string, offset: number, seen: string[]) {
+  const read = appended(path, offset);
+  let tokens = 0, context: number | null = null, model: string | null = null, ttl: number | null = null;
+  // Context before each automatic compaction (`compact_boundary`), also mid-turn ones.
+  const compacted: number[] = [];
+  const ids = new Set(seen);
+  for (const line of read.lines) {
+    if (!line.trim()) continue;
+    let entry: Bag;
+    try { entry = JSON.parse(line); } catch { continue; }
+    if (entry?.type === 'system' && entry.subtype === 'compact_boundary' && entry.compactMetadata?.trigger === 'auto'
+      && Number.isSafeInteger(entry.compactMetadata.preTokens)) compacted.push(entry.compactMetadata.preTokens);
+    const usage = entry?.message?.usage;
+    if (entry?.type !== 'assistant' || !usage || typeof usage !== 'object') continue;
+    const id = String(entry.message.id ?? entry.uuid ?? '');
+    if (typeof entry.message.model === 'string' && entry.message.model !== '<synthetic>') model = entry.message.model;
+    const count = (key: string) => Number.isSafeInteger(usage[key]) && usage[key] > 0 ? usage[key] : 0;
+    context = count('input_tokens') + count('cache_creation_input_tokens') + count('cache_read_input_tokens');
+    // Cache lifetime of the session: a 1h write marks the 1h cache, a 5m write the default one.
+    if (Number(usage.cache_creation?.ephemeral_1h_input_tokens) > 0) ttl = 3600;
+    else if (Number(usage.cache_creation?.ephemeral_5m_input_tokens) > 0) ttl = 300;
+    if (id && ids.has(id)) continue;
+    if (id) ids.add(id);
+    tokens += context + count('output_tokens');
+  }
+  return {tokens, offset: read.offset, seen: [...ids].slice(-50), context, model, ttl, compacted};
+}
+// Antigravity transcript (`transcript_full.jsonl`, append-only; agy 1.5.16, live run 2026-11-26):
+// each PLANNER_RESPONSE step carries `input_tokens` (the uncached part), `cache_read_tokens` and
+// `output_tokens`; the prompt is the first two. Its final step is written before Stop. No cache write
+// count and no lifetime are written, so the lifetime stays unknown. A shorter file was replaced: read again.
+export function antigravityUsage(path: string, offset: number, seen: string[]) {
+  const restart = statSync(path).size < offset;
+  const read = appended(path, restart ? 0 : offset);
+  let tokens = 0, context: number | null = null, model: string | null = null;
+  const steps = new Set(restart ? [] : seen);
+  for (const line of read.lines) {
+    if (!line.trim()) continue;
+    let entry: Bag;
+    try { entry = JSON.parse(line); } catch { continue; }
+    if (entry?.type !== 'PLANNER_RESPONSE' || !Number.isSafeInteger(entry.input_tokens)) continue;
+    const count = (key: string) => Number.isSafeInteger(entry[key]) && entry[key] > 0 ? entry[key] : 0;
+    context = count('input_tokens') + count('cache_read_tokens');
+    if (typeof entry.model === 'string' && entry.model) model = entry.model;
+    const step = Number.isSafeInteger(entry.step_index) ? String(entry.step_index) : '';
+    if (step && steps.has(step)) continue;
+    if (step) steps.add(step);
+    tokens += context + count('output_tokens');
+  }
+  return {tokens, offset: read.offset, seen: [...steps].slice(-50), context, model, ttl: null as number | null};
+}
+
+// ---- context ---------------------------------------------------------------------------------
+// Project: the device.yaml workspace that contains the working directory, else ORKESTRA_PROJECT.
+// The parsed file is kept while its text is unchanged (read only, never handed out).
+const DEVICE: {source: string | null; value: unknown} = {source: null, value: null};
+// The output language (`language`, tr|en) for a message outside a tool event: the matching project's,
+// else the global `defaults` (the built-in `default` profile, as for a tool event outside any project).
+function languageOf(root: string, cwd: string, env: Bag) {
+  try { return loadProfile(root, findProject(root, cwd, env)?.project ?? 'default').policy?.language; }
+  catch { return undefined; }
+}
+export function findProject(root: string, cwd: string, env: Bag = process.env) {
+  const file = join(root, 'config', 'device.yaml');
+  if (present(file)) {
+    const source = readText(file);
+    if (DEVICE.source !== source) { DEVICE.source = source; DEVICE.value = yaml.parse(source); }
+    const projects = (DEVICE.value as Bag)?.projects ?? {};
+    const matches = Object.entries(projects as Bag)
+      .filter(([, value]) => typeof value?.workspace === 'string' && within(value.workspace, cwd))
+      .sort((a, b) => b[1].workspace.length - a[1].workspace.length);
+    if (matches.length) return {project: identifier(matches[0][0]), workspace: matches[0][1].workspace as string};
+  }
+  return env.ORKESTRA_PROJECT ? {project: identifier(env.ORKESTRA_PROJECT), workspace: cwd} : null;
+}
+type Failure = {command: string; exit: number};
+// A command whose exit code the platform had not written yet (Antigravity writes the transcript step
+// a few milliseconds after PostToolUse); the next hook event of the session resolves it.
+type Pending = {command: string; step: number; transcript: string};
+// Loop budget counters (ADR-0358): calls and start of the user turn, calls since the last progress,
+// working-tree states seen in this session and the gates already recorded in this turn.
+type HookState = {question: boolean; approved: boolean; settings: boolean; prompt: string | null; promptText: string | null;
+  offset: number; seen: string[]; failures: Record<string, Failure>; pending: Pending[];
+  calls: number; idle: number; turnStart: number; trees: string[]; reported: string[]; model?: string;
+  // Handoff (ADR-0367): platform entry point, last measured context, its window, time and cache
+  // lifetime; the record key when this chat was handed off; the record this chat succeeded.
+  entry?: string; context?: number; window?: number; lastAt?: number; ttl?: number; handoff?: string;
+  successorOf?: string; baseRecorded?: boolean; answering?: string;
+  // Claude Code: the open task went into this session's context with its first prompt (SessionStart is async).
+  opened?: boolean;
+  // ADR-0396: the project's environment contract (or its absence) went into this session's context.
+  environed?: boolean;
+  // Write lock (ADR-0378): this session holds a lock (its events renew it); trees it held when its
+  // turns ended, checked at the next prompt for another session's writes.
+  locked?: boolean; watched?: string[];
+  // ADR-0377: the first meaningful prompt was recorded, last liveness write, files and chats already
+  // checked or reported, the chat title as label, the predecessor's topics taken over.
+  topicFirst?: boolean; topicAt?: number; topicFiles?: string[]; topicWarned?: string[]; topicLabel?: string; topicInherited?: boolean;
+  // ADR-0381: this turn's prompt reports a fault; an observing command ran since (reproduction,
+  // measurement, log, experiment).
+  diagnose?: boolean; evidence?: boolean;
+  // The working rules (ADR-0383) are in this session's context.
+  ruled?: boolean;
+  // ADR-0395: the chat scope anchor, the first meaningful prompt clipped.
+  anchor?: string};
+const EMPTY: HookState = {question:false, approved:false, settings:false, prompt:null, promptText:null, offset:0, seen:[], failures:{}, pending:[],
+  calls:0, idle:0, turnStart:0, trees:[], reported:[]};
+const fresh = (): HookState => ({...EMPTY, seen:[], failures:{}, pending:[], trees:[], reported:[]});
+export const MAX_FAILURES = 50, MAX_TREES = 100;
+function stateFile(root: string, event: HookEvent) {
+  return join(root, 'state', 'hooks', digest([event.platform, event.session]).slice(0, 24) + '.json');
+}
+function readState(file: string): HookState {
+  try { return {...fresh(), ...JSON.parse(readText(file))}; }
+  catch { return fresh(); }
+}
+// Messages the platform sends as a prompt without the user (a background task finished, another
+// session wrote): they open a turn but carry no user decision.
+const AUTOMATED_PROMPT = /^<(?:task-notification|agent-message)\b/;
+// A new user turn: recompute what the user's words allow in this turn.
+function turn(state: HookState, prompt: string, now: number) {
+  state.prompt = digest(prompt); state.promptText = prompt.slice(0, 20000); state.question = isQuestion(prompt); state.approved = approvalWord(prompt);
+  state.settings = settingsRequest(prompt);
+  state.calls = 0; state.idle = 0; state.turnStart = now; state.reported = [];
+  // The loop gate holds within a turn only (ADR-0358 revision 1): a user who changed something outside
+  // the tree (a stored credential) and asks for a retry gets it. An automated message keeps them.
+  // A fault report locks writes until evidence (ADR-0381); an automated message keeps the turn's state.
+  if (!AUTOMATED_PROMPT.test(prompt.trim())) {
+    state.failures = {};
+    state.diagnose = diagnosisTurn(prompt) || undefined; state.evidence = undefined;
+  }
+}
+
+// ---- platform output -------------------------------------------------------------------------
+export function render(platform: string, event: string, outcome: Outcome): string {
+  const phase = PHASES[event] ?? 'other';
+  const refused = outcome.decision === 'deny';
+  if (platform === 'claude-code') {
+    if (phase === 'pre' && refused)
+      return JSON.stringify({hookSpecificOutput:{hookEventName:'PreToolUse', permissionDecision:'deny',
+        permissionDecisionReason:outcome.reason}});
+    if (phase === 'pre' && outcome.decision === 'ask')
+      return JSON.stringify({hookSpecificOutput:{hookEventName:'PreToolUse', permissionDecision:'ask',
+        permissionDecisionReason:outcome.reason}});
+    if (phase === 'stop' && outcome.block) return JSON.stringify({decision:'block', reason:outcome.reason});
+    if (phase === 'prompt' && outcome.block) return JSON.stringify({decision:'block', reason:outcome.reason});
+    if (phase === 'prompt' && outcome.context)
+      return JSON.stringify({...(outcome.notice ? {systemMessage:outcome.notice} : {}),
+        hookSpecificOutput:{hookEventName:'UserPromptSubmit', additionalContext:outcome.context}});
+    if (outcome.notice) return JSON.stringify({systemMessage:outcome.notice});
+    if (phase === 'start' && outcome.context)
+      return JSON.stringify({hookSpecificOutput:{hookEventName:'SessionStart', additionalContext:outcome.context}});
+    return '';
+  }
+  if (platform === 'cursor') {
+    if (phase === 'pre')
+      return JSON.stringify(refused ? {permission:'deny', user_message:outcome.reason, agent_message:outcome.reason} : {permission:'allow'});
+    if (phase === 'prompt') return JSON.stringify(outcome.block ? {continue:false, user_message:outcome.reason} : {continue:true});
+    if (phase === 'start' && outcome.context) return JSON.stringify({additional_context:outcome.context});
+    if (phase === 'stop' && outcome.block) return JSON.stringify({followup_message:outcome.reason});
+    return '{}';
+  }
+  if (phase === 'pre') return JSON.stringify(refused ? {decision:'deny', reason:outcome.reason} : {decision:'allow'});
+  if (phase === 'stop' && outcome.block) return JSON.stringify({decision:'continue', reason:outcome.reason});
+  // PreInvocation (agy 1.5.18, live run 2026-11-26): `terminate` with an `errorMessage` step ends the
+  // turn before the model call and shows the text to the user only (`-p`: stderr, exit 3); a
+  // `systemMessage` step enters the model's context. A user-only notice (`user_markdown`) is not used:
+  // the documented string form makes agy drop the hook output, and no form was seen by the user.
+  if (phase === 'prompt' && outcome.block)
+    return JSON.stringify({injectSteps:[{errorMessage:{userMessage:outcome.reason}}], terminationBehavior:'terminate'});
+  if (phase === 'prompt' && outcome.context) return JSON.stringify({injectSteps:[{systemMessage:{systemMessage:outcome.context}}]});
+  return '{}';
+}
+
+// ---- one topic, one chat (ADR-0377) -----------------------------------------------------------
+const holderOf = (platform: string, key: string) => platform + ':' + key;
+const topicLabel = (platform: string, event: HookEvent, state: HookState) =>
+  state.topicLabel ?? (PLATFORMS[platform] ?? platform) + ' ' + event.session.slice(0, 8);
+const minutesSince = (now: number, at: number) => Math.max(0, Math.floor((now - at) / 60000));
+const snippetOf = (prompt: string) => clip(redact(prompt.trim().split(/\r?\n/)[0] ?? '').replace(/\s+/g, ' '), 60);
+// Prompt: a named topic another live chat holds refuses the prompt before any model call (K1); a
+// successor takes over its predecessor's topics (K2); the first meaningful prompt is compared with
+// the repository's other live chats (K3, a user-only notice). Most prompts touch no database.
+function promptTopic(platform: string, root: string, env: Bag, event: HookEvent, state: HookState, now: number, options: Options): Outcome | null {
+  const prompt = event.prompt ?? '';
+  if (AUTOMATED_PROMPT.test(prompt.trim())) return null;
+  const config = topicConfig(root);
+  if (!config.enabled) return null;
+  const keys = topicKeys(prompt, config.issue_prefixes);
+  const words = state.topicFirst ? [] : stems(prompt);
+  const first = !state.topicFirst && (words.length >= MIN_STEMS || !!state.successorOf);
+  const inherit = !!state.successorOf && !state.topicInherited;
+  const stale = !!state.topicAt && now - state.topicAt >= TOUCH_MS;
+  if (!keys.length && !first && !inherit && !stale) return null;
+  const holder = holderOf(platform, sessionKey(event.session)), label = topicLabel(platform, event, state);
+  const live = config.live_hours * 3600_000;
+  const tree = workTree(event.cwd);
+  const repo = tree ? repositoryOf(tree) : resolve(event.cwd).toLowerCase();
+  return withTopics(root, !!options.stores, topics => {
+    if (inherit) { topics.inherit(holderOf(platform, state.successorOf!), holder, label, now); state.topicInherited = true; }
+    if (keys.length) {
+      const taken = topics.claim(repo, keys, holder, label, now, live, RESUME.test(prompt));
+      if (taken) return {block: true, reason: message(languageOf(root, event.cwd, env), 'topic_taken',
+        JSON.stringify({key: taken.key, label: taken.label, snippet: taken.snippet, minutes: minutesSince(now, taken.at)}))};
+    }
+    let outcome: Outcome | null = null;
+    if (first) {
+      state.topicFirst = true;
+      // A successor's first prompt is the handoff marker: its chat continues, it is no new topic.
+      if (!state.successorOf) {
+        const similar = topics.similar(repo, holder, label, words, snippetOf(prompt), now, live, config.similarity);
+        if (similar) outcome = {notice: message(languageOf(root, event.cwd, env), 'topic_similar',
+          JSON.stringify({label: similar.label, snippet: similar.snippet, minutes: minutesSince(now, similar.at)}))};
+      }
+    }
+    if (stale) topics.touch(holder, now);
+    state.topicAt = now;
+    return outcome;
+  });
+}
+// A write tool: the same repository file written by a live chat in another work tree (K4). Checked
+// once per file and session, reported once per other chat.
+function writeOverlap(root: string, platform: string, event: HookEvent, state: HookState, language: unknown, store: Store | null, task: Bag | null, now: number, options: Options): string | null {
+  if (event.tool !== 'write' || !event.path) return null;
+  const target = resolve(event.cwd, event.path);
+  const seen = digest(target.toLowerCase()).slice(0, 16);
+  if (state.topicFiles?.includes(seen)) return null;
+  state.topicFiles = [...(state.topicFiles ?? []), seen].slice(-200);
+  const config = topicConfig(root);
+  if (!config.enabled) return null;
+  const file = repositoryFile(target);
+  if (!file) return null;
+  const holder = holderOf(platform, sessionKey(event.session));
+  const others = withTopics(root, !!options.stores, topics =>
+    topics.wrote(file.repo, file.path, file.tree, holder, topicLabel(platform, event, state), now, config.live_hours * 3600_000));
+  state.topicAt ??= now;
+  const fresh = others.filter(other => !(state.topicWarned ?? []).includes(other.holder));
+  if (!fresh.length) return null;
+  state.topicWarned = [...(state.topicWarned ?? []), ...fresh.map(other => other.holder)].slice(-50);
+  if (store && task) store.event(task.id, 'topic_overlap', {path: file.path, with: fresh.map(other => other.label).slice(0, 4)});
+  return message(language, 'topic_overlap', JSON.stringify({path: file.path, label: fresh[0].label, minutes: minutesSince(now, fresh[0].at)}));
+}
+
+// ---- handler ---------------------------------------------------------------------------------
+function openStore(root: string, platform: string, project: string, stores?: Map<string, Store>) {
+  const database = join(root, 'state', platform, project, 'task-v1.sqlite3');
+  if (!present(database)) return null;
+  if (!stores) return new Store(root, platform, project);
+  let cached = stores.get(database);
+  if (!cached) { cached = new Store(root, platform, project); stores.set(database, cached); }
+  return cached;
+}
+const taskContext = (task: Bag) => message(task.language, 'context', JSON.stringify({title:task.title, scope:task.scope ?? [], criteria:task.criteria}));
+// Working rules (ADR-0383): one short file next to the product, read once per process.
+// ORKESTRA_RULES=0 leaves them out (native comparison runs).
+const RULES_FILE = join(dirname(fileURLToPath(import.meta.url)), 'KURALLAR.md');
+let rulesText: string | null | undefined;
+// The output language rule follows them: the model otherwise answers in the language of its last
+// input (an English task prompt, English rules) whatever the user reads.
+export function behaviorRules(env: Bag, language?: unknown): string | null {
+  if (env.ORKESTRA_RULES === '0') return null;
+  if (rulesText === undefined) {
+    try { rulesText = readFileSync(RULES_FILE, 'utf8').trim() || null; } catch { rulesText = null; }
+  }
+  return rulesText && rulesText + '\n' + message('en', 'reply_language', language === 'en' ? 'en' : 'tr');
+}
+// Environment contract (ADR-0396): the roles the project declares, or a note that it declares none
+// while it reaches a database or repository.
+export function environmentContext(root: string, cwd: string, env: Bag) {
+  try {
+    const found = findProject(root, cwd, env);
+    if (!found) return null;
+    const policy = loadProfile(root, found.project).policy;
+    const roles = describeEnvironments(policy.environments);
+    if (roles) return message(policy.language, 'environments', roles);
+    return needsEnvironments(policy) ? message(policy.language, 'environments_missing', found.project) : null;
+  } catch { return null; }
+}
+function openTaskContext(root: string, platform: string, event: HookEvent, env: Bag, options: Options) {
+  const found = findProject(root, event.cwd, env);
+  const store = found ? openStore(root, platform, found.project, options.stores) : null;
+  try {
+    const task = store?.active() ?? null;
+    return task ? taskContext(task) : null;
+  } finally { if (!options.stores) store?.close(); }
+}
+// stores: a long-lived caller (hook-server.mts) keeps each project's store open across events.
+// entry: the session's CLAUDE_CODE_ENTRYPOINT as the session itself sent it (hook-server.mts reads it
+// from a request header Claude Code fills from the session's environment).
+export type Options = {root?: string; env?: Bag; launch?: Launch; window?: number; now?: number; stores?: Map<string, Store>; entry?: string;
+  // ADR-0374: opens the successor of an interactive chat; the entry points pass the real one, tests a stub.
+  open?: Open};
+export function handle(platform: string, eventName: string, raw: Bag, options: Options = {}): Outcome {
+  // The sync repository (ADR-0397) is pulled when a session starts, so its first prompt reads fresh rules.
+  if (PHASES[eventName] === 'start' && raw.source !== 'compact') pullInBackground(options.root ?? rootPath(), options.now);
+  const outcome = handleEvent(platform, eventName, raw, options);
+  // A compaction summary drops what the first prompt put in: the rules (ADR-0383), the chat scope
+  // anchor (ADR-0395) and the environment contract (ADR-0396) go back in with it.
+  if (platform === 'claude-code' && PHASES[eventName] === 'start' && raw.source === 'compact') {
+    const root = options.root ?? rootPath(), env = options.env ?? process.env;
+    const event = normalize(platform, eventName, raw);
+    const anchor = env.ORKESTRA_ANCHOR === '0' ? undefined : readState(stateFile(root, event)).anchor;
+    // The summary carries every request of the chat (Request A/B/C, ADR-0402): only the anchor is the scope.
+    const scope = anchor ? message(languageOf(root, event.cwd, env), 'compact_scope', anchor) : null;
+    const roles = environmentContext(root, event.cwd, env);
+    const context = [behaviorRules(env, languageOf(root, event.cwd, env)), projectRules(root, event.cwd, env), scope, roles, outcome.context].filter(Boolean).join('\n\n');
+    if (context) return {...outcome, context};
+  }
+  return outcome;
+}
+// The chat scope anchor (ADR-0395): the user's words without platform-injected blocks
+// (<system-reminder>, <command-...>), clipped; a prompt too short to name a topic is none.
+// On unless ORKESTRA_ANCHOR=0 (ADR-0402): the ADR-0393 pilot tested one-turn drift, not the real symptom
+// (several user topics piling up in one chat and carried on by compaction).
+export const ANCHOR_CHARS = 300;
+export function anchorOf(prompt: string, env: Bag): string | null {
+  if (env.ORKESTRA_ANCHOR === '0' || AUTOMATED_PROMPT.test(prompt.trim())) return null;
+  const words = prompt.replace(/<([a-z][\w-]*)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ').replace(/\s+/g, ' ').trim();
+  return stems(words).length >= MIN_STEMS ? clip(words, ANCHOR_CHARS) : null;
+}
+function handleEvent(platform: string, eventName: string, raw: Bag, options: Options): Outcome {
+  // Antigravity PreInvocation runs before every model call; `invocationNum` starts at 0 with each user
+  // turn and counts the calls inside it. Only the first is the prompt: the rest return at once.
+  if (platform === 'antigravity' && eventName === 'PreInvocation' && Number(raw.invocationNum) > 0) return {};
+  const root = options.root ?? rootPath();
+  const env = options.env ?? process.env;
+  const event = normalize(platform, eventName, raw);
+  const file = stateFile(root, event);
+  const state = readState(file), loaded = JSON.stringify(state);
+  // A call that changed no counter writes nothing (about half a millisecond per call otherwise).
+  const save = () => {
+    const text = JSON.stringify(state);
+    if (text === loaded) return;
+    try { writeText(file, text); }
+    catch { mkdirSync(join(root, 'state', 'hooks'), {recursive:true}); writeText(file, text); }
+  };
+  const now = options.now ?? Date.now();
+  // The session model comes with SessionStart; the handoff prices the cache write with it (ADR-0367).
+  if (event.model) state.model = event.model;
+  // The entry point (headless or not, ADR-0367) is the session's own: a header the session filled
+  // (options.entry, HTTP) or the environment of a command hook in the session's process. The server's
+  // environment may belong to another session and is never read (ADR-0370 P4, ADR-0373).
+  const entry = options.entry || (event.phase === 'start' ? env.CLAUDE_CODE_ENTRYPOINT : undefined);
+  if ((event.phase === 'start' || event.phase === 'prompt') && typeof entry === 'string' && entry) state.entry = entry;
+  // Write lock lifetime (ADR-0378): the turn's end releases it; any other event of the holder renews
+  // it, a shell command until its PostToolUse.
+  const holder = digest([platform, event.session]);
+  if (event.phase === 'stop') {
+    const released = releaseLock(root, holder);
+    if (released.length) state.watched = [...new Set([...(state.watched ?? []), ...released])].slice(-10);
+    state.locked = undefined;
+  } else if (state.locked) {
+    renewLocks(root, holder, now, event.phase === 'pre' && event.tool === 'shell' ? LOCK_INFLIGHT_MS : LOCK_TTL_MS);
+  }
+  if (event.phase === 'prompt') {
+    turn(state, event.prompt ?? '', now);
+    // Claude Code's Stop can run before the turn's last answer reaches the transcript, so the context
+    // it measured is a turn old (live 27.11.2026, ADR-0374). By the next prompt the transcript is
+    // whole: the context is read again there, without moving the offset Stop counts tokens from.
+    if (platform === 'claude-code' && event.transcript && existsSync(event.transcript)) {
+      const latest = transcriptUsage(event.transcript, state.offset, state.seen);
+      if (latest.context !== null) state.context = latest.context;
+    }
+    try {
+      const handed = promptHandoff(platform, root, env, event, state, now, options);
+      if (handed?.block) return handed;
+      const topic = promptTopic(platform, root, env, event, state, now, options);
+      if (topic?.block) return topic;
+      // Claude Code's SessionStart runs in the background (ADR-0373): the open task reaches the
+      // context with the session's first prompt instead, once.
+      const opening = platform === 'claude-code' && !state.opened ? openTaskContext(root, platform, event, env, options) : null;
+      if (platform === 'claude-code') state.opened = true;
+      // Working rules (ADR-0383) go in once per session; Cursor reads them from the package's rules/.
+      // Project rules (ADR-0397) follow them, matched by the folder's origin remote; the sync repository
+      // is pulled in the background first (at most every 10 minutes), for the next session to read.
+      if (!state.ruled) pullInBackground(root, now);
+      const rules = platform !== 'cursor' && !state.ruled
+        ? [behaviorRules(env, languageOf(root, event.cwd, env)), projectRules(root, event.cwd, env)].filter(Boolean).join('\n\n') || null : null;
+      if (platform !== 'cursor') state.ruled = true;
+      // Chat scope anchor (ADR-0395): the first meaningful prompt, once; an open task or a handoff
+      // document already carries the scope. Cursor's prompt hook cannot add context.
+      // An empty anchor marks a chat whose scope came from its task.
+      if (opening) state.anchor ??= '';
+      const scope = platform !== 'cursor' && state.anchor === undefined && !state.successorOf && !handed?.context
+        ? anchorOf(event.prompt ?? '', env) : null;
+      if (scope) state.anchor = scope;
+      const anchored = scope ? message(languageOf(root, event.cwd, env), 'chat_scope', scope) : null;
+      // Environment contract (ADR-0396): the project's roles, or a note to ask for them, once per session.
+      const environments = !state.environed ? environmentContext(root, event.cwd, env) : null;
+      state.environed = true;
+      // Another session wrote to a tree this session worked in since its last turn: one line (ADR-0378).
+      const changed = changedTrees(root, holder, state.watched ?? []);
+      if (changed.length) state.watched = state.watched!.filter(tree => !changed.some(line => line.startsWith(tree + ' (')));
+      const notice = changed.length ? message(languageOf(root, event.cwd, env), 'tree_changed', changed.join(', ')) : null;
+      // Root cause first (ADR-0381): the rule reaches the model with the fault report, once per such turn.
+      const diagnosis = state.diagnose ? message(languageOf(root, event.cwd, env), 'diagnosis_rule') : null;
+      // No silent errors (ADR-0384): beside it, in the same fault-report turns; a question turn writes
+      // no code (write lock), so the rule would only cost tokens there (ADR-0392).
+      const errors = state.diagnose && !state.question ? message(languageOf(root, event.cwd, env), 'silent_error_rule') : null;
+      // Info question (ADR-0392): a short answer, every question turn; one line, after the other notes.
+      const brief = state.question ? message(languageOf(root, event.cwd, env), 'question_rule') : null;
+      const context = [rules, opening, anchored, environments, handed?.context, notice, diagnosis, errors, brief].filter(Boolean).join('\n\n');
+      return {...(context ? {context} : {}), ...(topic?.notice ? {notice: topic.notice} : {})};
+    } finally { save(); }
+  }
+  // Every Antigravity event carries the turn's `lastUserInput`: a turn PreInvocation did not open
+  // (an install without it) still resets the turn's counters here.
+  const newTurn = event.prompt !== undefined && digest(event.prompt) !== state.prompt;
+  if (newTurn) turn(state, event.prompt!, now);
+  if (!state.turnStart) state.turnStart = now;
+  // The chat title (Claude Code Stop `session_title`) names this chat in other chats' topic notices.
+  if (event.phase === 'stop' && event.title && state.topicAt) {
+    const label = (PLATFORMS[platform] ?? platform) + ' «' + clip(event.title, 60) + '»';
+    if (label !== state.topicLabel) {
+      state.topicLabel = label;
+      if (topicConfig(root).enabled) withTopics(root, !!options.stores, topics => topics.rename(holderOf(platform, sessionKey(event.session)), label));
+    }
+  }
+  const found = findProject(root, event.cwd, env);
+  const project = found?.project ?? 'default';
+  const workspace = found?.workspace ?? event.cwd;
+  const store = found ? openStore(root, platform, project, options.stores) : null;
+  try {
+    let task = store?.active() ?? null;
+    if (store && task && event.model && !(task.models ?? [task.model]).includes(event.model)) {
+      store.update(task.id, 'model', {model:event.model});
+      task = store.task(task.id);
+    }
+    const integrated = event.phase === 'stop' ? integrateTurn(root, found, holder, event, task, state, store, now) : null;
+    // Progress for the watchdog: a working-tree state this session has not seen yet.
+    const progressed = (tree: string | null) => {
+      if (!tree || state.trees.includes(tree)) return;
+      state.trees = [...state.trees, tree].slice(-MAX_TREES); state.idle = 0;
+    };
+    // One place records a finished shell command: loop fingerprint and progress.
+    const finished = (command: string, exitCode: number) => {
+      const tree = treeFingerprint(workspace);
+      progressed(tree);
+      // A failure stays recorded per tree until the command passes, so A → B → A cannot replay it.
+      if (exitCode === 0) {
+        for (const [key, failure] of Object.entries(state.failures)) if (failure.command === redact(command)) delete state.failures[key];
+      } else if (tree) {
+        state.failures[digest([command, tree])] = {command: redact(command), exit: exitCode};
+        const keys = Object.keys(state.failures);
+        for (const key of keys.slice(0, Math.max(0, keys.length - MAX_FAILURES))) delete state.failures[key];
+      }
+    };
+    if (state.pending?.length) {
+      state.pending = state.pending.filter(item => {
+        const code = antigravityExit(item.transcript, item.step);
+        if (code === undefined) return true;
+        finished(item.command, code);
+        return false;
+      }).slice(-20);
+    }
+    if (event.phase === 'pre') {
+      // A handed-off chat runs no tool: one runner per task (C11).
+      if (state.handoff) {
+        const record = readRecord(recordDirectories(root, platform, store), state.handoff);
+        if (record?.old_session === 'archived') {
+          // The desktop mod's successor calls pass through this gate too ($.mcp.call runs PreToolUse):
+          // refusing them left every desktop handoff without a successor (live 27.11.2026, ADR-0374).
+          if (successorCall(event, state.handoff)) return {};
+          return {decision:'deny', reason:message(task?.language, 'handed_off_tool', record.name)};
+        }
+      }
+      // A push follows the GitHub rule of the repository it pushes (one project for every push of
+      // the line); otherwise, and for every other gate, the session folder's project.
+      const base = loadProfile(root, project);
+      const places = event.tool === 'shell' && event.command ? pushPlaces(event.command, event.cwd) : null;
+      const owners = [...new Set((places ?? []).map(place => findProject(root, place.repo, env)?.project ?? project))];
+      const owner = owners.length === 1 && owners[0] !== project ? owners[0] : null;
+      const profile = owner ? {...base, policy: {...base.policy, github: loadProfile(root, owner).policy?.github}} : base;
+      const context: Context = {profile, task, question: state.question, workspace, root,
+        approved: state.approved, settings: state.settings, diagnose: !!state.diagnose && !state.evidence,
+        model: modelRefusal(event, profile.policy)};
+      // Loop budget (ADR-0358): every call counts; a crossing is recorded once per gate and turn; an
+      // enforced gate denies the rest of the turn, the token cap pauses the task.
+      if (store && task && task.status === 'open' && task.limits) {
+        state.calls += 1; state.idle += 1;
+        const measured: [string, number][] = [['idle_calls', state.idle], ['turn_calls', state.calls],
+          ['turn_minutes', Math.floor((now - state.turnStart) / 60000)], ['task_tokens', (task.tokens ?? 0) - (task.token_base ?? 0)]];
+        for (const [gate, value] of measured) {
+          const max = Number(task.limits[gate] ?? 0);
+          if (!(max > 0 && value > max)) continue;
+          const mode = limitMode(task, gate);
+          if (!state.reported.includes(gate)) { state.reported.push(gate); store.event(task.id, 'limit', {gate, value, max, mode}); }
+          if (mode !== 'enforce') continue;
+          if (gate === 'task_tokens') {
+            store.update(task.id, 'pause', {reason: gate});
+            store.event(task.id, 'escalated', {reason: gate, value, max});
+            task = context.task = store.task(task.id);
+            break;
+          }
+          context.budget ??= gate + ' ' + value + '/' + max;
+        }
+      }
+      if (event.tool === 'shell' && event.command) {
+        const command = event.command.trim();
+        if (Object.values(state.failures).some(failure => failure.command === command)) {
+          const tree = treeFingerprint(workspace);
+          context.loop = !!tree && !!state.failures[digest([command, tree])];
+          if (context.loop && store && task) store.event(task.id, 'loop', {command});
+        }
+      }
+      if (scopeBreach(event, state.promptText ?? null)) {
+        if (env.ORKESTRA_GATE_SCOPE_CHANGE === 'ihlal') return {decision:'deny', reason:message(profile.policy?.language, 'scope_change')};
+        if (store && task) store.event(task.id, 'scope_change', {command: redact(event.command ?? '')});
+      }
+      // Scope boundary (ADR-0365): shadow records the breach, ORKESTRA_GATE_SCOPE_SHELL=ihlal denies it.
+      const violation = scopeViolation(event, task, workspace);
+      if (violation) {
+        // Bounded: the refusal names 3 targets, the record 8 and the command's first 240 characters.
+        const {targets} = violation;
+        if (env.ORKESTRA_GATE_SCOPE_SHELL === 'ihlal')
+          return {decision:'deny', reason:scopeRefusal(profile.policy?.language, task, ((task?.scope ?? []).join(', ') || '∅') + ' ← '
+            + (targets.length ? targets.slice(0, 3).join(', ') + (targets.length > 3 ? ' +' + (targets.length - 3) : '') : violation.reason))};
+        // The record is what a person judges a false reject by (S7): the call, the targets, the scope it met.
+        if (store && task) store.event(task.id, violation.gate, {tool: event.name, targets: targets.slice(0, 8),
+          ...(targets.length > 8 ? {targets_more: targets.length - 8} : {}), reason: violation.reason,
+          scope: task.scope ?? [], ...(event.command ? {command: clip(redact(event.command.trim()), 240)} : {})});
+      }
+      const outcome = gate(event, context);
+      const overlap = outcome.decision !== 'deny' ? writeOverlap(root, platform, event, state, profile.policy?.language, store, task, now, options) : null;
+      // Lock key: the work tree of the written file (git commit: of the command's cwd); none outside a work tree.
+      const tree = outcome.decision !== 'deny' && writes(event)
+        ? workTree(event.tool === 'shell' || !event.path ? event.cwd : resolve(event.cwd, event.path)) : null;
+      if (tree) {
+        context.lockedBy = writeLock(root, tree, holder, PLATFORMS[platform] + ' ' + event.session.slice(0, 8), now,
+          event.tool === 'shell' ? LOCK_INFLIGHT_MS : LOCK_TTL_MS);
+        if (!context.lockedBy) state.locked = true;
+      }
+      const final = context.lockedBy ? gate(event, context) : outcome;
+      return overlap && final.decision !== 'deny' ? {...final, notice: overlap} : final;
+    }
+    if ((event.phase === 'post' || event.phase === 'failed') && event.tool === 'shell' && event.command) {
+      const command = event.command.trim();
+      // A command that ran, passing or failing, is an observation (ADR-0381); its exit code is not needed.
+      if (state.diagnose && !NO_EVIDENCE.test(command)) state.evidence = true;
+      if (event.exitCode === undefined && platform === 'antigravity') {
+        event.exitCode = antigravityExit(event.transcript, event.step);
+        // Unknown yet: no receipt now (never a false green); resolved on the session's next event.
+        if (event.exitCode === undefined && event.transcript && event.step !== undefined)
+          state.pending = [...(state.pending ?? []), {command, step: event.step, transcript: event.transcript}];
+      }
+      if (event.exitCode !== undefined) finished(command, event.exitCode);
+      return {};
+    }
+    if ((event.phase === 'post' || event.phase === 'failed') && (event.tool === 'write' || event.tool === 'delete')) {
+      progressed(treeFingerprint(workspace));
+      return {};
+    }
+    // Context measurement at turn end (ADR-0367); also without a store or a task, so the quality
+    // ceiling can hand off such a chat at its next request (revision 3).
+    const measure = () => {
+      if (event.phase === 'stop') {
+        // Token usage and context come from the Claude Code and Antigravity transcripts; Cursor sends
+        // them in the hook input (below).
+        const reader = platform === 'claude-code' ? transcriptUsage : platform === 'antigravity' ? antigravityUsage : null;
+        if (reader && event.transcript && existsSync(event.transcript)) {
+          const usage = reader(event.transcript, state.offset, state.seen);
+          state.offset = usage.offset; state.seen = usage.seen;
+          if (store && task && usage.tokens) store.update(task.id, 'usage', {tokens:String(usage.tokens)});
+          // The transcript names the model actually answering (ADR-0366: the prompt hook knows none).
+          if (store && task && usage.model && !(task.models ?? [task.model]).includes(usage.model)) store.update(task.id, 'model', {model:usage.model});
+          if (usage.ttl) state.ttl = usage.ttl;
+          if ('compacted' in usage) noteCompactions(root, platform, usage.compacted);
+          if (usage.model) state.answering = usage.model;
+          state.window = windowFor(usage.model ?? task?.model ?? state.model ?? null, options.window ?? Number(env.ORKESTRA_CONTEXT_WINDOW));
+          if (usage.context !== null) state.context = usage.context;
+        }
+        state.lastAt = now;
+      }
+      // Cursor: preCompact gives the exact context and window; stop gives the turn's summed usage,
+      // its window comes from preCompact once seen, else the model table. A share of the window
+      // (`context_usage_percent`, preCompact only) is the last resort.
+      if (platform === 'cursor') {
+        const configured = options.window ?? Number(env.ORKESTRA_CONTEXT_WINDOW);
+        const context = event.tokens ?? (event.phase === 'stop' && event.usage ? cursorContext(event.usage, event.transcript) : null);
+        if (context !== null || event.ratio !== undefined) {
+          // A window preCompact measured for the same model stays until the model changes.
+          state.window = event.window ?? (configured > 0 ? configured : undefined)
+            ?? (state.window && state.answering === event.model ? state.window : undefined) ?? windowFor(event.model);
+          if (event.model) state.answering = event.model;
+          state.context = context ?? Math.round(event.ratio! * state.window); state.lastAt = now;
+        }
+        if (event.phase === 'stop' && event.usage && store && task) store.update(task.id, 'usage', {tokens: String(
+          (event.usage.input >= event.usage.read ? event.usage.input : event.usage.input + event.usage.read + event.usage.write) + event.usage.output)});
+      }
+    };
+    if (!store || !task) {
+      if (event.phase === 'stop' || event.phase === 'compact') measure();
+      // Compaction of a chat without a task (revision 5): the same backup document, built without a
+      // task, goes back in after the summary (SessionStart `compact`), so the requests stay verbatim.
+      const backupName = sessionKey(event.session) + '.compact.md';
+      if (event.phase === 'compact') {
+        const directory = handoffDirectory(root, platform, store);
+        mkdirSync(directory, {recursive: true});
+        writeFileSync(join(directory, backupName), handoffDocument({task: null, archive: '-', transcript: event.transcript, workspace}));
+      }
+      if (event.phase === 'start' && raw.source === 'compact') {
+        const backup = recordDirectories(root, platform, store).map(directory => join(directory, backupName)).find(path => existsSync(path));
+        if (backup) return {context: readFileSync(backup, 'utf8')};
+      }
+      return integrated ?? {};
+    }
+    if (event.phase === 'start') {
+      const context = taskContext(task);
+      // After compaction the backup document brings back what a summary drops: the user's requests verbatim.
+      const backup = raw.source === 'compact' ? join(store.directory, 'handoffs', sessionKey(event.session) + '.compact.md') : '';
+      return {context: backup && existsSync(backup) ? context + '\n\n' + readFileSync(backup, 'utf8') : context};
+    }
+    if (event.phase !== 'stop' && event.phase !== 'compact') return {};
+    if (event.phase === 'stop') {
+      if (event.message && /Önerim\s*(?:\([^)]*\))?\s*:/.test(event.message) && !/\bK-\d+/.test(event.message) && !/Ayrı konu:/.test(event.message))
+        store.event(task.id, 'declaration_missing', {});
+      const note = checkpointNote(workspace);
+      if (note && note !== task.checkpoint) store.update(task.id, 'checkpoint', {note});
+    }
+    measure();
+    const outcome = stopHandoff(root, store, task, event, state, workspace, options);
+    return withNotice(outcome ?? {}, integrated);
+  } finally {
+    if (!options.stores) store?.close();
+    save();
+  }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const [platform, eventName] = process.argv.slice(2);
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
+  let output = '';
+  // Claude Code sends prompt and tool events to the persistent server (ADR-0353, ADR-0370); session
+  // start makes sure it runs. A failure here only means the HTTP hooks fail closed until it is up.
+  if (platform === 'claude-code' && eventName === 'SessionStart') {
+    try { await (await import('./hook-server.mts')).ensure(); }
+    catch (error) { console.error('orkestra hook server: ' + (error instanceof Error ? error.message : 'start failed')); }
+    // The settings page's desktop shortcut: made on the first session after install, refreshed when
+    // the package moved, never brought back once the user deleted it. Only on the user's own desktop
+    // (a run with a redirected home folder, as in tests, leaves it alone). Best effort.
+    if (process.env.ORKESTRA_SHORTCUT !== 'off') {
+      try {
+        const {desktopFolder, ensureShortcut} = await import('./location.mts');
+        const home = process.env.USERPROFILE || process.env.HOME, folder = desktopFolder();
+        if (home && within(home, folder)) ensureShortcut(rootPath(), {folder});
+      } catch { /* a missing desktop never blocks a session */ }
+    }
+    // Model defaults (ADR-0403): the `defaults` profile's Claude Code models go into the user settings,
+    // for the next session; only with the user's own configuration folder (tests redirect it).
+    try {
+      const home = process.env.USERPROFILE || process.env.HOME;
+      const claudeDir = process.env.CLAUDE_CONFIG_DIR || (home ? join(home, '.claude') : '');
+      if (claudeDir && home && within(home, claudeDir)) syncClaudeSettings(rootPath(), claudeDir, true);
+    } catch (error) { console.error('orkestra model defaults: ' + (error instanceof Error ? error.message : 'failed')); }
+  }
+  // SessionStart has no gate; it records the session model (a prompt that opens the task needs it,
+  // ADR-0366) and puts an open task into the context.
+  try {
+    const raw = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+    output = render(platform, eventName ?? raw.hook_event_name, handle(platform, eventName ?? raw.hook_event_name, raw, {open: openSuccessor}));
+  } catch (error) {
+    // Fail closed before a tool runs: a policy that cannot be read cannot allow anything. Other
+    // events stay silent so a broken configuration never blocks prompts or the end of a turn.
+    const message = error instanceof Error ? error.message : 'failed';
+    console.error('orkestra hook: ' + message);
+    output = render(platform, eventName ?? '', {decision:'deny',
+      reason:'Orkestra hook could not evaluate policy (' + message + '); fix the configuration and retry.'});
+  }
+  if (output) process.stdout.write(output);
+}

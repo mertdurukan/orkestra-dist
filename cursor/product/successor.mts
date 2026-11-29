@@ -1,0 +1,171 @@
+// Successor chat (ADR-0374). An interactive handoff commits the working tree, opens the successor
+// chat on the user's surface and archives the old one where the platform allows it. No model call is
+// involved: every step is a process, a URL or a local HTTP call made by the hook itself.
+//
+// Surface                     | successor                                    | old chat
+// Claude Code CLI             | new terminal window: `claude -n NAME PROMPT` | locked by the hook
+// Claude Code desktop app     | the orkestra mod starts a session            | the mod archives it
+// Cursor                      | prompt deeplink (pre-filled; Cursor never    | locked by the hook
+//                             | runs a deeplink by itself, the user sends)   |
+// Antigravity                 | ConversationService.CreateConversation       | UpdateConversation archived
+//                             | (the prompt is submitted at creation)        |
+import {existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {homedir} from 'node:os';
+import {spawn, spawnSync} from 'node:child_process';
+
+type Bag = Record<string, any>;
+const git = (workspace: string, args: string[]) =>
+  spawnSync('git', args, {cwd: workspace, encoding: 'utf8', windowsHide: true, timeout: 30000});
+
+// ---- commit ------------------------------------------------------------------------------------
+// The successor may start in another worktree and the old chat may be archived with its worktree:
+// whatever is not committed would be lost. `failed` stops the archive (the successor still opens).
+export type CommitResult = {state: 'none' | 'clean' | 'committed' | 'failed'; head?: string; branch?: string; error?: string};
+export function commitWorkspace(workspace: string, label: string): CommitResult {
+  const inside = git(workspace, ['rev-parse', '--is-inside-work-tree']);
+  if (inside.status !== 0 || inside.stdout.trim() !== 'true') return {state: 'none'};
+  const branchOf = () => git(workspace, ['branch', '--show-current']).stdout?.trim() || undefined;
+  const headOf = () => git(workspace, ['rev-parse', '--short', 'HEAD']).stdout?.trim() || undefined;
+  const status = git(workspace, ['status', '--porcelain']);
+  if (status.status !== 0) return {state: 'failed', error: (status.stderr || 'git status').trim().slice(0, 300)};
+  if (!status.stdout.trim()) return {state: 'clean', head: headOf(), branch: branchOf()};
+  const add = git(workspace, ['add', '-A']);
+  if (add.status !== 0) return {state: 'failed', branch: branchOf(), error: (add.stderr || 'git add').trim().slice(0, 300)};
+  const commit = git(workspace, ['commit', '-m', `Devir öncesi otomatik commit (${label})`,
+    '-m', 'Bağlam devrinde commit edilmemiş değişiklikler yeni sohbete taşınsın diye orkestra tarafından yazıldı (ADR-0374).']);
+  if (commit.status !== 0) return {state: 'failed', branch: branchOf(), error: ((commit.stderr || '') + (commit.stdout || '')).trim().slice(0, 300)};
+  return {state: 'committed', head: headOf(), branch: branchOf()};
+}
+
+// ---- opening ----------------------------------------------------------------------------------
+// opened: the successor runs (its prompt was sent); prefilled: open with the prompt typed in, the user
+// sends it; requested: the desktop mod opens it; manual: nothing could be opened, the paste text stays.
+export type OpenState = 'opened' | 'prefilled' | 'requested' | 'manual';
+export type OpenResult = {state: OpenState; archived: boolean; error?: string};
+export type OpenInput = {platform: string; entry?: string; session: string; key: string; name: string;
+  prompt: string; workspace: string; root: string; archive: boolean; branch?: string; model?: string; env?: Bag;
+  // The handoff record: the desktop mod reads the successor's key from it after a card start.
+  record?: string};
+export type Open = (input: OpenInput) => OpenResult;
+export const noOpen: Open = () => ({state: 'manual', archived: false});
+
+// One line: a terminal argument, a URL and a chat box all take it. The marker stays first.
+export const launchPrompt = (prompt: string) => prompt.split('\n').map(line => line.trim()).filter(Boolean).join(' · ');
+// Names reach a shell or a window title: letters, digits and a few separators only.
+const safeName = (name: string) => name.replace(/[^\p{L}\p{N} _.-]/gu, '').trim().slice(0, 60) || 'devir';
+const psQuote = (text: string) => "'" + text.replace(/'/g, "''") + "'";
+const shQuote = (text: string) => "'" + text.replace(/'/g, `'\\''`) + "'";
+
+function detached(command: string, args: string[], options: Bag = {}) {
+  try {
+    const child = spawn(command, args, {detached: true, stdio: 'ignore', ...options});
+    child.on('error', () => {});
+    child.unref();
+    return true;
+  } catch { return false; }
+}
+// Claude Code CLI: a new terminal window in the workspace. Windows: PowerShell with an encoded
+// command, so the Turkish marker and the quotes survive (cmd.exe would read them in its code page).
+export function terminalLaunch(input: Pick<OpenInput, 'name' | 'prompt' | 'workspace'>, platform = process.platform): [string, string[], Bag] {
+  const name = safeName(input.name), prompt = launchPrompt(input.prompt);
+  if (platform === 'win32') {
+    const script = `$Host.UI.RawUI.WindowTitle = ${psQuote(name)}; Set-Location -LiteralPath ${psQuote(input.workspace)}; claude -n ${psQuote(name)} ${psQuote(prompt)}`;
+    return ['powershell.exe', ['-NoLogo', '-NoExit', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {windowsHide: false}];
+  }
+  const line = `cd ${shQuote(input.workspace)} && claude -n ${shQuote(name)} ${shQuote(prompt)}`;
+  if (platform === 'darwin')
+    return ['osascript', ['-e', `tell application "Terminal" to do script ${JSON.stringify(line)}`, '-e', 'tell application "Terminal" to activate'], {}];
+  return ['x-terminal-emulator', ['-e', 'bash', '-lc', line + '; exec bash'], {}];
+}
+export const cursorLink = (prompt: string) => 'cursor://anysphere.cursor-deeplink/prompt?text=' + encodeURIComponent(launchPrompt(prompt));
+function openUrl(url: string) {
+  if (process.platform === 'win32') return detached('rundll32.exe', ['url.dll,FileProtocolHandler', url], {windowsHide: true});
+  return detached(process.platform === 'darwin' ? 'open' : 'xdg-open', [url]);
+}
+// The desktop app is reached through the orkestra mod (platforms/claude-desktop-mod): the hook leaves
+// a request named by the session id; the mod starts the successor session and archives this one.
+export const desktopRequests = (root: string) => join(root, 'state', 'launch', 'claude-code');
+export const requestFile = (root: string, session: string) => join(desktopRequests(root), session.replace(/[^\w.-]/g, '_') + '.json');
+export function requestDesktop(input: OpenInput) {
+  mkdirSync(desktopRequests(input.root), {recursive: true});
+  const file = requestFile(input.root, input.session);
+  writeFileSync(file, JSON.stringify({session: input.session, key: input.key, name: input.name, prompt: launchPrompt(input.prompt),
+    workspace: input.workspace, branch: input.branch ?? null, archive: input.archive, at: new Date().toISOString(),
+    ...(input.record ? {record: input.record} : {})}, null, 2));
+  return file;
+}
+
+// ---- Antigravity ConversationService ------------------------------------------------------------
+// The language server's address and CSRF token: the environment the IDE gives its processes, else the
+// daemon files it writes (`~/.gemini/antigravity/daemon/hub_<port>.json`). Stale files answer no call.
+export function antigravityServers(env: Bag = process.env, home = homedir()): {address: string; token: string}[] {
+  const found: {address: string; token: string}[] = [];
+  if (env.ANTIGRAVITY_LS_ADDRESS && env.ANTIGRAVITY_CSRF_TOKEN) found.push({address: String(env.ANTIGRAVITY_LS_ADDRESS), token: String(env.ANTIGRAVITY_CSRF_TOKEN)});
+  const directory = join(home, '.gemini', 'antigravity', 'daemon');
+  if (!existsSync(directory)) return found;
+  for (const name of readdirSync(directory).filter(name => /^hub_\d+\.json$/.test(name))) {
+    try {
+      const data = JSON.parse(readFileSync(join(directory, name), 'utf8'));
+      if (Number.isInteger(data?.httpPort) && typeof data.csrfToken === 'string') found.push({address: '127.0.0.1:' + data.httpPort, token: data.csrfToken});
+    } catch { /* a file being rewritten */ }
+  }
+  return found;
+}
+// Runs the calls in a child Node (the hook is synchronous); the token travels on stdin, never argv.
+// The server that knows the conversation creates the successor in the same project and environment.
+const ANTIGRAVITY_SCRIPT = `
+let input = ''; process.stdin.on('data', d => input += d).on('end', async () => {
+  const {servers, conversation, title, prompt, model, archive} = JSON.parse(input);
+  const out = {opened: false, archived: false, error: ''};
+  for (const server of servers) {
+    const call = async (method, body) => {
+      const response = await fetch('http://' + server.address + '/product.v1.ConversationService/' + method, {method: 'POST',
+        headers: {'Content-Type': 'application/json', 'Connect-Protocol-Version': '1', 'x-antigravity-csrf-token': server.token},
+        body: JSON.stringify(body), signal: AbortSignal.timeout(8000)});
+      const text = await response.text();
+      if (!response.ok) throw new Error(method + ' ' + response.status + ' ' + text.slice(0, 200));
+      return text ? JSON.parse(text) : {};
+    };
+    let current;
+    // Antigravity 2.35 answers GetConversation with the conversation itself ({id, metadata, ...}, live
+    // 27.11.2026); CreateConversation wraps it in {conversation}. Both shapes are read.
+    try { const got = await call('GetConversation', {conversationId: conversation}); current = got.conversation ?? (got.id ? got : null); }
+    catch (error) { out.error = String(error.message || error); continue; }
+    if (!current) continue;
+    try {
+      const body = {title, tags: ['orkestra-devir'], prompt: [{text: prompt}]};
+      if (current.metadata?.projectId) body.projectId = current.metadata.projectId;
+      if (current.metadata?.environmentId) body.environmentId = current.metadata.environmentId;
+      // The hook's model name may not be one the server takes: without it the server's default is used.
+      if (model) { try { await call('CreateConversation', {...body, model}); } catch { await call('CreateConversation', body); } }
+      else await call('CreateConversation', body);
+      out.opened = true;
+      if (archive) { await call('UpdateConversation', {conversationId: conversation, annotations: {archived: true}}); out.archived = true; }
+    } catch (error) { out.error = String(error.message || error); }
+    break;
+  }
+  process.stdout.write(JSON.stringify(out));
+});`;
+export function antigravityOpen(input: OpenInput): OpenResult {
+  const servers = antigravityServers(input.env);
+  if (!servers.length) return {state: 'manual', archived: false, error: 'Antigravity sunucusu bulunamadı'};
+  const run = spawnSync(process.execPath, ['-e', ANTIGRAVITY_SCRIPT], {encoding: 'utf8', windowsHide: true, timeout: 30000,
+    input: JSON.stringify({servers, conversation: input.session, title: input.name, prompt: launchPrompt(input.prompt),
+      model: input.model, archive: input.archive})});
+  try {
+    const out = JSON.parse(run.stdout || '{}');
+    return {state: out.opened ? 'opened' : 'manual', archived: !!out.archived, error: out.error || undefined};
+  } catch { return {state: 'manual', archived: false, error: (run.stderr || 'antigravity').slice(0, 300)}; }
+}
+
+// ---- dispatch ---------------------------------------------------------------------------------
+export const openSuccessor: Open = input => {
+  if (input.platform === 'antigravity') return antigravityOpen(input);
+  if (input.platform === 'cursor') return {state: openUrl(cursorLink(input.prompt)) ? 'prefilled' : 'manual', archived: false};
+  if (input.platform !== 'claude-code') return {state: 'manual', archived: false};
+  if (input.entry === 'claude-desktop') { requestDesktop(input); return {state: 'requested', archived: false}; }
+  if (input.entry === 'cli') return {state: detached(...terminalLaunch(input)) ? 'opened' : 'manual', archived: false};
+  // The VS Code extension and unknown entries: no way to open a chat from outside yet.
+  return {state: 'manual', archived: false};
+};

@@ -1,0 +1,14 @@
+schema_version: 1
+# Optional `defaults:` block: same fields as a project; a project entry overrides it field by field.
+# A project that is not listed runs on the built-in profile (control, external writes denied).
+projects:
+  demo:
+    # control: analysis and plan first, writes only after approval; monitor: runs to the summary.
+    mode: monitor
+    github:
+      repository: example/demo
+      default_branch: main
+      actions:
+        read: allow
+        push: deny
+

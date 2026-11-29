@@ -1,0 +1,93 @@
+// Gate messages; none comes from a model. JSON keys and CLI errors stay English. Audience decides the
+// language (ADR-0386): text only the user reads (USER_FACING) follows the profile language; everything the
+// model reads (deny reasons, context, rules) is English, so `tr` holds only the USER_FACING keys (ADR-0398).
+// Topic notices (ADR-0377): arg JSON {key?, label, minutes, snippet?, path?}; shown to the user only.
+const named = (c: any) => c.label + (c.snippet ? ' («' + c.snippet + '»)' : '');
+const ago = (c: any, tr: boolean) => c.minutes < 1 ? (tr ? 'az önce' : 'just now') : c.minutes + (tr ? ' dk önce' : ' min ago');
+const shownKey = (key: string) => key.replace(/^(?:konu|is):/, '');
+type Text = (arg: string) => string;
+export const MESSAGES: Record<string, Record<string, Text>> = {
+  tr: {
+    // arg: JSON {name, context, prompt}; shown to the user only (no model call reads it).
+    // opened/prefilled/requested: the successor was opened by the hook (ADR-0374); manual: the paste text.
+    handed_off: arg => { const c = JSON.parse(arg); const k = Math.round(c.context / 1000) + 'k token';
+      const commit = c.commit?.state === 'committed' ? ' Commit edilmemiş değişiklikler commit edildi (' + c.commit.head + ').'
+        : c.commit?.state === 'failed' ? ' Commit başarısız (' + c.commit.error + '); bu yüzden sohbet arşivlenmedi.' : '';
+      const resume = '\n\nYine de burada sürdürmek için mesajına "burada devam" yaz.';
+      const paste = (lead: string) => '\n\n' + lead + ' şunu yapıştır:\n\n' + c.prompt + resume;
+      if (c.opened === 'opened') return 'Bu sohbet devredildi (bağlam ' + k + '). Yeni sohbet açıldı ve devam ediyor: ' + c.name + '.' + commit + (c.archived ? ' Bu sohbet arşivlendi.' : '') + resume;
+      if (c.opened === 'requested') return 'Bu sohbet devredildi (bağlam ' + k + '). Yeni oturum açılıyor: ' + c.name + '.' + commit + paste('Açılmazsa yeni sohbete');
+      if (c.opened === 'prefilled') return 'Bu sohbet devredildi (bağlam ' + k + '). Yeni sohbet devir metniyle açıldı: göndermek için Enter\'a bas.' + commit + paste('Açılmadıysa yeni sohbete');
+      return 'Bu sohbet devredildi: bağlam ' + k + '; burada sürdürmek her çağrıda hepsini yeniden okutur.' + commit + ' Yeni sohbet aç (' + c.name + ') ve şunu yapıştır:\n\n' + c.prompt + resume; },
+    topic_taken: arg => { const c = JSON.parse(arg); return 'Bu konu (' + shownKey(c.key) + ') başka bir sohbette açık: ' + named(c) + ', son etkinlik ' + ago(c, true)
+      + '. Mesajın modele gönderilmedi. O sohbette sürdür; burada sürdürmek için mesajına "burada devam" yaz (konu bu sohbete geçer).'; },
+    topic_similar: arg => { const c = JSON.parse(arg); return 'Benzer bir konu başka bir sohbette açık olabilir: ' + named(c) + ', son etkinlik ' + ago(c, true) + '. Aynı işse o sohbette sürdür.'; },
+    // Claude Code's permission dialog shows it to the user (ADR-0349 rev. 1); the model does not read it.
+    approval_ask: arg => 'Orkestra: ' + arg + ' işlemi proje profilinde onay istiyor.',
+    topic_overlap: arg => { const c = JSON.parse(arg); return 'Aynı dosya başka bir sohbette de değişiyor: ' + c.path + ' — ' + named(c) + ', ' + ago(c, true) + '. Birleştirmede çakışmasın diye işi tek sohbette topla.'; },
+  },
+  en: {
+    deletion: () => 'Deletion guard: mass or irreversible deletion blocked; the user runs such a command personally if needed.',
+    analysis: () => 'Write lock: stage 1 (analysis); writes and commits come after plan approval ("approve", "onay", "yap", "devam"). Build the desired state in this stage: platforms/docs/istenen-durum.md (D0-D7).',
+    question: () => 'Write lock: question turn; answer only, do not write files.',
+    diagnosis: () => 'Diagnosis lock: a fault was reported; no fix (write, commit) before the root cause is verified with evidence. First state the hypothesis as an assumption, the expected observation and the check that could refute it; then test it with a command: reproduce, measure, read the log or run an experiment. Write once the evidence is in.',
+    diagnosis_rule: () => 'Root cause first: a fault was reported in this turn. Evidence means a reproduction, a measurement, a log record or an experiment that could refute the hypothesis. The answer gives the root cause with that evidence, or else the open hypothesis and the data needed. Check the fix with a command; a bug fix comes with a test that fails on the old code and passes on the new one.',
+    chat_scope: arg => 'Chat scope (user\'s words): «' + arg + '». The scope is fixed. Before any solution, read the current state (code, output, record). A later info question: short answer, scope unchanged. Any other topic (a later request, something you notice): no work, no proposals; one line offering a new chat for it. Ambiguous request: one choice question, no assumption.',
+    compact_scope: arg => 'Chat scope (user\'s words): «' + arg + '». The summary above may list several requests; only this one is the chat\'s scope. Status answers and next steps cover only it; each other request gets one line offering a new chat for it, nothing more. The scope is fixed. Before any solution, read the current state (code, output, record).',
+    // arg: the output language (`language`, tr|en); appended to the working rules as their last item.
+    reply_language: arg => '10. Write every reply to the user in ' + (arg === 'en' ? 'English' : 'Turkish') + ', whatever language the prompt, task, rules or tool output use'
+      + (arg === 'en' ? '' : '; established technical terms (tenant, agent, commit, branch) may stay English') + '; quote tool output and code verbatim.',
+    question_rule: () => 'Info question: answer directly in at most 5 sentences; no tables, status reports or broad scans; verify only the claims you state; detail only on request.',
+    silent_error_rule: () => 'No silent errors: every catch writes the error to a durable record (log, event, state file); showing only a toast or swallowing the error is forbidden. Before an attempt that asks the user to act, dry-run the same call once yourself and read its result.',
+    shell_code: arg => 'Shell-authored code: ' + arg + ' is not written through the shell (heredoc, echo >, sed -i, python -c); shell layers eat backslashes and escapes. Write the file with Write or change it with Edit; temporary files may go to a temp/scratch folder.',
+    scope: arg => 'Scope: outside the write area (' + arg + '); the scope changes only by replan on the user\'s word.',
+    approval: arg => 'External operation: ' + arg + ' needs user approval; retry after the user says "approve" in this turn.',
+    denied: arg => 'External operation: ' + arg + ' is closed in the project profile.',
+    // arg: JSON {branch?, patterns} (hooks.mts `pushRefusal`).
+    push_protected: arg => { const c = JSON.parse(arg); return 'Push: "' + c.branch + '" is a protected branch (default branch, main, master, dev); unless the profile names it exactly, pushes to it are closed whatever the rule; changes go in by PR. Allowed branch patterns: ' + (c.patterns.join(', ') || '(none)') + '.'; },
+    push_unlisted: arg => { const c = JSON.parse(arg); return 'Push: branch "' + c.branch + '" matches none of the allowed branch patterns. Allowed branch patterns: ' + (c.patterns.join(', ') || '(none)') + '.'; },
+    push_unresolved: arg => { const c = JSON.parse(arg); return 'Push: the target branch cannot be told from the command; name it (git push origin <branch>). Allowed branch patterns: ' + (c.patterns.join(', ') || '(none)') + '.'; },
+    settings: () => 'Settings: the settings command runs only on the user\'s explicit request in this turn.',
+    config: () => 'Settings: configuration and task state files are not written directly; use the settings command when the user asks.',
+    // arg: JSON from model-guard.mts `modelRefusal` (ADR-0403); `agent`: the call came from a subagent.
+    model_denied: arg => { const c = JSON.parse(arg); return (c.agent ? 'Subagent model: ' : 'Model: ') + c.model + ' is not allowed in this project (allowed: '
+      + c.allowed.join(', ') + '). Tools do not run; stop and ' + (c.agent ? 'report this to the main agent.' : 'tell the user to switch the model (/model).'); },
+    effort_denied: arg => { const c = JSON.parse(arg); return 'Effort: ' + c.effort + ' is above this project\'s ceiling (' + c.ceiling + '). Tools do not run; stop and '
+      + (c.agent ? 'report this to the main agent.' : 'tell the user to lower it (/effort ' + c.ceiling + ').'); },
+    subagent_model_denied: arg => { const c = JSON.parse(arg); return 'Subagent model: ' + c.model + ' is not allowed in this project; omit `model` or use one of: ' + c.allowed.join(', ') + '.'; },
+    subagent_effort_denied: arg => { const c = JSON.parse(arg); return 'Subagent effort: ' + c.effort + ' is above this project\'s ceiling (' + c.ceiling + '); omit `effort` or use ' + c.ceiling + ' or lower.'; },
+    loop: arg => 'Loop guard: `' + arg + '` failed with the same exit code and nothing changed since; diagnose or change the code first.',
+    paused: arg => 'Task paused (' + arg + '): stop and report to the user; the task continues only by resume after the user says "approve" or "devam" in this turn.',
+    budget: arg => 'Loop budget: ' + arg + ' exceeded; stop and report what is done and what is left; a new user turn resets the counter.',
+    lock: arg => 'Write lock: another session\'s turn is running in this working tree (' + arg + '). Do not wait and retry: move to your own worktree with EnterWorktree and continue there; if you cannot, tell the user.',
+    lock_shared: arg => 'Write lock: another session\'s turn is running in this working tree (' + arg + '); the lock goes when that turn ends. Do not retry; tell the user.',
+    tree_changed: arg => 'The working tree was changed by another session since your last turn: ' + arg + '. Read the change before writing (git status, git diff).',
+    finding: arg => 'Out-of-scope work is not developed here; record it as a separate task:\n' + arg,
+    scope_change: () => 'Scope change: replan needs a verbatim quote of at least 3 words from the prompt of this turn (--quote "...").',
+    gate_verdict: () => 'Gate verdict: a person judges whether a shadow record is a false reject; the agent does not run this command.',
+    environments: arg => 'Environment contract (ADR-0396): a change is tried in "work", must be correct against "reference" (read-only) and lands in "deploy". Before database work, compare the two schemas: run the `env-check --sql` query read-only on work and reference, save each result as a JSON file, run `env-check TASK --work FILE --reference FILE`; on drift, write the code against the reference schema and report the drift to the user.\n' + arg,
+    environments_missing: arg => 'No environment contract (' + arg + ', ADR-0396): before database or deploy work, ask the user which environment is for trying changes (work), which is the source of truth (reference) and which is the target (deploy); the user records it with settings-set ' + arg + '.environments.ROLE.FIELD VALUE.',
+    context: arg => { const c = JSON.parse(arg); return 'Open task: ' + c.title + '\nWrite area: ' + (c.scope.join(', ') || 'unrestricted') + '\nCriteria: ' + c.criteria.join(' | '); },
+    handed_off: arg => { const c = JSON.parse(arg); const k = Math.round(c.context / 1000) + 'k tokens';
+      const commit = c.commit?.state === 'committed' ? ' Uncommitted changes were committed (' + c.commit.head + ').'
+        : c.commit?.state === 'failed' ? ' Commit failed (' + c.commit.error + '); so this chat was not archived.' : '';
+      const resume = '\n\nTo continue here anyway, include "continue here" in your message.';
+      const paste = (lead: string) => '\n\n' + lead + ', paste into a new chat:\n\n' + c.prompt + resume;
+      if (c.opened === 'opened') return 'This chat was handed off (context ' + k + '). A new chat was opened and continues: ' + c.name + '.' + commit + (c.archived ? ' This chat was archived.' : '') + resume;
+      if (c.opened === 'requested') return 'This chat was handed off (context ' + k + '). A new session is opening: ' + c.name + '.' + commit + paste('If it does not open');
+      if (c.opened === 'prefilled') return 'This chat was handed off (context ' + k + '). A new chat opened with the handoff text: press Enter to send it.' + commit + paste('If it did not open');
+      return 'This chat was handed off: context ' + k + '; continuing here re-reads all of it on every call.' + commit + ' Open a new chat (' + c.name + ') and paste:\n\n' + c.prompt + resume; },
+    handed_off_tool: arg => 'This chat was handed off; tools do not run. Stop and remind the user of the new chat (' + arg + ').',
+    topic_taken: arg => { const c = JSON.parse(arg); return 'This topic (' + shownKey(c.key) + ') is open in another chat: ' + named(c) + ', last active ' + ago(c, false)
+      + '. Your message was not sent to the model. Continue there; to continue here, write "continue here" in your message (the topic moves to this chat).'; },
+    topic_similar: arg => { const c = JSON.parse(arg); return 'A similar topic may be open in another chat: ' + named(c) + ', last active ' + ago(c, false) + '. If it is the same work, continue there.'; },
+    topic_overlap: arg => { const c = JSON.parse(arg); return 'The same file is changing in another chat too: ' + c.path + ' — ' + named(c) + ', ' + ago(c, false) + '. Keep the work in one chat so the merge does not conflict.'; },
+    approval_ask: arg => 'Orkestra: ' + arg + ' needs approval in the project profile.',
+  },
+};
+// Prompt refusals and notices the user reads; the model never sees them (ADR-0367, ADR-0377).
+export const USER_FACING = new Set(['handed_off', 'topic_taken', 'topic_similar', 'topic_overlap', 'approval_ask']);
+export function message(language: unknown, key: string, arg = '') {
+  const user = typeof language === 'string' && Object.hasOwn(MESSAGES, language) ? language : 'tr';
+  return MESSAGES[USER_FACING.has(key) ? user : 'en'][key](arg);
+}

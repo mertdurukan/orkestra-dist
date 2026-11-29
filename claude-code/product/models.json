@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "checked_at": "2026-11-26",
+  "note": "Multipliers of the model's own uncached input price. Only ratios enter the handoff decision, so list-price changes that keep the ratios (Gemini 4 on 2026-12-01, Gemini 3.x on 2027-01-01) need no edit. write: one number = no TTL choice (1 = no write premium, implicit caching); an object = cache lifetime in seconds -> multiplier. ttl: default cache lifetime in seconds when the transcript shows none; null = not published (no cold-cache check). window: context window in tokens; null = not published (200k is assumed, the safe side). A model missing here, or one whose cache write price is not published, is unpriced: only the quality ceiling decides.",
+  "sources": {
+    "anthropic": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "openai": "https://developers.openai.com/api/docs/pricing ; https://developers.openai.com/api/docs/guides/prompt-caching",
+    "google": "https://aistudio.google.com/docs/pricing ; https://aistudio.google.com/docs/caching",
+    "cursor": "https://cursor.com/docs/models (third-party models bill at the provider's API list price; Cursor's own models list no cache write price)"
+  },
+  "models": [
+    {"id": "claude-fable-5.1/5.2, claude-mythos-5.1/5.2", "match": "^claude-(?:fable|mythos)-5-[12](?!\\d)", "provider": "anthropic", "read": 0.025, "write": {"300": 1.25, "3600": 2}, "ttl": 300, "window": 1000000},
+    {"id": "claude-fable-5, claude-mythos-5", "match": "^claude-(?:fable|mythos)-5(?!-\\d)", "provider": "anthropic", "read": 0.1, "write": {"300": 1.25, "3600": 2}, "ttl": 300, "window": 1000000},
+    {"id": "claude-opus-5.5", "match": "^claude-opus-5-5(?!\\d)", "provider": "anthropic", "read": 0.05, "write": {"300": 1.25, "3600": 2}, "ttl": 300, "window": 1000000},
+    {"id": "claude-sonnet-5.5", "match": "^claude-sonnet-5-5(?!\\d)", "provider": "anthropic", "read": 0.05, "write": {"300": 1.25, "3600": 2}, "ttl": 300, "window": 1000000},
+    {"id": "claude-opus-5, claude-sonnet-5", "match": "^claude-(?:opus|sonnet)-5(?!-\\d)", "provider": "anthropic", "read": 0.1, "write": {"300": 1.25, "3600": 2}, "ttl": 300, "window": 1000000},
+    {"id": "claude-haiku-5.5", "match": "^claude-haiku-5-5(?!\\d)", "provider": "anthropic", "read": 0.1, "write": {"300": 1.25, "3600": 2}, "ttl": 300, "window": 1000000},
+    {"id": "claude-opus-4.6/4.7/4.8, claude-sonnet-4.6", "match": "^claude-(?:(?:opus|sonnet)-4-[678]|4-[678]-(?:opus|sonnet))(?!\\d)", "provider": "anthropic", "read": 0.1, "write": {"300": 1.25, "3600": 2}, "ttl": 300, "window": 1000000},
+    {"id": "claude-opus-4.5, claude-sonnet-4.5, claude-haiku-4.5", "match": "^claude-(?:(?:opus|sonnet|haiku)-4-5|4-5-(?:opus|sonnet|haiku))(?!\\d)", "provider": "anthropic", "read": 0.1, "write": {"300": 1.25, "3600": 2}, "ttl": 300, "window": null},
+    {"id": "gpt-6.2-astra/sol, gpt-6.1-sol/terra", "match": "^gpt-6-[12]-(?:astra|sol|terra)", "provider": "openai", "read": 0.05, "write": {"1800": 1.25, "43200": 2.5}, "ttl": 1800, "window": null},
+    {"id": "gpt-6-astra/sol/luna, gpt-5.6-sol/terra/luna", "match": "^gpt-(?:6|5-6)-(?:astra|sol|luna|terra)", "provider": "openai", "read": 0.1, "write": {"1800": 1.25, "43200": 2.5}, "ttl": 1800, "window": null},
+    {"id": "gpt-5 .. gpt-5.5 (mini, nano, codex; not pro; Cursor effort suffix)", "match": "^gpt-5(?:-[1-5])?(?:-(?:mini|nano|codex(?:-max|-mini)?|chat-latest))*(?!-pro)(?:-(?:low|medium|high|xhigh))?(?:-fast)?$", "provider": "openai", "read": 0.1, "write": 1, "ttl": 1800, "window": null},
+    {"id": "gemini-4-neon, gemini-4-hydrogen", "match": "^gemini-4-(?:neon|hydrogen)", "provider": "google", "read": 0.05, "write": 1, "ttl": null, "window": 1000000},
+    {"id": "gemini-4-carbon, gemini-4-argon", "match": "^gemini-4-(?:carbon|argon)", "provider": "google", "read": 0.05, "write": 1, "ttl": null, "window": null},
+    {"id": "gemini-3.x flash/pro/flash-lite", "match": "^gemini-3(?:-[1-8])?-(?:flash|pro)", "provider": "google", "read": 0.1, "write": 1, "ttl": null, "window": null}
+  ]
+}

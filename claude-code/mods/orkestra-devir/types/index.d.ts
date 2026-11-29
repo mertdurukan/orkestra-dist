@@ -1,0 +1,27 @@
+// The status band above the prompt: what this chat still has in flight and whether it can be archived.
+export type Band = {
+  context: number | null
+  agents: number
+  shells: readonly string[]
+  children: number
+  // Chats this one started that are idle and not archived: archiving this chat would archive them too.
+  idleChildren?: number
+  // A chat was started here with `wake_when_done`: this chat waits on its result.
+  waits?: boolean
+  // Why the chat cannot be archived yet, or null when it can; undefined before the first check.
+  blocker: string | null | undefined
+  handedOff: boolean
+  // What the last answer leaves to the user (its `Açık: …` last line, or steps, an approval or a
+  // question in its closing paragraphs); null when it leaves nothing.
+  open: string | null
+  // A question tool is waiting on the user's answer.
+  asking: boolean
+  // The band's "Commit'le" press is running (git and one model call).
+  committing?: boolean
+}
+
+declare module 'claude-code' {
+  interface PluginState {
+    'orkestra-devir': { band: Band }
+  }
+}

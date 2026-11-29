@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeShellExecution": [
+      {
+        "command": "node ./entry.mjs hooks.mts cursor beforeShellExecution"
+      }
+    ],
+    "beforeMCPExecution": [
+      {
+        "command": "node ./entry.mjs hooks.mts cursor beforeMCPExecution"
+      }
+    ],
+    "preToolUse": [
+      {
+        "command": "node ./entry.mjs hooks.mts cursor preToolUse",
+        "matcher": "Write|Delete"
+      }
+    ],
+    "postToolUse": [
+      {
+        "command": "node ./entry.mjs hooks.mts cursor postToolUse",
+        "matcher": "Shell"
+      }
+    ],
+    "postToolUseFailure": [
+      {
+        "command": "node ./entry.mjs hooks.mts cursor postToolUseFailure",
+        "matcher": "Shell"
+      }
+    ],
+    "beforeSubmitPrompt": [
+      {
+        "command": "node ./entry.mjs hooks.mts cursor beforeSubmitPrompt"
+      }
+    ],
+    "stop": [
+      {
+        "command": "node \"${CURSOR_PLUGIN_ROOT}/entry.mjs\" hooks.mts cursor stop"
+      }
+    ],
+    "preCompact": [
+      {
+        "command": "node ./entry.mjs hooks.mts cursor preCompact"
+      }
+    ]
+  }
+}
