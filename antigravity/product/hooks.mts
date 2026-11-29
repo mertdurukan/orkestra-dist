@@ -1857,6 +1857,8 @@ type HookState = {question: boolean; approved: boolean; settings: boolean; promp
   // Write lock (ADR-0378): this session holds a lock (its events renew it); trees it held when its
   // turns ended, checked at the next prompt for another session's writes.
   locked?: boolean; watched?: string[];
+  // ADR-0414: this turn searched connected tools for a capability (keyword ToolSearch or a server's discovery).
+  searched?: boolean;
   // ADR-0377: the first meaningful prompt was recorded, last liveness write, files and chats already
   // checked or reported, the chat title as label, the predecessor's topics taken over.
   topicFirst?: boolean; topicAt?: number; topicFiles?: string[]; topicWarned?: string[]; topicLabel?: string; topicInherited?: boolean;
@@ -1885,7 +1887,7 @@ const AUTOMATED_PROMPT = /^<(?:task-notification|agent-message)\b/;
 function turn(state: HookState, prompt: string, now: number) {
   state.prompt = digest(prompt); state.promptText = prompt.slice(0, 20000); state.question = isQuestion(prompt); state.approved = approvalWord(prompt);
   state.settings = settingsRequest(prompt);
-  state.calls = 0; state.idle = 0; state.turnStart = now; state.reported = [];
+  state.calls = 0; state.idle = 0; state.turnStart = now; state.reported = []; state.searched = undefined;
   // The loop gate holds within a turn only (ADR-0358 revision 1): a user who changed something outside
   // the tree (a stored credential) and asks for a retry gets it. An automated message keeps them.
   // A fault report locks writes until evidence (ADR-0381); an automated message keeps the turn's state.
@@ -2098,6 +2100,19 @@ export function anchorOf(prompt: string, env: Bag): string | null {
   const words = prompt.replace(/<([a-z][\w-]*)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ').replace(/\s+/g, ' ').trim();
   return stems(words).length >= MIN_STEMS ? clip(words, ANCHOR_CHARS) : null;
 }
+// Capability search before a capability gap (ADR-0414). A keyword ToolSearch or an MCP server's own
+// discovery/listing call searches; a `select:` ToolSearch only loads tools already named. Live 29.11.2026
+// the Jira chat loaded Atlassian tools by name, never called `discover` and sent the user to sign in.
+const DISCOVERY = /(?:^|[_:])(?:discover|search_mcp_registry|list_connectors|suggest_connectors|session_connectors_status)$|^ListMcpResourcesTool$/;
+export function capabilitySearch(event: HookEvent) {
+  if (event.name === 'ToolSearch') return !/^\s*select:/i.test(String(event.args.query ?? ''));
+  return DISCOVERY.test(event.name);
+}
+// An answer that leaves the user a sign-in or a manual step the agent claims it cannot do.
+const GAP = /giriş\s+yap|oturum\s+aç|\bsign(?:ed)?[\s-]?in\b|\blog(?:ged)?[\s-]?in\b|(?<!\p{L})(?:elle|manuel)(?!\p{L})|\bmanual(?:ly)?\b|erişim\p{L}*\s+(?:yok|bulunmuyor)|araç\p{L}*\s+yok|\bno (?:access|tool)\b|\bcan(?:not|'t) access\b|yapıştır/iu;
+export function capabilityGap(answer: string | undefined) {
+  return !!answer && GAP.test(answer) && awaited(answer) !== null;
+}
 function handleEvent(platform: string, eventName: string, raw: Bag, options: Options): Outcome {
   // Antigravity PreInvocation runs before every model call; `invocationNum` starts at 0 with each user
   // turn and counts the calls inside it. Only the first is the prompt: the rest return at once.
@@ -2197,6 +2212,13 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       state.topicLabel = label;
       if (topicConfig(root).enabled) withTopics(root, !!options.stores, topics => topics.rename(holderOf(platform, sessionKey(event.session)), label));
     }
+  }
+  // ADR-0414: a turn that leaves the user a sign-in or manual step without searching connected tools
+  // continues once with the search rule; the turn is not over, so nothing below (integration) runs.
+  if (event.phase === 'pre' && capabilitySearch(event)) state.searched = true;
+  if (event.phase === 'stop' && !event.repeat && !state.searched && capabilityGap(event.message)) {
+    save();
+    return {block: true, reason: message('en', 'search_tools_first')};
   }
   const found = findProject(root, event.cwd, env);
   const project = found?.project ?? 'default';
