@@ -73,6 +73,7 @@ function engine(on: any, world: World) {
     if (e.tool === 'start_session' && e.args?.initiation === 'own_initiative')
       return { value: { content: [{ type: 'text', text: 'Proposed (task_id: task_ab12cd34)' }] } }
     if (e.tool === 'dismiss_task') return { value: { content: [{ type: 'text', text: world.dismiss ?? 'Withdrawn.' }] } }
+    if (e.tool === 'get_session') return { value: { content: [{ type: 'text', text: JSON.stringify({ sessionId: 'local_self' }) }] } }
     if (e.tool === 'list_sessions') return { value: { content: [{ type: 'text', text: JSON.stringify(world.linked ?? []) }] } }
     return { value: { content: [{ type: 'text', text: 'ok' }] } }
   })
@@ -441,6 +442,17 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await view.ui.unmount()
   })
 
+  test(`${surface}: a closing list of confirmations the user owes awaits the user`, async ($, on) => {
+    const clock = engine(on, {})
+    // Live 29.11.2026: a handoff successor's answer; the band (and the delegation) took it as finished.
+    await $.turn.complete({ answer: 'Taslaklar hazır.\n\n**Yapıştırmadan önce senin teyidin gerekenler:**\n- PE-1112: İndeks talebi DB ekibine iletildi mi?\n- PE-1277: Faik Sönmez\'in sorusu bu vaka mı?\n- PE-1245 ve PE-1112: Bugünkü durumla yazmamı istersen prod\'a salt okuma sorgusu için izin vermen gerekiyor.', reason: 'answer' } as any)
+    await clock.settle()
+    const view = await texts($, surface)
+    expect(view.line).toContain('Beklenen')
+    expect(view.line).not.toContain('Arşivlenebilir')
+    await view.ui.unmount()
+  })
+
   test(`${surface}: a bulleted report that names a recommendation without options leaves the chat archivable`, async ($, on) => {
     const clock = engine(on, {})
     await $.turn.complete({ answer: 'Yapılanlar:\n\n- Önerilen ayar girildi.\n- Testler geçti.\n\nPushlandı.', reason: 'answer' } as any)
@@ -525,6 +537,9 @@ const kept: [string, World, any?][] = [
   ['work not on main', { merged: false, linked: [RUNNING_CHILD] }],
   ['an answer that leaves the user something', { linked: [RUNNING_CHILD] }, { answer: 'Tamam.\n\nAçık: kartı başlatmak', reason: 'answer' }],
   ['no started chat', { linked: [] }],
+  // Live 29.11.2026: a handoff successor's running predecessor (started from outside the listing) is
+  // not a chat the successor started.
+  ['only the chat that started this one runs', { linked: [{ sessionId: 'local_parent', isRunning: true, startedBy: 'local_top' }] }],
 ]
 for (const [why, world, end] of kept) {
   test(`delegated: ${why} keeps the chat`, async ($, on) => {

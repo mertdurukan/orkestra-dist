@@ -185,6 +185,8 @@ const ASKS = [
   /\byou('ll| will)? need to\b/i, /\byou have to\b/i, /\b(steps?|actions?) (required|for you|left to you|on your (side|end))\b/i,
   /\b(waiting|awaiting) (for )?(you|your)\b/i, /\byour (approval|decision|confirmation|go-ahead|call)\b/i,
   /\b(up|over) to you\b/i, /\bon your (side|end)\b/i, /\byazman yeterli\b/iu,
+  // Live 29.11.2026: "Yapıştırmadan önce senin teyidin gerekenler" and "izin vermen gerekiyor" showed archivable.
+  /\b(teyid|teyit)\p{L}*\s+gerek(?!m[eiı])/iu, /\p{L}(m[ae]n|m[ae]n[ıi]z)\s+gerek(?!m[eiı])/iu,
 ]
 // An option line marked as the recommendation ("Önerim:", "(önerilen)", "Recommended").
 const RECOMMEND = /(?<!\p{L})(önerim|önerilen|tavsiyem)(?!\p{L})\s*[:)*]|\(\s*recommended\s*\)|\brecommended\s*:|\brecommendation\s*:/iu
@@ -363,15 +365,26 @@ const PUSH_PROMPT = {
   unmerged: "Bring this chat's commits onto main and push to origin main, following this repository's rules: rebase or fast-forward onto main and run the checks it requires before pushing.",
 } as const
 
-// Running chats this one started. The listing leaves this chat out, so a row started by an id it does
-// not list was started here.
+// This chat's own app session id, asked once. Unknown (the call failed): no chat counts as started here.
+let selfId: string | null = null
+async function ownId($: any) {
+  if (selfId) return selfId
+  const result = await call($, 'ccd_session_mgmt', 'get_session', { session_id: 'self' })
+  try { selfId = result.isError ? null : (JSON.parse(text(result)) as Linked).sessionId ?? null } catch { selfId = null }
+  return selfId
+}
+
+// Chats this one started: rows whose `startedBy` is this chat. The family listing also holds the chat
+// that started this one; live 29.11.2026 a handoff successor took its running predecessor (started by an
+// id the listing left out) for its own child, and the turn-end delegation archived the successor.
 async function linkedSessions($: any) {
+  const self = await ownId($)
+  if (!self) return null
   const result = await call($, 'ccd_session_mgmt', 'list_sessions', { linked: true, limit: 50 })
   if (result.isError) return null
   try {
     const rows = (JSON.parse(text(result)) as Linked[]).filter(row => !row.isArchived)
-    const ids = new Set(rows.map(row => row.sessionId))
-    const mine = rows.filter(row => row.startedBy && !ids.has(row.startedBy))
+    const mine = rows.filter(row => row.startedBy === self)
     return { children: mine.filter(row => row.isRunning).length, idleChildren: mine.filter(row => !row.isRunning).length }
   } catch { return null }
 }

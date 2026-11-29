@@ -14,6 +14,8 @@ const ASKS = [
   /\byou('ll| will)? need to\b/i, /\byou have to\b/i, /\b(steps?|actions?) (required|for you|left to you|on your (side|end))\b/i,
   /\b(waiting|awaiting) (for )?(you|your)\b/i, /\byour (approval|decision|confirmation|go-ahead|call)\b/i,
   /\b(up|over) to you\b/i, /\bon your (side|end)\b/i, /\byazman yeterli\b/iu,
+  // Live 29.11.2026: "Yapıştırmadan önce senin teyidin gerekenler" and "izin vermen gerekiyor" showed archivable.
+  /\b(teyid|teyit)\p{L}*\s+gerek(?!m[eiı])/iu, /\p{L}(m[ae]n|m[ae]n[ıi]z)\s+gerek(?!m[eiı])/iu,
 ]
 // An option line marked as the recommendation ("Önerim:", "(önerilen)", "Recommended").
 const RECOMMEND = /(?<!\p{L})(önerim|önerilen|tavsiyem)(?!\p{L})\s*[:)*]|\(\s*recommended\s*\)|\brecommended\s*:|\brecommendation\s*:/iu
