@@ -51,16 +51,17 @@ export function coreStamp(dir: string) {
 
 // Self-update (ADR-0406): which downloaded product runs and how the last check went.
 export function updateStatus(runtime: string, env: NodeJS.ProcessEnv = process.env, now = Date.now()) {
-  if (env.ORKESTRA_UPDATE === 'off') return {status: 'ok' as const, detail: 'otomatik güncelleme kapalı (ORKESTRA_UPDATE=off)'};
+  if (env.ORKESTRA_UPDATE === 'off') return {stamp: undefined, status: 'ok' as const, detail: 'otomatik güncelleme kapalı (ORKESTRA_UPDATE=off)'};
   const current = readJson(join(runtime, 'current.json'));
   const last = readJson(join(runtime, 'status.json'));
+  const stamp: string | undefined = current?.stamp;
   const running = current?.stamp ? `çalışan sürüm ${current.stamp} (${current.published})` : 'indirilmiş sürüm yok, paketin kendi kopyası çalışıyor';
-  if (!last?.checked) return {status: 'warn' as const, detail: `${running}; henüz denetlenmedi (ilk hook çalışmasında arka planda denetlenir)`};
+  if (!last?.checked) return {stamp, status: 'warn' as const, detail: `${running}; henüz denetlenmedi (ilk hook çalışmasında arka planda denetlenir)`};
   const hours = Math.floor((now - Date.parse(last.checked)) / 3600_000);
-  if (last.result === 'error') return {status: 'warn' as const, detail: `${running}; son denetim ${hours} saat önce başarısız: ${last.error}`};
-  if (last.result === 'bad') return {status: 'warn' as const, detail: `${running}; yayındaki ${last.stamp} sürümü bu cihazda yüklenemedi, eski sürüm çalışıyor`};
-  if (hours > 24) return {status: 'warn' as const, detail: `${running}; son denetim ${hours} saat önce, hook'lar çalışmamış olabilir`};
-  return {status: 'ok' as const, detail: `${running}; son denetim ${hours} saat önce, güncel`};
+  if (last.result === 'error') return {stamp, status: 'warn' as const, detail: `${running}; son denetim ${hours} saat önce başarısız: ${last.error}`};
+  if (last.result === 'bad') return {stamp, status: 'warn' as const, detail: `${running}; yayındaki ${last.stamp} sürümü bu cihazda yüklenemedi, eski sürüm çalışıyor`};
+  if (hours > 24) return {stamp, status: 'warn' as const, detail: `${running}; son denetim ${hours} saat önce, hook'lar çalışmamış olabilir`};
+  return {stamp, status: 'ok' as const, detail: `${running}; son denetim ${hours} saat önce, güncel`};
 }
 
 const samePath = (a: string, b: string) => resolve(a).toLowerCase() === resolve(b).toLowerCase();

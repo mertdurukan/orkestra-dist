@@ -353,6 +353,33 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await view.ui.unmount()
   })
 
+  // Live 29.11.2026: the options were bullets, the step was left in the formal "size kalıyor", and the
+  // band said archivable.
+  test(`${surface}: bulleted options with a recommendation or a step left in the formal "siz" await the user`, async ($, on) => {
+    const clock = engine(on, {})
+    await $.turn.complete({ answer: 'Hayır, bağlı Gmail MCP\'siyle olmuyor.\n\nFiltre kurmanın üç yolu var:\n- **Tarayıcı (önerim):** Panelde bir kez Gmail\'e giriş yaparsınız, filtreleri ben kurarım. + En hızlısı. − Giriş adımı size kalıyor.\n- **Gmail API ile betik:** OAuth istemcisi açmanız gerekiyor. + Tekrar kullanılabilir. − Kurulumu uzun sürer.\n- **Ajan e-postayı kendisi etiketlesin:** − Ajanın kodunu değiştirmek gerekiyor.', reason: 'answer' } as any)
+    await clock.settle()
+    let view = await texts($, surface)
+    expect(view.line).toContain('Beklenen')
+    expect(view.line).not.toContain('Arşivlenebilir')
+    await view.ui.unmount()
+
+    await $.turn.complete({ answer: 'Etiketler hazır.\n\nFiltreler için Gmail\'e giriş yapmanız gerekiyor; bu adım size kalıyor.', reason: 'answer' } as any)
+    await clock.settle()
+    view = await texts($, surface)
+    expect(view.line).toContain('Beklenen')
+    await view.ui.unmount()
+  })
+
+  test(`${surface}: a bulleted report that names a recommendation without options leaves the chat archivable`, async ($, on) => {
+    const clock = engine(on, {})
+    await $.turn.complete({ answer: 'Yapılanlar:\n\n- Önerilen ayar girildi.\n- Testler geçti.\n\nPushlandı.', reason: 'answer' } as any)
+    await clock.settle()
+    const view = await texts($, surface)
+    expect(view.line).toContain('Arşivlenebilir')
+    await view.ui.unmount()
+  })
+
   test(`${surface}: a numbered report that names a recommendation without options leaves the chat archivable`, async ($, on) => {
     const clock = engine(on, {})
     await $.turn.complete({ answer: 'Yapılanlar:\n\n1. Önerilen ayar girildi.\n2. Testler geçti.\n\nPushlandı.', reason: 'answer' } as any)
