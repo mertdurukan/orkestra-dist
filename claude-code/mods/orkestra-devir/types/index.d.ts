@@ -18,7 +18,13 @@ export type Band = {
   asking: boolean
   // The band's "Commit'le" press is running (git and one model call).
   committing?: boolean
+  // What git leaves open, which picks the band's button: changes to commit, commits on the local `main`
+  // to push, or commits on another branch to bring onto `main`; null when git leaves nothing.
+  git?: 'dirty' | 'unpushed' | 'unmerged' | null
 }
+
+// What still holds the chat open and, when git holds it, which kind.
+export type Left = { why: string; git?: 'dirty' | 'unpushed' | 'unmerged' } | null
 
 declare module 'claude-code' {
   interface PluginState {

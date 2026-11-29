@@ -8,7 +8,8 @@ const props = (isWorking = false) => ({
 const END = { answer: 'ok', reason: 'answer' } as any
 
 type World ={
-  dirty?: boolean; merged?: boolean; linked?: object[]
+  // `onMain`: the commits not on `origin/main` are on the local `main` (unpushed, not unmerged).
+  dirty?: boolean; merged?: boolean; onMain?: boolean; linked?: object[]
   // The folder outside git, git failing otherwise, or a repository without `origin/main`.
   repo?: 'none' | 'broken'; noOrigin?: boolean; agents?: object[]; calls?: string[]; git?: string[]; prompts?: any[]
   // The commit button's git and model: what is staged, what the model answers, how `git commit` ends.
@@ -56,6 +57,8 @@ function engine(on: any, world: World) {
     if (argv[1] === 'diff') return ok(argv.includes('--stat') ? ' a.ts | 2 +-' : '+const a = 2\n-const a = 1')
     if (argv[1] === 'log') return ok('Durum bandı: eski konu\n')
     if (argv[1] === 'rev-parse') return ok('abc1234\n')
+    if (argv[1] === 'rev-list') return ok('3\n')
+    if (argv[1] === 'merge-base' && argv.at(-1) === 'refs/heads/main') return { value: { exitCode: world.onMain ? 0 : 1, stdout: '', stderr: '' } }
     if (argv[1] === 'commit') {
       world.commits?.push({ argv, stdin: e.init?.stdin })
       if (world.commitExit) return { value: { exitCode: world.commitExit, stdout: '', stderr: 'hook: tests failed' } }
@@ -177,7 +180,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await $.turn.complete(END)
     await clock.settle()
     let view = await texts($, surface)
-    expect(view.line).toContain('Açık — commit edilmemiş değişiklik')
+    expect(view.line).toContain('Açık — 1 değişiklik commit edilmemiş')
     await view.ui.unmount()
 
     world.dirty = false
@@ -185,8 +188,51 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await $.turn.complete(END)
     await clock.settle()
     view = await texts($, surface)
-    expect(view.line).toContain("Açık — main'e alınmamış commit")
+    expect(view.line).toContain("Açık — main'e alınmamış 3 commit")
     expect(world.git).toContain('fetch')
+    await view.ui.unmount()
+  })
+
+  // Live 29.11.2026: the turn-end merge had put the commits on the local main; the band said
+  // "main'e alınmamış" and offered nothing.
+  test(`${surface}: commits on the local main are unpushed and offer a push the chat runs`, async ($, on) => {
+    const world: World = { merged: false, onMain: true, prompts: [] }
+    const clock = engine(on, world)
+    await $.turn.complete(END)
+    await clock.settle()
+    const view = await texts($, surface)
+    expect(view.line).toContain('Açık — push edilmemiş 3 commit')
+    expect(view.line).not.toContain("main'e alınmamış")
+    const buttons = await view.ui.findAll({ type: 'Button' })
+    expect(buttons.map((b: any) => [b.key, b.props.label])).toEqual([['push', "Push'la"]])
+    await view.ui.press({ key: 'push' })
+    await clock.settle()
+    expect(world.prompts!.at(-1)).toMatchObject({ origin: { kind: 'plugin', asUser: true } })
+    expect(world.prompts!.at(-1).text).toContain('Push')
+    expect(world.prompts!.at(-1).text).toContain('checks')
+    await view.ui.unmount()
+  })
+
+  test(`${surface}: commits on another branch offer to bring them onto main`, async ($, on) => {
+    const world: World = { merged: false, prompts: [] }
+    const clock = engine(on, world)
+    await $.turn.complete(END)
+    await clock.settle()
+    const view = await texts($, surface)
+    const buttons = await view.ui.findAll({ type: 'Button' })
+    expect(buttons.map((b: any) => [b.key, b.props.label])).toEqual([['push', "Main'e al"]])
+    await view.ui.press({ key: 'push' })
+    await clock.settle()
+    expect(world.prompts!.at(-1).text).toContain('onto main')
+    await view.ui.unmount()
+  })
+
+  test(`${surface}: no push button while work runs`, async ($, on) => {
+    const clock = engine(on, { merged: false, onMain: true })
+    await $.turn.complete(END)
+    await clock.settle()
+    const view = await texts($, surface, true)
+    expect(await view.ui.findAll({ type: 'Button' })).toHaveLength(0)
     await view.ui.unmount()
   })
 
@@ -275,7 +321,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
     expect(record.error).toContain('hook: tests failed')
     await clock.settle()
     const view = await texts($, surface)
-    expect(view.line).toContain('Açık — commit edilmemiş değişiklik')
+    expect(view.line).toContain('Açık — 1 değişiklik commit edilmemiş')
     expect((await view.ui.findAll({ type: 'Button' })).map((b: any) => b.key)).toEqual(['commit'])
     await view.ui.unmount()
   })
@@ -447,13 +493,15 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await view.ui.unmount()
   })
 
-  test(`${surface}: awaiting the user outranks uncommitted work`, async ($, on) => {
+  // Live 29.11.2026: under "Beklenen" the commit button stood alone, not saying what it would commit.
+  test(`${surface}: awaiting the user outranks uncommitted work, whose reason stays beside its button`, async ($, on) => {
     const clock = engine(on, { dirty: true })
     await $.turn.complete({ answer: 'Done.\n\nAçık: push onayı', reason: 'answer' } as any)
     await clock.settle()
     const view = await texts($, surface)
-    expect(view.line).toContain('Beklenen')
-    expect(view.line).not.toContain('commit edilmemiş')
+    expect(view.line).toContain('Beklenen · 1 değişiklik commit edilmemiş')
+    expect(view.line).not.toContain('Açık —')
+    expect((await view.ui.findAll({ type: 'Button' })).map((b: any) => b.key)).toEqual(['commit'])
     await view.ui.unmount()
   })
 }

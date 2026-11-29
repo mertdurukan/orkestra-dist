@@ -6,7 +6,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { Band } from '../types'
+import type { Band, Left } from '../types'
 
 type Request = {
   session: string; key: string; name: string; prompt: string; workspace: string
@@ -185,7 +185,6 @@ const ASKS = [
 ]
 // An option line marked as the recommendation ("Önerim:", "(önerilen)", "Recommended").
 const RECOMMEND = /(?<!\p{L})(önerim|önerilen|tavsiyem)(?!\p{L})\s*[:)*]|\(\s*recommended\s*\)|\brecommended\s*:|\brecommendation\s*:/iu
-const DIRTY = 'commit edilmemiş değişiklik'
 
 // The band's "Commit'le" button commits on the checked-out branch by itself: git stages and commits,
 // and one small model call with no chat history writes the subject from the staged diff in the
@@ -321,30 +320,44 @@ const NOT_REPO = /not a git repository|bir git deposu/i
 // git, or a repository with no `origin/main` to push to, holds nothing; git failing for any other
 // reason holds the chat and shows git's message. `origin/main` is fetched first (at most every two
 // minutes): a stale ref called work unmerged that was already on main (live 27.11.2026).
+// A commit already on the local `main` is unpushed, not unmerged: live 29.11.2026 the turn-end merge
+// (ADR-0380) had put 57 commits on the local `main` and the band still said "main'e alınmamış commit".
 let fetchedAt = -Infinity
-async function blocker($: any, b: Band, working: boolean) {
-  if (working) return 'tur sürüyor'
-  if (b.agents) return 'alt ajan çalışıyor'
-  if (b.shells.length) return 'arka plan komutu çalışıyor'
-  if (b.children) return 'başlattığı sohbet çalışıyor'
+async function blocker($: any, b: Band, working: boolean): Promise<Left> {
+  if (working) return { why: 'tur sürüyor' }
+  if (b.agents) return { why: 'alt ajan çalışıyor' }
+  if (b.shells.length) return { why: 'arka plan komutu çalışıyor' }
+  if (b.children) return { why: 'başlattığı sohbet çalışıyor' }
   if (b.handedOff) return null
-  if (!(await $.session.turns())) return 'henüz istem yok'
+  if (!(await $.session.turns())) return { why: 'henüz istem yok' }
   const status = await gitRun($, ['status', '--porcelain'], { timeoutMs: 10000 })
   if (status.exitCode !== 0) {
     const reason = (status.stderr ?? '').trim()
     if (NOT_REPO.test(reason)) return null
-    return `git okunamadı: ${reason.split('\n')[0] || `çıkış ${status.exitCode}`}`.slice(0, 120)
+    return { why: `git okunamadı: ${reason.split('\n')[0] || `çıkış ${status.exitCode}`}`.slice(0, 120) }
   }
-  if (status.stdout.trim()) return DIRTY
+  const changes = status.stdout.split('\n').filter(line => line.trim()).length
+  if (changes) return { why: `${changes} değişiklik commit edilmemiş`, git: 'dirty' }
   const now = await $.clock.now()
   if (now - fetchedAt > FETCH_EVERY_MS) {
     fetchedAt = now
     await git($, ['fetch', '-q', 'origin', 'main'])
   }
   if ((await git($, ['rev-parse', '--verify', '-q', 'refs/remotes/origin/main'])).exitCode !== 0) return null
-  if ((await git($, ['merge-base', '--is-ancestor', 'HEAD', 'origin/main'])).exitCode !== 0) return "main'e alınmamış commit"
-  return null
+  if ((await git($, ['merge-base', '--is-ancestor', 'HEAD', 'origin/main'])).exitCode === 0) return null
+  const ahead = Number((await git($, ['rev-list', '--count', 'refs/remotes/origin/main..HEAD'])).stdout.trim()) || 0
+  const commits = ahead ? `${ahead} commit` : 'commit'
+  if ((await git($, ['merge-base', '--is-ancestor', 'HEAD', 'refs/heads/main'])).exitCode === 0) return { why: `push edilmemiş ${commits}`, git: 'unpushed' }
+  return { why: `main'e alınmamış ${commits}`, git: 'unmerged' }
 }
+
+// What the band's push buttons ask the chat to do: a turn of its own, as the user's words, so the
+// chat brings the work on and passes the repository's own checks before it pushes (CLAUDE.md). The
+// mod never pushes by itself: a push skipping those checks would land untested work on `origin/main`.
+const PUSH_PROMPT = {
+  unpushed: "Push this chat's commits on the local main to origin main, following this repository's rules: run the checks it requires before pushing.",
+  unmerged: "Bring this chat's commits onto main and push to origin main, following this repository's rules: rebase or fast-forward onto main and run the checks it requires before pushing.",
+} as const
 
 // Running chats this one started. The listing leaves this chat out, so a row started by an id it does
 // not list was started here.
@@ -401,8 +414,9 @@ async function refresh($: any, working = false, withLinked = true): Promise<void
     // Waiting on started chats ends when none of them is left, running or idle.
     if (withLinked && 'children' in linked && !next.children && !next.idleChildren) next.waits = false
     await update($, band, () => next)
-    const why = await blocker($, next, working)
-    await update($, band, b => ({ ...b, blocker: why }))
+    const left = await blocker($, next, working)
+    // A running turn says nothing about git: the button kind it last found stays until the next look.
+    await update($, band, b => ({ ...b, blocker: left?.why ?? null, git: working ? b.git : left?.git ?? null }))
   } catch { /* the band keeps what it last showed */ } finally {
     refreshing = false
   }
@@ -514,9 +528,15 @@ export const register: Register = on => {
     const left = b.handedOff ? null
       : b.blocker && b.blocker !== 'henüz istem yok' && !RUNNING.has(b.blocker) ? b.blocker : null
     const archivable = !running && !awaiting && !left && !e.props.isWorking && b.blocker === null
+    // What git leaves gets its button; under red "Beklenen" its reason still stands beside it, dim, so
+    // the button never shows without saying what it acts on (live 29.11.2026: a bare "Commit'le").
+    const gitLeft = !running && !b.handedOff && left ? b.git ?? null : null
     // The state is a word in its colour, never a symbol (ADR-0405).
     if (running) parts.push(h(Text, { color: 'suggestion' }, 'Çalışıyor'))
-    else if (awaiting) parts.push(h(Text, { color: 'error' }, 'Beklenen'))
+    else if (awaiting) {
+      parts.push(h(Text, { color: 'error' }, 'Beklenen'))
+      if (gitLeft) parts.push(h(Text, { dimColor: true }, left))
+    }
     else if (left) parts.push(h(Text, { color: 'warning' }, `Açık — ${left}`))
     else if (archivable) {
       parts.push(h(Text, { color: 'success' }, b.handedOff ? 'Devredildi, arşivlenebilir ' : 'Arşivlenebilir '))
@@ -531,7 +551,22 @@ export const register: Register = on => {
     // Uncommitted work offers a commit, in red "Beklenen" too: the commit does not answer the user's
     // question, but it needs no answer either. Never while work runs, which may still change files.
     const buttons: unknown[] = []
-    if (!running && !b.handedOff && (b.blocker === DIRTY || b.committing)) {
+    // Committed work not on `origin/main` offers the next step, so a commit never ends in a state with
+    // no way on (live 29.11.2026). The chat does it in a turn of its own (PUSH_PROMPT).
+    if (!b.committing && (gitLeft === 'unpushed' || gitLeft === 'unmerged')) {
+      const kind = gitLeft
+      buttons.push(h(Button, {
+        key: 'push', label: kind === 'unpushed' ? "Push'la" : "Main'e al", plain: true,
+        onPress: async () => {
+          try { await $.prompt.submit({ text: PUSH_PROMPT[kind], asUser: true }) }
+          catch (error) {
+            await recordCommit($, { ok: false, step: kind, error: error instanceof Error ? error.message : String(error) })
+            $.ui.toast(`Orkestra: istem gönderilemedi (${error instanceof Error ? error.message : String(error)})`.slice(0, 200))
+          }
+        },
+      }))
+    }
+    if (!running && !b.handedOff && (gitLeft === 'dirty' || b.committing)) {
       if (b.committing) parts.push(h(Text, { dimColor: true }, "commit'leniyor…"))
       else buttons.push(h(Button, {
         key: 'commit', label: "Commit'le", plain: true,

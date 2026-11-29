@@ -49,6 +49,8 @@ export const MESSAGES: Record<string, Record<string, Text>> = {
     push_unresolved: arg => { const c = JSON.parse(arg); return 'Push: the target branch cannot be told from the command; name it (git push origin <branch>). Allowed branch patterns: ' + (c.patterns.join(', ') || '(none)') + '.'; },
     settings: () => 'Settings: the settings command runs only on the user\'s explicit request in this turn.',
     config: () => 'Settings: configuration and task state files are not written directly; use the settings command when the user asks.',
+    // ADR-0409: the desktop file pane opens only files inside the session's folders.
+    viewable_copy: arg => 'The user\'s file pane cannot open Orkestra data files; when linking one for the user, link its read-only copy instead: ' + arg + '.',
     // arg: JSON from model-guard.mts `modelRefusal` (ADR-0403); `agent`: the call came from a subagent.
     model_denied: arg => { const c = JSON.parse(arg); return (c.agent ? 'Subagent model: ' : 'Model: ') + c.model + ' is not allowed in this project (allowed: '
       + c.allowed.join(', ') + '). Tools do not run; stop and ' + (c.agent ? 'report this to the main agent.' : 'tell the user to switch the model (/model).'); },

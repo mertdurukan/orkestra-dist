@@ -20,6 +20,7 @@ import {calibration, decideHandoff, decisionWindow, noteCompactions, DEFAULTS, h
 import {openSuccessor, type Open} from './successor.mts';
 import {endTurn, turnLine} from './integration.mts';
 import {message} from './messages.mts';
+import {viewableCopy, viewableMentions} from './viewable.mts';
 import {describeEnvironments, needsEnvironments} from './environments.mts';
 import {projectRules, pullInBackground} from './config-sync.mts';
 import {MIN_STEMS, repositoryFile, repositoryOf, stems, topicConfig, topicKeys, TOUCH_MS, withTopics} from './topics.mts';
@@ -33,6 +34,8 @@ export type HookEvent = {
   name: string; command?: string; path?: string; args?: Bag; cwd: string; session: string;
   transcript?: string; prompt?: string; exitCode?: number; repeat?: boolean; ratio?: number; title?: string;
   model?: string; step?: number; message?: string;
+  // Claude Code PostToolUse: a shell command's standard output (ADR-0409).
+  output?: string;
   // Claude Code: the calling agent's effort level and, inside a subagent, its id (ADR-0403).
   effort?: string; agent?: string;
   // Cursor (live capture 2026-11-26, ADR-0367 revision 6): preCompact carries the exact context
@@ -85,9 +88,10 @@ export function normalize(platform: string, event: string, raw: Bag): HookEvent 
   let name = '', args: Bag = {}, cwd = '', session = '', transcript: string | undefined;
   let prompt: string | undefined, repeat = false, ratio: number | undefined, title: string | undefined;
   let model: string | undefined, step: number | undefined, message: unknown, effort: string | undefined, agent: string | undefined;
-  let tokens: number | undefined, window: number | undefined, usage: HookEvent['usage'];
+  let tokens: number | undefined, window: number | undefined, usage: HookEvent['usage'], output: string | undefined;
   if (platform === 'claude-code') {
     name = String(raw.tool_name ?? ''); args = parseArgs(raw.tool_input);
+    if (typeof raw.tool_response?.stdout === 'string') output = raw.tool_response.stdout;
     cwd = raw.cwd; session = raw.session_id; transcript = raw.transcript_path; prompt = raw.prompt;
     repeat = !!raw.stop_hook_active; message = raw.last_assistant_message; title = raw.session_title; model = raw.model?.id ?? raw.model;
     const level = raw.effort?.level ?? raw.effort;
@@ -120,7 +124,7 @@ export function normalize(platform: string, event: string, raw: Bag): HookEvent 
     path: tool === 'write' || tool === 'delete' ? pick(args, ['file_path','notebook_path','path','Path','target_file','TargetFile','AbsolutePath']) : undefined,
     cwd: typeof cwd === 'string' && cwd ? cwd : process.cwd(), session: String(session ?? 'unknown'),
     transcript, prompt, repeat, ratio, title, message: typeof message === 'string' ? message : undefined, model: typeof model === 'string' && model ? model : undefined, step,
-    ...(effort ? {effort} : {}), ...(agent ? {agent} : {}),
+    ...(effort ? {effort} : {}), ...(agent ? {agent} : {}), ...(output ? {output} : {}),
     ...(tokens !== undefined ? {tokens} : {}), ...(window !== undefined ? {window} : {}), ...(usage ? {usage} : {}),
     // Antigravity sends an empty `error` for a command that ran and exited non-zero, so its success is
     // unknown here; `antigravityExit` reads the code from the transcript step.
@@ -1904,6 +1908,8 @@ export function render(platform: string, event: string, outcome: Outcome): strin
       return JSON.stringify({...(outcome.notice ? {systemMessage:outcome.notice} : {}),
         hookSpecificOutput:{hookEventName:'UserPromptSubmit', additionalContext:outcome.context}});
     if (outcome.notice) return JSON.stringify({systemMessage:outcome.notice});
+    if (phase === 'post' && outcome.context)
+      return JSON.stringify({hookSpecificOutput:{hookEventName:'PostToolUse', additionalContext:outcome.context}});
     if (phase === 'start' && outcome.context)
       return JSON.stringify({hookSpecificOutput:{hookEventName:'SessionStart', additionalContext:outcome.context}});
     return '';
@@ -2062,7 +2068,21 @@ export function handle(platform: string, eventName: string, raw: Bag, options: O
     const context = [behaviorRules(env, languageOf(root, event.cwd, env)), projectRules(root, event.cwd, env), scope, roles, outcome.context].filter(Boolean).join('\n\n');
     if (context) return {...outcome, context};
   }
-  return outcome;
+  return withViewable(platform, eventName, raw, options, outcome);
+}
+// ADR-0409: an Orkestra document the agent read, a command printed or the prompt named gets a copy the
+// desktop file pane opens; the model is told the copy's path only when one was made.
+function withViewable(platform: string, eventName: string, raw: Bag, options: Options, outcome: Outcome): Outcome {
+  const phase = PHASES[eventName];
+  if (platform !== 'claude-code' || outcome.block || outcome.decision === 'deny' || (phase !== 'post' && phase !== 'prompt')) return outcome;
+  const root = options.root ?? rootPath(), event = normalize(platform, eventName, raw);
+  const file = event.name === 'Read' ? pick(event.args, ['file_path']) : undefined;
+  const copies = phase === 'prompt' ? viewableMentions(root, event.cwd, event.prompt)
+    : file ? [viewableCopy(root, event.cwd, file)].filter((copy): copy is string => !!copy)
+    : event.tool === 'shell' ? viewableMentions(root, event.cwd, event.output) : [];
+  if (!copies.length) return outcome;
+  const line = message('en', 'viewable_copy', copies.join(', '));
+  return {...outcome, context: outcome.context ? outcome.context + '\n\n' + line : line};
 }
 // The chat scope anchor (ADR-0395): the user's words without platform-injected blocks
 // (<system-reminder>, <command-...>), clipped; a prompt too short to name a topic is none.
@@ -2108,6 +2128,8 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
   } else if (state.locked) {
     renewLocks(root, holder, now, event.phase === 'pre' && event.tool === 'shell' ? LOCK_INFLIGHT_MS : LOCK_TTL_MS);
   }
+  // Read comes only for the viewable copy (ADR-0409, `handle`); it moves no counter.
+  if (event.phase === 'post' && event.name === 'Read') { save(); return {}; }
   if (event.phase === 'prompt') {
     turn(state, event.prompt ?? '', now);
     // Claude Code's Stop can run before the turn's last answer reaches the transcript, so the context
