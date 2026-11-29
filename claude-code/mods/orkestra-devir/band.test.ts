@@ -22,6 +22,8 @@ type World ={
   // The model's own start_session calls: the initiation each reached the app with; `refuseStart`
   // answers a direct start with an error.
   starts?: string[]; refuseStart?: string
+  // `archive_session` answers with this error (a pinned chat the app keeps).
+  refuseArchive?: string
   // The transcript's newest rows, as `$.session.messages` returns them.
   messages?: { role: 'user' | 'assistant'; text: string; toolUses: object[] }[]
 }
@@ -73,6 +75,7 @@ function engine(on: any, world: World) {
     if (e.tool === 'start_session' && e.args?.initiation === 'own_initiative')
       return { value: { content: [{ type: 'text', text: 'Proposed (task_id: task_ab12cd34)' }] } }
     if (e.tool === 'dismiss_task') return { value: { content: [{ type: 'text', text: world.dismiss ?? 'Withdrawn.' }] } }
+    if (e.tool === 'archive_session' && world.refuseArchive) return { value: { isError: true, content: [{ type: 'text', text: world.refuseArchive }] } }
     if (e.tool === 'get_session') return { value: { content: [{ type: 'text', text: JSON.stringify({ sessionId: 'local_self' }) }] } }
     if (e.tool === 'list_sessions') return { value: { content: [{ type: 'text', text: JSON.stringify(world.linked ?? []) }] } }
     return { value: { content: [{ type: 'text', text: 'ok' }] } }
@@ -634,6 +637,17 @@ test('handoff: a start refused in a turn the user did not open becomes a card; o
   expect(record.state).toBe('archived')
   expect(record.via).toBe('card')
   expect(world.calls!.filter(c => c === 'start_session').length).toBe(2)
+})
+
+test('handoff: a pinned chat the app keeps is told to the user, not only to the record', async ($, on) => {
+  const world = { ...cardWorld(), refuse: undefined, toasts: [] as string[],
+    refuseArchive: 'Session self was not archived: the app is keeping it for the user (pinned or in use).' }
+  const clock = engine(on, world)
+  await $.session.start({ cwd: 'C:/w' } as any)
+  await $.prompt.submit({ text: 'devam' } as any)
+  await clock.settle()
+  expect(JSON.parse(world.files![TAKEN])).toMatchObject({ state: 'started', archived: false })
+  expect(world.toasts.some(t => t.includes('arşivlenemedi') && t.includes('pinned'))).toBe(true)
 })
 
 test('handoff: the user\'s next prompt withdraws the card and opens the successor directly', async ($, on) => {

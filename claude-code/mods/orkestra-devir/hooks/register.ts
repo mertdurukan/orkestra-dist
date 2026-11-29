@@ -151,6 +151,8 @@ async function archive($: any, request: Request, log: (extra: object) => Promise
     session_id: 'self', reason: `Orkestra devri: ${request.name} oturumunda devam ediyor`,
   })
   await log({ state: archived.isError ? 'started' : 'archived', archived: !archived.isError, archive_result: text(archived).slice(0, 600) })
+  // Live 29.11.2026: a pinned chat is kept by the app; only the record said so.
+  if (archived.isError) $.ui.toast(`Orkestra: devir ${request.name} oturumunda sürüyor; bu sohbet arşivlenemedi (${text(archived).slice(0, 160)})`)
 }
 
 // The status band above the prompt: the context fill and one state, so a glance answers "is work
