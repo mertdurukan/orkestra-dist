@@ -5,5 +5,5 @@
   "type": "module",
   "bin": { "orkestra": "./cli.mts" },
   "engines": { "node": ">=24" },
-  "scripts": { "start": "node cli.mts", "dist": "node platforms/release.mjs publish", "test": "node --test fsutil.test.mts product.test.mts hooks.test.mts successor.test.mts decisions.test.mts doctor.test.mts health.test.mts prompt-audit.test.mts doc-audit.test.mts services.test.mts acceptance/local-criteria.test.mts mcp.test.mts workflow.test.mts settings.test.mts environments.test.mts model-guard.test.mts updater.test.mts" }
+  "scripts": { "start": "node cli.mts", "dist": "node platforms/release.mjs publish", "test": "node --test fsutil.test.mts product.test.mts hooks.test.mts successor.test.mts decisions.test.mts doctor.test.mts health.test.mts prompt-audit.test.mts doc-audit.test.mts services.test.mts acceptance/local-criteria.test.mts mcp.test.mts lean.test.mts workflow.test.mts settings.test.mts environments.test.mts model-guard.test.mts updater.test.mts" }
 }

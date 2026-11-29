@@ -21,6 +21,8 @@ type World ={
   // The model's own start_session calls: the initiation each reached the app with; `refuseStart`
   // answers a direct start with an error.
   starts?: string[]; refuseStart?: string
+  // The transcript's newest rows, as `$.session.messages` returns them.
+  messages?: { role: 'user' | 'assistant'; text: string; toolUses: object[] }[]
 }
 
 const slash = (path: string) => path.replace(/\\/g, '/')
@@ -30,6 +32,7 @@ function engine(on: any, world: World) {
   on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200000, tokens: 84000, percent: world.percent ?? 42 }, rateLimits: [] } }))
   on('session.turns', () => ({ value: 3 }))
   on('session.id', () => ({ value: 's1' }))
+  on('session.messages', () => ({ value: world.messages ?? [] }))
   on('env.get', () => ({ value: 'C:/home' }))
   // The engine hands paths on in the platform's form (backslashes on Windows).
   on('fs.exists', (_: any, e: any) => ({ value: slash(e.path) in (world.files ?? {}) }))
@@ -306,6 +309,27 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     await $.prompt.submit({ text: 'Bitmedi olsun' } as any)
     await $.turn.complete(END)
+    await clock.settle()
+    view = await texts($, surface)
+    expect(view.line).toContain('Arşivlenebilir')
+    await view.ui.unmount()
+  })
+
+  // Live 29.11.2026: after the app restarted, the session's state started empty and this answer's
+  // step showed the chat archivable.
+  test(`${surface}: a step left to the user still awaits the user after a restart`, async ($, on) => {
+    const answer = 'Testler push\'tan önce geçti.\n\nSenden bekleyen tek adım hâlâ duruyor: Claude Code\'da `/plugin` > Marketplaces > orkestra altında otomatik güncellemeyi aç.'
+    const world: World = { messages: [{ role: 'assistant', text: answer, toolUses: [] }] }
+    const clock = engine(on, world)
+    await $.session.start({ cwd: 'C:/w', surface, isInteractive: true })
+    await clock.settle()
+    let view = await texts($, surface)
+    expect(view.line).toContain('Beklenen')
+    expect(view.line).not.toContain('Arşivlenebilir')
+    await view.ui.unmount()
+
+    world.messages = [{ role: 'user', text: 'Tamam', toolUses: [] }]
+    await $.session.start({ cwd: 'C:/w', surface, isInteractive: true })
     await clock.settle()
     view = await texts($, surface)
     expect(view.line).toContain('Arşivlenebilir')

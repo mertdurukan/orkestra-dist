@@ -419,6 +419,15 @@ async function refresh($: any, working = false, withLinked = true): Promise<void
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const result = await next(e)
+    // The session's state starts empty in a new process, so what the last answer leaves to the user is
+    // read again from the transcript. Live 29.11.2026: after the app restarted, an answer ending
+    // "Senden bekleyen tek adım …" showed the chat archivable.
+    try {
+      const rows = await $.session.messages({ last: 1 })
+      const last = 'deny' in rows ? undefined : rows.at(-1)
+      const open = last?.role === 'assistant' ? awaited(last.text) : null
+      await update($, band, b => ({ ...b, open }))
+    } catch { /* the band keeps what it holds */ }
     $.clock.every(30000, async () => { await handoff($, 'timer'); await refresh($) })
     void refresh($)
     return result

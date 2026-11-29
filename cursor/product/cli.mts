@@ -8,6 +8,7 @@ import { health, report } from './health.mts';
 import { promptAudit } from './prompt-audit.mts';
 import { migrate } from './migrate.mts';
 import { mcpCommand } from './mcp.mts';
+import { leanCommand } from './lean.mts';
 import { ensureShortcut, moveRoot } from './location.mts';
 import { serveSettings } from './settings-ui.mts';
 import { turkish } from './config-messages.mts';
@@ -18,7 +19,7 @@ import { CATALOG_SQL, compareSchemas } from './environments.mts';
 // usage and the actual model are recorded by the platform hooks; diagnosis is `summary --field teshis`.
 const commands = ['init', 'doctor', 'settings-path', 'settings-export', 'settings-import', 'settings-set', 'settings-location', 'settings-ui', 'profile',
   'start', 'status', 'checkpoint', 'close', 'handoff', 'archive',
-  'pause', 'resume', 'cancel', 'replan', 'approve', 'summary', 'continuation', 'metrics', 'migrate', 'finding', 'gate-verdict', 'mcp', 'env-check'];
+  'pause', 'resume', 'cancel', 'replan', 'approve', 'summary', 'continuation', 'metrics', 'migrate', 'finding', 'gate-verdict', 'mcp', 'lean', 'env-check'];
 
 // One syntax line per command: `--help` returns them and a malformed call names its own line, so a
 // model never has to guess the form (25.11.2026: 42 of 58 launcher failures were guessed forms).
@@ -38,6 +39,7 @@ export const USAGE: Record<string, string> = {
   'gate-verdict': 'gate-verdict --gate scope_shell|scope_tool --seq N --verdict ok|false [--note TEXT]',
   migrate: 'migrate --from FOLDER --project ID [--apply]',
   mcp: 'mcp status | mcp enable|disable jira|github|postgresql [--platform claude-code|cursor|antigravity] [--apply]',
+  lean: 'lean status | lean on|off [--apply]',
   'env-check': 'env-check --sql | env-check TASK --work FILE --reference FILE',
 };
 export const HELP = {
@@ -123,6 +125,11 @@ async function command(argv: string[], root: string) {
     // On-demand MCP server in this workspace's MCP file (ADR-0372); dry run unless --apply.
     if (!subject) throw new Error('mcp needs status, enable or disable');
     return mcpCommand(process.cwd(), {action: subject, service: stage, platform: values.platform, apply: !!values.apply});
+  }
+  if (command === 'lean') {
+    // Per-project token saving (docs/token-deneyleri.md); dry run unless --apply.
+    if (!subject) throw new Error('lean needs status, on or off');
+    return leanCommand(process.cwd(), {action: subject, apply: !!values.apply});
   }
   // Environment contract (ADR-0396): the catalog query both databases answer read-only.
   if (command === 'env-check' && values.sql) {
