@@ -18,8 +18,11 @@ type Options = {project?: string; cwd?: string; home?: string; nodeVersion?: str
 const PROBE = 'doctor-probe';
 const PLATFORMS: {name: string; label: string; files: (cwd: string, home: string) => string[]}[] = [
   {name: 'claude', label: 'Claude Code', files: (c, h) => [join(c, '.claude', 'settings.json'), join(h, '.claude', 'settings.json')]},
-  {name: 'cursor', label: 'Cursor', files: (c, h) => [join(c, '.cursor', 'hooks.json'), join(h, '.cursor', 'hooks.json')]},
-  {name: 'antigravity', label: 'Antigravity', files: (c, h) => [join(c, '.agents', 'hooks.json'), join(h, '.gemini', 'antigravity', 'hooks.json')]},
+  // Plugin installs (platforms.build) keep hooks in the plugin folder; the older paths are direct hook installs.
+  {name: 'cursor', label: 'Cursor', files: (c, h) => [join(c, '.cursor', 'hooks.json'), join(h, '.cursor', 'hooks.json'),
+    join(h, '.cursor', 'plugins', 'local', 'orkestra', 'hooks', 'hooks.json')]},
+  {name: 'antigravity', label: 'Antigravity', files: (c, h) => [join(c, '.agents', 'hooks.json'), join(h, '.gemini', 'antigravity', 'hooks.json'),
+    join(h, '.gemini', 'config', 'plugins', 'orkestra', 'hooks.json')]},
 ];
 
 function hookInstalled(files: string[]) {
