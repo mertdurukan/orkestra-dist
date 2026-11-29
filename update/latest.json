@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "stamp": "825f0ad4874b",
-  "published": "2026-11-29T17:23:34Z",
+  "stamp": "74bf0cec5255",
+  "published": "2026-11-29T18:25:11Z",
   "product": {
     "awaited.mts": "21b9fa1e9de0ac35d0637a30f46a4bb40b1f90c39d5f28f66e385c2ee4f8ce75",
     "cli.mts": "7f417bef940e270f2ad768223911e4952565b8dd554c2298cd53c02a97015e0c",
@@ -9,7 +9,7 @@
     "config-sync.mts": "08ab7bba52295507d3f39556a01854556927fff9b040e2ae667081e3dbd07ee1",
     "CONTRACT.md": "17917939443b5ecc4dc889cfc45d8a5f36db8d29beb7f5be81d3e1046ec8d250",
     "doc-audit.mts": "1f5651e056042576417ea1b84624646494fbe48711d2aec68bb35678542d8d24",
-    "doctor.mts": "169ff341a8d9adb908be411b0ceb40f3a72910aa2650de6ac1490b69c19f3ce0",
+    "doctor.mts": "5c2ed96bde7c75927eb85314911161f7b8a62b800553d7dd7b581f7f4dbf2aef",
     "environments.mts": "a3fdb03d5e77c74dd6ca5e2b12cd30e4a5f23cda75bad5c749288f790d061b4b",
     "execution.mts": "fcefe30d4cbdf2e07d0f1fb3915c1d90a2c737ebcf96ffa89335a0fd99aea157",
     "fsutil.mts": "8c7b5f52f8795e239190a4b54ef656791cea2049cc42fc25980b2bfe5f2242d0",
@@ -17,11 +17,11 @@
     "handoff.mts": "31ad56626757b5e836a0201058de53ae54b8a8a5da793e367936c10e6670ba59",
     "health.mts": "c613ea214c77fa9aba76fe0937970f1aadaf08dd42955c8a38281644bbd9566f",
     "hook-server.mts": "4f14ec2e4d939cb77f3e25723ddad7d2cba1660605dd835d3f1428ea08010872",
-    "hooks.mts": "df0f56870ff9d543d82ce2f24697c148fbb7d0c77db6d69f68b54465da7e3344",
+    "hooks.mts": "5eb7d3bec88995eb74c373a0cea24d68cce7336dc936a59f96bc9271148c61f0",
     "integration.mts": "d47b1d82a74816b878a568dfc2a8ad087ba680b55f4cb894fd12cc176cf8618f",
     "KURALLAR.md": "67a44cc1c77438ff6c7a8d3f3dbc28e951b4b232d8a9f8e06e54aec0bd0430ad",
     "lean.mts": "1e0fc45ae21bffe05c197c9cfa1b3f1a5d6d33d3ebd22256544f7e82b515ca93",
-    "location.mts": "a14386f750d4973b9208500cbf709242f489f48f7db725af507306ac09d1eb81",
+    "location.mts": "43ba99df62bc92cec513f9fcbba125c89a1f77b7c5ed27578da86eefba4a7873",
     "mcp.mts": "7510cd37541a81d5c24678ac1ab0ef0f15a0bab49174499a529fafd7aa28f0a6",
     "messages.mts": "a8e1bab240bf1a15ad42bd6f2c66204d5d47b22e92bc341417dc1b34d9f0e18b",
     "migrate.mts": "9c608792c2eacbe56dd381601d0c5d0c3439b1cf2f246192454a35b37610d360",
@@ -120,15 +120,15 @@
   },
   "packages": {
     "claude-code": {
-      ".claude-plugin/marketplace.json": "8c957e7687a789d8ec89162d199e9d51f769cf122ed09445aa1fdb5436762c2f",
-      ".claude-plugin/plugin.json": "ae2590d64d0a282cdb87add9fc49879f5a7d7792f8078767613e9afe8fe5f71b",
+      ".claude-plugin/marketplace.json": "47073a24d25d21e8461db51ab187fd52b975935aca9ada589ee515032d3df4cc",
+      ".claude-plugin/plugin.json": "67f46fe8ab44068611b12f37f00bc2bc1e37141fe945f3842da2501ea834d782",
       "commands/handoff.md": "612ccdd8f37b183b4ed0d8507245b8e769f32cbacf4f9197a631891942b02d70",
       "commands/neredeyiz.md": "8bae8a1186aa75c7b77220ae35a104ac72eb3c99958a89f73a5a6ffb36769b6e",
       "commands/saglik.md": "bb754037de69f5abd0f1b66e9e985b5a9eed914bc6198830e4f4f5d0fb662203",
       "commands/takeover.md": "612ccdd8f37b183b4ed0d8507245b8e769f32cbacf4f9197a631891942b02d70",
       "docs/ayarlar.md": "5debeb5fc4014338f5861ec292ee69f65903c0089c85b860253ff222f8d00e4d",
       "docs/istenen-durum.md": "4d98275808106e2290c8599d691bfe75f69eb1d692d8b75895d1a3b0f19490e6",
-      "docs/kurulum.md": "3ebdc72aa50dbc349ca12454abe6ac116ff50060bd40fe28945e4807dc74d96b",
+      "docs/kurulum.md": "a2616517f7af48ca665ec034abb350a9261a645bdf4ababb363f978cc5e38959",
       "docs/tasima.md": "9f5e0bb2b7aa0d1a73e9eb323bd929b02d1509a1146b3c38fbbe4327f2d2747c",
       "entry.mjs": "df56fe45cc9097eb45e44af0b2b7823d82a1e554f5f741677a1c7ba2669f36df",
       "examples/orchestrator.example.yaml": "64f69c7363700918c0043fce0f36cea4ad3e14382c11352c111052887f89969e",
@@ -151,7 +151,7 @@
       ".cursor-plugin/plugin.json": "f9f9fa8e3de1092e622786432270b9ed7f7ce516aea574a466dd65da2baef283",
       "docs/ayarlar.md": "5debeb5fc4014338f5861ec292ee69f65903c0089c85b860253ff222f8d00e4d",
       "docs/istenen-durum.md": "4d98275808106e2290c8599d691bfe75f69eb1d692d8b75895d1a3b0f19490e6",
-      "docs/kurulum.md": "f39c54731c002e4e728799c3cc438426a8c17c18aa8b25db941a1d58533a3c31",
+      "docs/kurulum.md": "a207ef855c85e5fa1dba14147eb0088238ef784b00ab9c0a0d83f415b580fc7a",
       "docs/tasima.md": "9f5e0bb2b7aa0d1a73e9eb323bd929b02d1509a1146b3c38fbbe4327f2d2747c",
       "entry.mjs": "df56fe45cc9097eb45e44af0b2b7823d82a1e554f5f741677a1c7ba2669f36df",
       "examples/orchestrator.example.yaml": "64f69c7363700918c0043fce0f36cea4ad3e14382c11352c111052887f89969e",
@@ -170,7 +170,7 @@
       ".antigravity-plugin/plugin.json": "f9f9fa8e3de1092e622786432270b9ed7f7ce516aea574a466dd65da2baef283",
       "docs/ayarlar.md": "5debeb5fc4014338f5861ec292ee69f65903c0089c85b860253ff222f8d00e4d",
       "docs/istenen-durum.md": "4d98275808106e2290c8599d691bfe75f69eb1d692d8b75895d1a3b0f19490e6",
-      "docs/kurulum.md": "1b0ec4fd1e03ba6cb0ddbba8aae33fc9fee2fc2dc1928ffa1b9780c76cc1189d",
+      "docs/kurulum.md": "b6823f8693dd7b941f9ce376bfcedb5a4dd83d7bc1a709bb364b41fbaf85c634",
       "docs/tasima.md": "9f5e0bb2b7aa0d1a73e9eb323bd929b02d1509a1146b3c38fbbe4327f2d2747c",
       "entry.mjs": "df56fe45cc9097eb45e44af0b2b7823d82a1e554f5f741677a1c7ba2669f36df",
       "examples/orchestrator.example.yaml": "64f69c7363700918c0043fce0f36cea4ad3e14382c11352c111052887f89969e",
@@ -185,7 +185,7 @@
       "selection.mjs": "607cd11f4fec803dab9bea5f97006529746d7aef30a4c88c906b14ddd9f2c94f"
     }
   },
-  "commit": "63b765146bb03ad7b7ac7ff164f430f69f28eb89",
+  "commit": "bdf8ef14813af86e29519ae9694dd924feaa17ea",
   "source": "claude-code",
-  "signature": "DGyVIHIZ7YIQWb7Abtg9TJ3v1GcRR/1bO6jMHeqOG/NFvEQj+Yz6uKM6yIKWtrIA7/TZClJ8huj090Folz/1Aw=="
+  "signature": "sbtu4Cvt9MyTaTCBx+Vl2PGrXVmIDXnRuuFL56/FfGSF5SrviF+sn53u6sjurfBshvU+QyuWU6hR1XSTTieHDg=="
 }
