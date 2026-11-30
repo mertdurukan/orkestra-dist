@@ -15,7 +15,7 @@ import {DatabaseSync} from 'node:sqlite';
 import yaml from './vendor/yaml/dist/index.js';
 import {approvalWord, digest, homeRoot, identifier, limitMode, present, readText, redact, rootPath, writeText, LOCATION_FILE, PLATFORMS, Store, transaction, UNKNOWN_MODEL} from './state.mts';
 import {branchMatches, loadProfile} from './policy.mts';
-import {calibration, decideHandoff, decisionWindow, noteCompactions, DEFAULTS, handoffDirectory, handoffDocument, MARKER, performHandoff, readRecord, remainingCalls,
+import {calibration, ceilingFor, decideHandoff, decisionWindow, noteCompactions, DEFAULTS, handoffDirectory, handoffDocument, MARKER, performHandoff, readRecord, remainingCalls,
   sessionKey, successorPrompt, writeRecord, type HandoffRecord, type Launch} from './handoff.mts';
 import {openSuccessor, type Open} from './successor.mts';
 import {endTurn, turnLine} from './integration.mts';
@@ -1460,22 +1460,24 @@ function priced(root: string, platform: string, state: HookState) {
   if (units === null && model && model !== UNKNOWN_MODEL) noteUnpriced(root, platform, model);
   return units;
 }
-function stopHandoff(root: string, store: Store, task: Bag, event: HookEvent, state: HookState, workspace: string, options: Options): Outcome | null {
+// task null: a chat without a task whose turn was wound up at the ceiling (ADR-0417); its work is
+// unfinished, so it hands off at this turn end instead of at the next request (revision 3).
+function stopHandoff(root: string, store: Store | null, task: Bag | null, event: HookEvent, state: HookState, workspace: string, options: Options): Outcome | null {
   if (state.context === undefined) return null;
-  if (state.successorOf && !state.baseRecorded) {
+  if (state.successorOf && !state.baseRecorded && store && task) {
     store.event(task.id, 'handoff_base', {context: state.context});
     state.baseRecorded = true;
   }
-  if (state.handoff || task.status !== 'open') return null;
-  const values = calibration(store);
+  if (state.handoff || (task && task.status !== 'open')) return null;
+  const values = store ? calibration(store) : {...DEFAULTS};
   // A headless turn ends its process: the next `-p --resume` process wrote the whole conversation to
   // the cache again on every turn (C10 r8, handoff-dose-claude-resume.json), so its next call is cold.
   const decision = decideHandoff({context: state.context, window: decisionWindow(root, event.platform, state.window ?? windowFor(null)),
     cold: headless(event.platform, state.entry), write: priced(root, event.platform, state),
-    remaining: remainingCalls(task as any, values.calls_per_criterion, values.min_calls), ...values});
+    remaining: task ? remainingCalls(task as any, values.calls_per_criterion, values.min_calls) : null, ...values});
   if (decision.choice !== 'handoff') {
     // Compaction keeps the chat: a backup document goes back in after it (SessionStart `compact`).
-    if (event.phase === 'compact') {
+    if (event.phase === 'compact' && store) {
       const directory = join(store.directory, 'handoffs');
       mkdirSync(directory, {recursive: true});
       writeFileSync(join(directory, sessionKey(event.session) + '.compact.md'),
@@ -1483,7 +1485,7 @@ function stopHandoff(root: string, store: Store, task: Bag, event: HookEvent, st
     }
     return null;
   }
-  const done = performHandoff({store, taskId: task.id, session: event.session, decision, workspace, transcript: event.transcript,
+  const done = performHandoff({store, taskId: task?.id ?? null, session: event.session, decision, workspace, transcript: event.transcript,
     name: event.title, headless: headless(event.platform, state.entry), launch: options.launch, root, platform: event.platform,
     ...opener(options, state, options.env ?? process.env, event.cwd)});
   // The user chose "burada devam" on this record: no new notice, no lock.
@@ -1493,7 +1495,51 @@ function stopHandoff(root: string, store: Store, task: Bag, event: HookEvent, st
   if (done.record.launch === 'started') return {};
   // Cursor and Antigravity show no Stop message to the user: the paste text comes with the refusal of
   // the next prompt (Antigravity PreInvocation, revision 7), before any model call.
-  return {notice: handedOff(task.language, done.record, done.record.prompt)};
+  return {notice: handedOff(task?.language, done.record, done.record.prompt)};
+}
+// ADR-0417: the handoff point is checked after every tool call, not only at turn end. Live 29.11.2026
+// one turn ran 261 calls from 72k to 537k (45.5M tokens read past the 400k ceiling) before its first Stop.
+// Past the ceiling the model gets one note to wind up; after GRACE more calls its tools stop, and Stop hands off.
+export const GRACE = 8;
+// The context of the last model call in the lines appended since `offset`.
+function lastContext(path: string, offset: number) {
+  const read = appended(path, offset);
+  let context: number | null = null, model: string | null = null;
+  for (const line of read.lines) {
+    if (!line.includes('"usage"')) continue;
+    let entry: Bag;
+    try { entry = JSON.parse(line); } catch { continue; }
+    const usage = entry?.message?.usage;
+    if (entry?.type !== 'assistant' || !usage || typeof usage !== 'object') continue;
+    const count = (key: string) => Number.isSafeInteger(usage[key]) && usage[key] > 0 ? usage[key] : 0;
+    context = count('input_tokens') + count('cache_creation_input_tokens') + count('cache_read_input_tokens');
+    if (typeof entry.message.model === 'string' && entry.message.model !== '<synthetic>') model = entry.message.model;
+  }
+  return {context, model, offset: read.offset};
+}
+// Runs after the tool call's own handling (its state is saved): reads only the new transcript lines.
+function windUp(platform: string, eventName: string, raw: Bag, options: Options): string | null {
+  if (platform !== 'claude-code' || (PHASES[eventName] !== 'post' && PHASES[eventName] !== 'failed')) return null;
+  const root = options.root ?? rootPath(), env = options.env ?? process.env, event = normalize(platform, eventName, raw);
+  if (!event.transcript || !existsSync(event.transcript)) return null;
+  const file = stateFile(root, event), state = readState(file);
+  if (state.handoff || state.stay) return null;
+  const read = lastContext(event.transcript, Math.max(state.live ?? 0, state.offset));
+  state.live = read.offset;
+  if (read.context !== null) state.context = read.context;
+  if (read.model) {
+    state.answering = read.model;
+    state.window = windowFor(read.model, options.window ?? Number(env.ORKESTRA_CONTEXT_WINDOW));
+  }
+  const ceiling = ceilingFor(decisionWindow(root, platform, state.window ?? windowFor(null)));
+  let note: string | null = null;
+  if ((state.context ?? 0) < ceiling) state.wrap = undefined;
+  else if (state.wrap === undefined) {
+    state.wrap = 0;
+    note = message('en', 'wrap_up', JSON.stringify({context: state.context, ceiling, grace: GRACE}));
+  }
+  try { writeText(file, JSON.stringify(state)); } catch { mkdirSync(join(root, 'state', 'hooks'), {recursive: true}); writeText(file, JSON.stringify(state)); }
+  return note;
 }
 // The two calls a handed-off desktop chat still makes (ADR-0374): the successor's start, carrying
 // this handoff's key in its prompt, and the archive of the chat itself.
@@ -1527,6 +1573,7 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
       if (record?.old_session === 'archived') {
         if (!RESUME.test(prompt)) return {block: true, reason: handedOff(language(record.task), record, successorPrompt(record, state.handoff, prompt))};
         record.old_session = 'resumed';
+        state.stay = true;
         writeRecord(record, state.handoff);
         if (record.task && store) store.event(record.task, 'handoff_resumed', {});
       }
@@ -1868,7 +1915,10 @@ type HookState = {question: boolean; approved: boolean; settings: boolean; promp
   // The working rules (ADR-0383) are in this session's context.
   ruled?: boolean;
   // ADR-0395: the chat scope anchor, the first meaningful prompt clipped.
-  anchor?: string};
+  anchor?: string;
+  // ADR-0417: transcript offset of the mid-turn context reads; tool calls since the wind-up note (set
+  // while the turn is past the ceiling); the user kept this chat after a handoff ("continue here").
+  live?: number; wrap?: number; stay?: boolean};
 const EMPTY: HookState = {question:false, approved:false, settings:false, prompt:null, promptText:null, offset:0, seen:[], failures:{}, pending:[],
   calls:0, idle:0, turnStart:0, trees:[], reported:[]};
 const fresh = (): HookState => ({...EMPTY, seen:[], failures:{}, pending:[], trees:[], reported:[]});
@@ -2061,7 +2111,9 @@ export type Options = {root?: string; env?: Bag; launch?: Launch; window?: numbe
 export function handle(platform: string, eventName: string, raw: Bag, options: Options = {}): Outcome {
   // The sync repository (ADR-0397) is pulled when a session starts, so its first prompt reads fresh rules.
   if (PHASES[eventName] === 'start' && raw.source !== 'compact') pullInBackground(options.root ?? rootPath(), options.now);
-  const outcome = handleEvent(platform, eventName, raw, options);
+  let outcome = handleEvent(platform, eventName, raw, options);
+  const wound = outcome.block || outcome.decision === 'deny' ? null : windUp(platform, eventName, raw, options);
+  if (wound) outcome = {...outcome, context: outcome.context ? outcome.context + '\n\n' + wound : wound};
   // A compaction summary drops what the first prompt put in: the rules (ADR-0383), the chat scope
   // anchor (ADR-0395) and the environment contract (ADR-0396) go back in with it.
   if (platform === 'claude-code' && PHASES[eventName] === 'start' && raw.source === 'compact') {
@@ -2140,6 +2192,9 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
   // Write lock lifetime (ADR-0378): the turn's end releases it; any other event of the holder renews
   // it, a shell command until its PostToolUse.
   const holder = digest([platform, event.session]);
+  // ADR-0417: this turn was wound up at the ceiling; the next turn starts unwound.
+  const wound = event.phase === 'stop' && state.wrap !== undefined;
+  if (event.phase === 'stop') state.wrap = undefined;
   if (event.phase === 'stop') {
     const released = releaseLock(root, holder);
     if (released.length) state.watched = [...new Set([...(state.watched ?? []), ...released])].slice(-10);
@@ -2181,7 +2236,7 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       const scope = platform !== 'cursor' && state.anchor === undefined && !state.successorOf && !handed?.context
         ? anchorOf(event.prompt ?? '', env) : null;
       if (scope) state.anchor = scope;
-      const anchored = scope ? message(languageOf(root, event.cwd, env), 'chat_scope', scope) : null;
+      const anchored = scope ? message(languageOf(root, event.cwd, env), 'chat_scope') : null;
       // Environment contract (ADR-0396): the project's roles, or a note to ask for them, once per session.
       const environments = !state.environed ? environmentContext(root, event.cwd, env) : null;
       state.environed = true;
@@ -2267,6 +2322,12 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
           if (successorCall(event, state.handoff)) return {};
           return {decision:'deny', reason:message(task?.language, 'handed_off_tool', record.name)};
         }
+      }
+      // ADR-0417: past the ceiling the turn has GRACE calls to wind up. The desktop mod's own calls
+      // (mcp__ccd_*, $.mcp.call runs PreToolUse) neither count nor stop.
+      if (state.wrap !== undefined && !/^mcp__ccd_/.test(event.name)) {
+        state.wrap += 1;
+        if (state.wrap > GRACE) return {decision:'deny', reason:message('en', 'wrap_deny', Math.round((state.context ?? 0) / 1000) + 'k tokens')};
       }
       // A push follows the GitHub rule of the repository it pushes (one project for every push of
       // the line); otherwise, and for every other gate, the session folder's project.
@@ -2394,6 +2455,10 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
     };
     if (!store || !task) {
       if (event.phase === 'stop' || event.phase === 'compact') measure();
+      if (wound) {
+        const handed = stopHandoff(root, store, task, event, state, workspace, options);
+        if (handed) return withNotice(handed, integrated);
+      }
       // Compaction of a chat without a task (revision 5): the same backup document, built without a
       // task, goes back in after the summary (SessionStart `compact`), so the requests stay verbatim.
       const backupName = sessionKey(event.session) + '.compact.md';

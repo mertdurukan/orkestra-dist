@@ -42,6 +42,8 @@ export function compactionPoint(root: string, platform: string): number | null {
 }
 export const decisionWindow = (root: string, platform: string, window: number) =>
   Math.min(window, compactionPoint(root, platform) ?? Infinity);
+// The quality ceiling: the handoff point whatever the cost, never past the platform's compaction.
+export const ceilingFor = (window: number, ceiling: number = DEFAULTS.ceiling) => Math.min(ceiling, Math.floor(window * WINDOW_SHARE));
 export const DOCUMENT_CHARS = 24000;
 
 // `turns` > 0: the platform's own turn cap for the headless successor (ADR-0358); only Claude Code has one here.
@@ -126,7 +128,7 @@ export function decideHandoff(input: {context: number; window: number; remaining
   const cold = !!input.cold, B = input.base ?? DEFAULTS.base, W = input.write ?? null;
   // The system prefix stays cached across sessions of one setup: a first call writes only the rest.
   const S = Math.max(0, Math.min(input.shared ?? DEFAULTS.shared, B, C));
-  const ceiling = Math.min(input.ceiling ?? DEFAULTS.ceiling, Math.floor(input.window * WINDOW_SHARE));
+  const ceiling = ceilingFor(input.window, input.ceiling);
   const continueUnits = N <= 0 || W === null ? 0 : (cold ? (C - S) * W + S + (N - 1) * C : N * C);
   const handoffUnits = N <= 0 || W === null ? 0 : (B - S) * W + S + (N - 1) * B;
   const result = (choice: Decision['choice'], reason: Decision['reason']): Decision =>

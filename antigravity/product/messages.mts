@@ -32,10 +32,11 @@ export const MESSAGES: Record<string, Record<string, Text>> = {
     question: () => 'Write lock: question turn; answer only, do not write files.',
     diagnosis: () => 'Diagnosis lock: a fault was reported; no fix (write, commit) before the root cause is verified with evidence. First state the hypothesis as an assumption, the expected observation and the check that could refute it; then test it with a command: reproduce, measure, read the log or run an experiment. Write once the evidence is in.',
     diagnosis_rule: () => 'Root cause first: a fault was reported in this turn. Evidence means a reproduction, a measurement, a log record or an experiment that could refute the hypothesis. The answer gives the root cause with that evidence, or else the open hypothesis and the data needed. Check the fix with a command; a bug fix comes with a test that fails on the old code and passes on the new one.',
-    chat_scope: arg => 'Chat scope (user\'s words): «' + arg + '». The scope is fixed. Before any solution, read the current state (code, output, record). A later info question: short answer, scope unchanged. Any other topic (a later request, something you notice): no work, no proposals; one line offering a new chat for it. Ambiguous request: one choice question, no assumption.',
+    // ADR-0418: it goes in with the very prompt it anchors, so it names that prompt instead of quoting it.
+    chat_scope: () => 'Chat scope: the request in this message, fixed. Before any solution, read the current state (code, output, record). Later info question: short answer, scope kept. Any other topic (a later request, something you notice): no work or proposals; one line offering a new chat. Ambiguous request: one choice question, no assumption.',
     compact_scope: arg => 'Chat scope (user\'s words): «' + arg + '». The summary above may list several requests; only this one is the chat\'s scope. Status answers and next steps cover only it; each other request gets one line offering a new chat for it, nothing more. The scope is fixed. Before any solution, read the current state (code, output, record).',
     // arg: the output language (`language`, tr|en); appended to the working rules as their last item.
-    reply_language: arg => '10. Write every reply to the user in ' + (arg === 'en' ? 'English' : 'Turkish') + ', whatever language the prompt, task, rules or tool output use'
+    reply_language: arg => '10. Reply to the user in ' + (arg === 'en' ? 'English' : 'Turkish') + ' whatever language the input uses'
       + (arg === 'en' ? '' : '; established technical terms (tenant, agent, commit, branch) may stay English') + '; quote tool output and code verbatim.',
     question_rule: () => 'Info question: answer directly in at most 5 sentences; no tables, status reports or broad scans; verify only the claims you state; detail only on request.',
     silent_error_rule: () => 'No silent errors: every catch writes the error to a durable record (log, event, state file); showing only a toast or swallowing the error is forbidden. Before an attempt that asks the user to act, dry-run the same call once yourself and read its result.',
@@ -81,7 +82,11 @@ export const MESSAGES: Record<string, Record<string, Text>> = {
       if (c.opened === 'requested') return 'This chat was handed off (context ' + k + '). A new session is opening: ' + c.name + '.' + commit + paste('If it does not open');
       if (c.opened === 'prefilled') return 'This chat was handed off (context ' + k + '). A new chat opened with the handoff text: press Enter to send it.' + commit + paste('If it did not open');
       return 'This chat was handed off: context ' + k + '; continuing here re-reads all of it on every call.' + commit + ' Open a new chat (' + c.name + ') and paste:\n\n' + c.prompt + resume; },
-    handed_off_tool: arg => 'This chat was handed off; tools do not run. Stop and remind the user of the new chat (' + arg + ').',
+    // ADR-0417: a turn that crossed the handoff ceiling winds up; after the grace its tools stop.
+    wrap_up: arg => { const c = JSON.parse(arg); return 'Context is ' + Math.round(c.context / 1000) + 'k tokens, past the handoff ceiling (' + Math.round(c.ceiling / 1000)
+      + 'k); every further call re-reads all of it. Within ' + c.grace + ' tool calls reach a safe point: commit, write down what is done and what is left, then end the turn. The chat is handed off to a new one at turn end.'; },
+    wrap_deny: arg => 'Context ceiling (' + arg + '): tools no longer run in this turn. End the turn now with what is done and what is left; the chat is handed off at turn end.',
+    handed_off_tool: arg =>'This chat was handed off; tools do not run. Stop and remind the user of the new chat (' + arg + ').',
     topic_taken: arg => { const c = JSON.parse(arg); return 'This topic (' + shownKey(c.key) + ') is open in another chat: ' + named(c) + ', last active ' + ago(c, false)
       + '. Your message was not sent to the model. Continue there; to continue here, write "continue here" in your message (the topic moves to this chat).'; },
     topic_similar: arg => { const c = JSON.parse(arg); return 'A similar topic may be open in another chat: ' + named(c) + ', last active ' + ago(c, false) + '. If it is the same work, continue there.'; },
