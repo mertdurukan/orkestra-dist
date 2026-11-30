@@ -1810,9 +1810,11 @@ function integrateTurn(root: string, found: {project: string} | null, holder: st
   // the work on its branch. A platform that sends no final answer keeps the earlier every-turn merge.
   const done = typeof event.message !== 'string' || awaited(event.message) === null;
   const result = endTurn(tree, settings, target, commitMessage, other => lockedBy(root, other, holder, now), done);
-  if (store && task && (result.commit !== 'off' && result.commit !== 'clean' || !['off', 'none', 'contained'].includes(result.merge)))
+  if (store && task && (result.commit !== 'off' && result.commit !== 'clean' || !['off', 'none', 'contained'].includes(result.merge)
+    || result.archived || result.archiveFailed))
     store.event(task.id, 'turn_integration', {commit: result.commit, merge: result.merge, branch: result.branch ?? null,
-      target: result.target ?? null, head: result.head ?? null, done, ...(result.reason ? {reason: result.reason} : {})});
+      target: result.target ?? null, head: result.head ?? null, done, ...(result.reason ? {reason: result.reason} : {}),
+      ...(result.archived ? {archived: result.archived} : {}), ...(result.archiveFailed ? {archive_failed: result.archiveFailed} : {})});
   const line = turnLine(result);
   return line ? {notice: line} : null;
 }

@@ -14,7 +14,8 @@ export type MergeState = 'off' | 'none' | 'contained' | 'fast_forward' | 'merged
 // synced: the default branch was first moved onto its upstream (ADR-0410); `healed` replaced local
 // commits whose every change the upstream already has.
 type Synced = {synced?: 'caught_up' | 'healed'; upstream?: string};
-export type TurnResult = {commit: CommitState; merge: MergeState; branch?: string; target?: string; head?: string; reason?: string} & Synced;
+export type TurnResult = {commit: CommitState; merge: MergeState; branch?: string; target?: string; head?: string; reason?: string;
+  archived?: string[]; archiveFailed?: string[]} & Synced;
 
 const run = (cwd: string, args: string[]) => {
   const result = spawnSync('git', args, {cwd, encoding: 'utf8', windowsHide: true, timeout: 30000});
@@ -165,6 +166,27 @@ export function mergeBranch(tree: string, target: string, lockedBy: (tree: strin
   return moved.state === 'ok' ? {state, ...sync} : {state: moved.state, reason: moved.reason, ...sync};
 }
 
+// Session branches (`claude/…`) whose tip the target already contains and that no work tree has
+// checked out move to refs/arsiv/birlesti/<branch> (ADR-0427): the commit stays reachable, the branch
+// list shows only open work. A session's branch stays while its work tree lives; it goes at a later
+// turn end, once the app has archived the session and removed the tree. Unmerged branches are kept.
+export function archiveMerged(tree: string, target: string): {archived: string[]; failed: string[]} {
+  const merged = run(tree, ['for-each-ref', '--merged=refs/heads/' + target, '--format=%(objectname) %(refname)', 'refs/heads/claude/']);
+  const list = run(tree, ['worktree', 'list', '--porcelain']);
+  const archived: string[] = [], failed: string[] = [];
+  if (!merged.ok || !list.ok) return {archived, failed: [merged.ok ? 'git worktree list' : 'git for-each-ref']};
+  const held = new Set(list.out.split('\n').filter(line => line.startsWith('branch ')).map(line => line.slice(7).trim()));
+  for (const line of merged.out.split('\n').filter(Boolean)) {
+    const [tip, ref] = line.split(' ');
+    if (held.has(ref)) continue;
+    const name = ref.slice('refs/heads/'.length);
+    const moved = run(tree, ['update-ref', '-m', 'orkestra: merged into ' + target, 'refs/arsiv/birlesti/' + name, tip, ''])
+      .ok && run(tree, ['update-ref', '-d', ref, tip]).ok;
+    (moved ? archived : failed).push(name);
+  }
+  return {archived, failed};
+}
+
 // done: the turn's answer leaves the user nothing (ADR-0411); only finished work is taken onto the
 // target, work still open stays committed on its branch. `defaultBranch`: the profile's default branch;
 // `merge: base_branch` takes the work onto the branch it was cut from instead.
@@ -189,6 +211,11 @@ export function endTurn(tree: string, settings: Integration, defaultBranch: stri
     result.merge = merged.state; result.reason = merged.reason ?? result.reason;
     if (merged.synced) { result.synced = merged.synced; result.upstream = merged.upstream; }
   }
+  if (settings.merge === 'default_branch') {
+    const swept = archiveMerged(tree, defaultBranch);
+    if (swept.archived.length) result.archived = swept.archived;
+    if (swept.failed.length) result.archiveFailed = swept.failed;
+  }
   return result;
 }
 
@@ -204,5 +231,7 @@ export function turnLine(result: TurnResult): string | null {
     diverged: `${result.target} dalına alınmadı: ${result.reason}`,
     busy: `${result.target} dalına alınmadı: ${result.reason}`, failed: result.target ? `${result.target} dalına alınamadı: ${result.reason}` : `iş dalda kaldı: ${result.reason}`};
   if (merge[result.merge]) parts.push(merge[result.merge]!);
+  if (result.archived?.length) parts.push(`${result.target} içindeki ${result.archived.length} oturum dalı refs/arsiv/birlesti altına taşındı`);
+  if (result.archiveFailed?.length) parts.push('dal arşivlenemedi: ' + result.archiveFailed.join(', '));
   return parts.length ? 'Orkestra tur sonu: ' + parts.join('; ') + '.' : null;
 }
