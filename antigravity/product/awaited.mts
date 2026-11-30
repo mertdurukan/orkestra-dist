@@ -20,6 +20,9 @@ const ASKS = [
 // An option line marked as the recommendation ("Önerim:", "(önerilen)", "Recommended").
 const RECOMMEND = /(?<!\p{L})(önerim|önerilen|tavsiyem)(?!\p{L})\s*[:)*]|\(\s*recommended\s*\)|\brecommended\s*:|\brecommendation\s*:/iu
 
+// The header of the user's steps block: `**Senden:**`, `Senden:`, `### Your part:`.
+const SENDEN = /^[\s>#*_-]*(senden|your part)[\s*_]*:[\s*_]*/iu
+
 const plain = (line: string) => line.replace(/^[\s>#*_-]*(\d+[.)]\s*)?/, '').replace(/[\s*_:.]*$/, '').replace(/[*_]/g, '').slice(0, 80)
 
 // What the answer leaves to the user, or null. A last line `Açık: <what is awaited>` counts; the rules
@@ -31,6 +34,10 @@ function awaited(answer: string): string | null {
   const lines = answer.replace(/```[\s\S]*?```/g, '').replace(/`[^`\n]*`/g, '').trim().split('\n')
   const open = /^[\s>*_]*Açık:[\s*_]*(.+?)[\s*_.]*$/.exec(lines.at(-1) ?? '')
   if (open) return open[1].slice(0, 80)
+  // The rules' closing block (KURALLAR.md 4, ADR-0428): a `Senden:` (English replies: `Your part:`) line,
+  // then the user's steps. It awaits them wherever it stands; the label is its first step.
+  const block = lines.findLastIndex(line => SENDEN.test(line))
+  if (block >= 0) return plain([lines[block].replace(SENDEN, ''), ...lines.slice(block + 1)].find(line => plain(line)) ?? '') || 'senden adım bekliyor'
   // The rules' decision format: numbered options, one of them (or a line after them) marking the
   // recommendation. It awaits a choice wherever it stands. Live 27.11.2026 the options sat above an
   // out-of-scope note, outside the closing paragraphs, and the band said archivable. The line after the

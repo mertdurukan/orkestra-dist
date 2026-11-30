@@ -1,6 +1,6 @@
 {
   "name": "orkestra-devir",
-  "version": "0.7.0+3b44e6744816",
+  "version": "0.7.0+f6fd6d543fe4",
   "description": "Orkestra bağlam devrinde yeni oturumu açar, eski oturumu arşivler (ADR-0374), işi başlattığı sohbetlerde süren sohbeti tur sonunda arşivler (ADR-0401) ve istemin üstünde sohbetin durum bandını gösterir; bant commit edilmemiş değişikliği tek tıkla bu dalda commit'ler (git, konu satırı tek küçük model çağrısıyla).",
   "types": "./types/index.d.ts"
 }
