@@ -139,7 +139,7 @@ async function handoff($: any, trigger: string) {
         if (!card || card.isError) card = await start('card', {}, 'own_initiative')
         if (!card.isError) {
           await log({ state: 'proposed', task_id: /\btask_[0-9a-z]{6,}\b/.exec(text(card))?.[0] })
-          $.ui.toast(`Orkestra: yeni oturum kartı hazır: ${request.name}. Karttan aç; bu sohbet sonra arşivlenir.`)
+          $.ui.toast(`Orkestra: ${request.name} bir sonraki mesajınla açılır; mesajın oraya taşınır (kart da hazır).`)
           return
         }
       }

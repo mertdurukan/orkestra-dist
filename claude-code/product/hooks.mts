@@ -17,7 +17,7 @@ import {approvalWord, digest, homeRoot, identifier, limitMode, present, readText
 import {branchMatches, loadProfile} from './policy.mts';
 import {calibration, ceilingFor, decideHandoff, decisionWindow, noteCompactions, handoffDirectory, handoffDocument, MARKER, noteBase, performHandoff, readRecord, remainingCalls,
   sessionKey, successorPrompt, writeRecord, type BaseSample, type HandoffRecord, type Launch} from './handoff.mts';
-import {openSuccessor, type Open} from './successor.mts';
+import {launchPrompt, openSuccessor, requestFile, type Open} from './successor.mts';
 import {endTurn, turnLine} from './integration.mts';
 import {awaited} from './awaited.mts';
 import {message} from './messages.mts';
@@ -1444,9 +1444,21 @@ const RESUME = /\b(?:burada devam|continue here)\b/i;
 // prompt, so a sentence that mentions it does not hand off. Picked from the slash menu it arrives as
 // `/orkestra:handoff` (revision 2).
 const MANUAL = /^\s*(?:\/(?:orkestra:)?)?(?:takeover|handoff)\s*$/i;
-function handedOff(language: unknown, record: Pick<HandoffRecord, 'name' | 'context' | 'opened' | 'archived' | 'commit'>, prompt: string) {
+// next: the desktop request was left at turn end, where the app refuses start_session (ADR-0421); the
+// user's next prompt opens the successor.
+function handedOff(language: unknown, record: Pick<HandoffRecord, 'name' | 'context' | 'opened' | 'archived' | 'commit'>, prompt: string, next = false) {
   return message(language, 'handed_off', JSON.stringify({name: record.name, context: record.context, prompt,
-    opened: record.opened, archived: record.archived, commit: record.commit}));
+    opened: record.opened, archived: record.archived, commit: record.commit, next}));
+}
+// ADR-0421: the prompt refused in a handed-off desktop chat goes to the successor the mod opens right after.
+function carryPrompt(root: string, session: string, record: HandoffRecord, key: string, prompt: string) {
+  if (record.opened !== 'requested' || !prompt.trim()) return;
+  try {
+    const file = requestFile(root, session);
+    if (!existsSync(file)) return;
+    const request = JSON.parse(readFileSync(file, 'utf8'));
+    writeFileSync(file, JSON.stringify({...request, prompt: launchPrompt(successorPrompt(record, key, prompt))}, null, 2));
+  } catch { /* the paste text in the refusal still carries the prompt */ }
 }
 // The successor opener (ADR-0374) with what the platform tells about the surface.
 const opener = (options: Options, state: HookState, env: Bag, cwd?: string) =>
@@ -1491,7 +1503,7 @@ function stopHandoff(root: string, store: Store | null, task: Bag | null, event:
   if (done.record.launch === 'started') return {};
   // Cursor and Antigravity show no Stop message to the user: the paste text comes with the refusal of
   // the next prompt (Antigravity PreInvocation, revision 7), before any model call.
-  return {notice: handedOff(task?.language, done.record, done.record.prompt)};
+  return {notice: handedOff(task?.language, done.record, done.record.prompt, true)};
 }
 // ADR-0417: the handoff point is checked after every tool call, not only at turn end. Live 29.11.2026
 // one turn ran 261 calls from 72k to 537k (45.5M tokens read past the 400k ceiling) before its first Stop.
@@ -1571,7 +1583,10 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
     if (state.handoff) {
       const record = readRecord(directories, state.handoff);
       if (record?.old_session === 'archived') {
-        if (!RESUME.test(prompt)) return {block: true, reason: handedOff(language(record.task), record, successorPrompt(record, state.handoff, prompt))};
+        if (!RESUME.test(prompt)) {
+          carryPrompt(root, event.session, record, state.handoff, prompt);
+          return {block: true, reason: handedOff(language(record.task), record, successorPrompt(record, state.handoff, prompt))};
+        }
         record.old_session = 'resumed';
         state.stay = true;
         writeRecord(record, state.handoff);
