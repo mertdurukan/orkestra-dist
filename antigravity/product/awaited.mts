@@ -16,6 +16,9 @@ const ASKS = [
   /\b(up|over) to you\b/i, /\bon your (side|end)\b/i, /\byazman yeterli\b/iu,
   // Live 29.11.2026: "Yapıştırmadan önce senin teyidin gerekenler" and "izin vermen gerekiyor" showed archivable.
   /\b(teyid|teyit)\p{L}*\s+gerek(?!m[eiı])/iu, /\p{L}(m[ae]n|m[ae]n[ıi]z)\s+gerek(?!m[eiı])/iu,
+  // An offer awaits its yes (live 30.11.2026: "İstersen bu iki kontrolü şimdi yapayım." showed archivable).
+  /(?<!\p{L})[İIiı]sterse(n|niz)(?!\p{L})/u, /(?<!\p{L})[İIiı]ster mis(in|iniz)(?!\p{L})/u, /\p{L}(ayım|eyim)\s+m[ıi](?!\p{L})/iu,
+  /\b(shall|should) I\b/i, /\b(want|would you like) me to\b/i,
 ]
 // An option line marked as the recommendation ("Önerim:", "(önerilen)", "Recommended").
 const RECOMMEND = /(?<!\p{L})(önerim|önerilen|tavsiyem)(?!\p{L})\s*[:)*]|\(\s*recommended\s*\)|\brecommended\s*:|\brecommendation\s*:/iu
