@@ -327,8 +327,6 @@ export function diagnosisTurn(prompt: unknown) {
   if (FIX.test(text)) return true;
   return !sentences(text).some(part => RECORD.test(part) && (workRequest(part) || politeRequest(part)));
 }
-// A command that observes nothing (navigation, echo) is no evidence for a root cause.
-const NO_EVIDENCE = /^\s*(?:cd|pwd|ls|dir|echo|clear|cls|git\s+status)\b[^;&|]*$/i;
 // The user explicitly asks for a settings change in this turn.
 export function settingsRequest(prompt: unknown) {
   return typeof prompt === 'string' && /(^|[^\p{L}])(ayar|settings?|profil|izin|configur|yapılandır)/iu.test(prompt);
@@ -1365,8 +1363,8 @@ export function scopeRefusal(language: unknown, task: Bag | null, detail: string
   if (!task?.platform || !task?.project) return text;
   return text + '\n' + message(language, 'finding', `${taskPrefix(task)} finding add ${task.short || task.id} --title "<...>" --note "<...>"`);
 }
-export type Context = {profile: Bag; task: Bag | null; question: boolean; workspace: string; root?: string;
-  approved?: boolean; settings?: boolean; diagnose?: boolean; lockedBy?: string | null; loop?: boolean; budget?: string | null;
+export type Context = {profile: Bag; task: Bag | null; workspace: string; root?: string;
+  approved?: boolean; settings?: boolean; lockedBy?: string | null; loop?: boolean; budget?: string | null;
   model?: {key: string; arg: string} | null};
 // While a task is paused only reads and the V11 CLI's own status commands run; resume needs the user's word.
 // Anchored and without shell metacharacters, so a compound command cannot ride on it. Recording a
@@ -1400,8 +1398,6 @@ export function gate(event: HookEvent, context: Context): Outcome {
   if (event.tool === 'shell' && event.command) { const code = shellCode(event.command, event.cwd); if (code) return deny('shell_code', code); }
   if (writes(event)) {
     if (context.task?.phase === 'analysis') return deny('analysis');
-    if (context.question) return deny('question');
-    if (context.diagnose) return deny('diagnosis');
     if (!inScope(event, context.task?.scope ?? [], context.workspace))
       return {decision:'deny', reason:scopeRefusal(language, context.task, (context.task?.scope ?? []).join(', '))};
     // Claude Code can move to its own worktree; Cursor and Antigravity work in the workspace folder (ADR-0378).
@@ -1928,9 +1924,8 @@ type HookState = {question: boolean; approved: boolean; settings: boolean; promp
   // ADR-0377: the first meaningful prompt was recorded, last liveness write, files and chats already
   // checked or reported, the chat title as label, the predecessor's topics taken over.
   topicFirst?: boolean; topicAt?: number; topicFiles?: string[]; topicWarned?: string[]; topicLabel?: string; topicInherited?: boolean;
-  // ADR-0381: this turn's prompt reports a fault; an observing command ran since (reproduction,
-  // measurement, log, experiment).
-  diagnose?: boolean; evidence?: boolean;
+  // ADR-0381: this turn's prompt reports a fault.
+  diagnose?: boolean;
   // The working rules (ADR-0383) are in this session's context.
   ruled?: boolean;
   // ADR-0395: the chat scope anchor, the first meaningful prompt clipped.
@@ -1959,10 +1954,10 @@ function turn(state: HookState, prompt: string, now: number) {
   state.calls = 0; state.idle = 0; state.turnStart = now; state.reported = []; state.searched = undefined;
   // The loop gate holds within a turn only (ADR-0358 revision 1): a user who changed something outside
   // the tree (a stored credential) and asks for a retry gets it. An automated message keeps them.
-  // A fault report locks writes until evidence (ADR-0381); an automated message keeps the turn's state.
+  // A fault report brings the root-cause note (ADR-0381, no lock: ADR-0422); an automated message keeps the turn's state.
   if (!AUTOMATED_PROMPT.test(prompt.trim())) {
     state.failures = {};
-    state.diagnose = diagnosisTurn(prompt) || undefined; state.evidence = undefined;
+    state.diagnose = diagnosisTurn(prompt) || undefined;
   }
 }
 
@@ -2355,8 +2350,8 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       const owners = [...new Set((places ?? []).map(place => findProject(root, place.repo, env)?.project ?? project))];
       const owner = owners.length === 1 && owners[0] !== project ? owners[0] : null;
       const profile = owner ? {...base, policy: {...base.policy, github: loadProfile(root, owner).policy?.github}} : base;
-      const context: Context = {profile, task, question: state.question, workspace, root,
-        approved: state.approved, settings: state.settings, diagnose: !!state.diagnose && !state.evidence,
+      const context: Context = {profile, task, workspace, root,
+        approved: state.approved, settings: state.settings,
         model: modelRefusal(event, profile.policy)};
       // Loop budget (ADR-0358): every call counts; a crossing is recorded once per gate and turn; an
       // enforced gate denies the rest of the turn, the token cap pauses the task.
@@ -2419,8 +2414,6 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
     }
     if ((event.phase === 'post' || event.phase === 'failed') && event.tool === 'shell' && event.command) {
       const command = event.command.trim();
-      // A command that ran, passing or failing, is an observation (ADR-0381); its exit code is not needed.
-      if (state.diagnose && !NO_EVIDENCE.test(command)) state.evidence = true;
       if (event.exitCode === undefined && platform === 'antigravity') {
         event.exitCode = antigravityExit(event.transcript, event.step);
         // Unknown yet: no receipt now (never a false green); resolved on the session's next event.

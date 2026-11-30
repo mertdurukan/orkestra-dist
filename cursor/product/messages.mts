@@ -30,8 +30,6 @@ export const MESSAGES: Record<string, Record<string, Text>> = {
   en: {
     deletion: () => 'Deletion guard: mass or irreversible deletion blocked; the user runs such a command personally if needed.',
     analysis: () => 'Write lock: stage 1 (analysis); writes and commits come after plan approval ("approve", "onay", "yap", "devam"). Build the desired state in this stage: platforms/docs/istenen-durum.md (D0-D7).',
-    question: () => 'Write lock: question turn; answer only, do not write files.',
-    diagnosis: () => 'Diagnosis lock: a fault was reported; no fix (write, commit) before the root cause is verified with evidence. First state the hypothesis as an assumption, the expected observation and the check that could refute it; then test it with a command: reproduce, measure, read the log or run an experiment. Write once the evidence is in.',
     diagnosis_rule: () => 'Root cause first: a fault was reported in this turn. Evidence means a reproduction, a measurement, a log record or an experiment that could refute the hypothesis. The answer gives the root cause with that evidence, or else the open hypothesis and the data needed. Check the fix with a command; a bug fix comes with a test that fails on the old code and passes on the new one.',
     // ADR-0418: it goes in with the very prompt it anchors, so it names that prompt instead of quoting it.
     chat_scope: () => 'Chat scope: the request in this message, fixed. Before any solution, read the current state (code, output, record). Later info question: short answer, scope kept. Any other topic (a later request, something you notice): no work or proposals; one line offering a new chat. Ambiguous request: one choice question, no assumption.',
