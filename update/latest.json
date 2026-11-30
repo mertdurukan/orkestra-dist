@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "stamp": "20616a5f786f",
-  "published": "2026-11-29T20:35:59Z",
+  "stamp": "0b1670639369",
+  "published": "2026-11-30T06:01:57Z",
   "product": {
     "awaited.mts": "90e50313833080b5d77d411884eaa84d6d2dcf01d2d0cea674d4b6e910f3e29d",
     "cli.mts": "7f417bef940e270f2ad768223911e4952565b8dd554c2298cd53c02a97015e0c",
@@ -14,16 +14,16 @@
     "execution.mts": "fcefe30d4cbdf2e07d0f1fb3915c1d90a2c737ebcf96ffa89335a0fd99aea157",
     "fsutil.mts": "8c7b5f52f8795e239190a4b54ef656791cea2049cc42fc25980b2bfe5f2242d0",
     "git-local.mts": "ebbb8fc71983f9cc5b288e295b0662ffe4655cad6f0a79c38078b9880111aff5",
-    "handoff.mts": "31ad56626757b5e836a0201058de53ae54b8a8a5da793e367936c10e6670ba59",
+    "handoff.mts": "c8c1f313c123fb31dd714a25cd64a21b552c309965a8f87bd62b1dc160b32823",
     "health.mts": "c613ea214c77fa9aba76fe0937970f1aadaf08dd42955c8a38281644bbd9566f",
     "hook-server.mts": "4f14ec2e4d939cb77f3e25723ddad7d2cba1660605dd835d3f1428ea08010872",
-    "hooks.mts": "c5c7a68ddc7ad8885aa36a0a2da2cb8fc5f1523390dcb45328636656f44f3fd6",
+    "hooks.mts": "3c7062e1ec42d143853bc8a6e43d97bd3a7a879500b540d6fa285392a478bebe",
     "integration.mts": "d47b1d82a74816b878a568dfc2a8ad087ba680b55f4cb894fd12cc176cf8618f",
-    "KURALLAR.md": "a561e00dd12663a7473cf72c2e2f35c45e555500c26f668f3b992f35e4d2a8e6",
+    "KURALLAR.md": "1b2232c49b692b753eaf88aa1188d973c230d72a4f552eb2ee25416081c48c43",
     "lean.mts": "1e0fc45ae21bffe05c197c9cfa1b3f1a5d6d33d3ebd22256544f7e82b515ca93",
     "location.mts": "43ba99df62bc92cec513f9fcbba125c89a1f77b7c5ed27578da86eefba4a7873",
     "mcp.mts": "7510cd37541a81d5c24678ac1ab0ef0f15a0bab49174499a529fafd7aa28f0a6",
-    "messages.mts": "5f5d939f5be7eed5ba8ced8db49c7120ba319533b5381c8139b1efd35d8c94e2",
+    "messages.mts": "c0066205bf5b2ec6485c5c43f29daa1cad0620ce5f3344854fdcdec0120d5683",
     "migrate.mts": "9c608792c2eacbe56dd381601d0c5d0c3439b1cf2f246192454a35b37610d360",
     "model-guard.mts": "96a345e9826ddf0afd0d5890bc68842b773feb9494fcd37fa8e68180bbaf9566",
     "models.json": "79100e53a00633d861783af044b25671aa7e1f90ee51dfad86d505aeabc1eba4",
@@ -120,8 +120,8 @@
   },
   "packages": {
     "claude-code": {
-      ".claude-plugin/marketplace.json": "be5550986b5e6f59824a0611a2775bda1b2e8bc79398bb61962aa9696a5c6e6a",
-      ".claude-plugin/plugin.json": "613ecc4b2609d4a01b884c6d6cc773640b2cc985b30dc90f7d05eabe7a771f57",
+      ".claude-plugin/marketplace.json": "badaeff8f1aae9a1928d023572ac8e99318c15415da3fe79b30edc17c3555e0e",
+      ".claude-plugin/plugin.json": "da89cde8650f7a4eeed3125816cd7d067a88a56514756b5442e17ed296b551a3",
       "commands/handoff.md": "612ccdd8f37b183b4ed0d8507245b8e769f32cbacf4f9197a631891942b02d70",
       "commands/neredeyiz.md": "8bae8a1186aa75c7b77220ae35a104ac72eb3c99958a89f73a5a6ffb36769b6e",
       "commands/saglik.md": "bb754037de69f5abd0f1b66e9e985b5a9eed914bc6198830e4f4f5d0fb662203",
@@ -161,7 +161,7 @@
       "LICENSE": "c0efa1a90538210e7c6036221b9dc4b2d1db710101f6ffc58dbfefe7b601c57a",
       "probe.mjs": "88574ea7bd11a8f4e3b1dfef3be55ae657380fb0e8b1b9a0e39f88b179dac1f3",
       "README.md": "8a5fb1193e51159c95837590416e6d85d821225756226fb27e64bf40a0104030",
-      "rules/orkestra.mdc": "0a0f5e190cc77a4901a2b10920610bffdd6585a86105d82e7c319aaf9582b7ba",
+      "rules/orkestra.mdc": "0fee0d2b5fb72dbfd084e9935002f31b551e9b057e912fe47a14e7177c5fe8d0",
       "runtime.mjs": "8b51e615ebd520ec2e86c4263dba114c4209a1a693d8c6a2b32deca7a35de686",
       "schemas/orchestrator.schema.json": "a28bc70f1339ede98c425677cf10c5abf5b86d3090ab7ed21fa12b837c8c06fc",
       "selection.mjs": "607cd11f4fec803dab9bea5f97006529746d7aef30a4c88c906b14ddd9f2c94f"
@@ -185,7 +185,7 @@
       "selection.mjs": "607cd11f4fec803dab9bea5f97006529746d7aef30a4c88c906b14ddd9f2c94f"
     }
   },
-  "commit": "e1f1a1a9d246be08256aa8e5bad78d53d87fa3eb",
+  "commit": "29b169af7dd2dd0921071c17a6ffc18c0103dfb2",
   "source": "claude-code",
-  "signature": "gps0sIxdByaEb9LjcdzQqiZn7aqhYDp1KYhh9mXPkAlBjjTnX6aA7/ZmWengnf/G4zCedmrCIzi5iXb0XaqsDw=="
+  "signature": "QRAWKtK6CJhwOpQVg9nFIxjq7/NMSIwXxIvo/voJx4r3ownzXJiHxi1jcIGa5x+/Gk4tpMfVwLJZP/Xwhbh+Ag=="
 }
