@@ -1,9 +1,9 @@
 {
   "format": 1,
-  "stamp": "557ee177bed5",
-  "published": "2026-11-30T20:27:00Z",
+  "stamp": "6bf2746d612e",
+  "published": "2026-11-30T20:39:49Z",
   "product": {
-    "awaited.mts": "f9fbd0afeb8067702e38a63397e47fa29409ffe8fa197abf84b6ded057dbe0a3",
+    "awaited.mts": "7b27e3a43e390e79ddc4f1242a952e7138631ed0010a38d403098e5e6d858c38",
     "cli.mts": "7f417bef940e270f2ad768223911e4952565b8dd554c2298cd53c02a97015e0c",
     "config-messages.mts": "93e03bf184b5d844a5832823a7b4c1c0c6f9dbca3c19b4fbd1a722e944d60b0b",
     "config-sync.mts": "08ab7bba52295507d3f39556a01854556927fff9b040e2ae667081e3dbd07ee1",
@@ -19,7 +19,7 @@
     "hook-server.mts": "51aa5174a528aa84b5f39913024793d61b0b64e003ebfc33ab164b3ce6ca671f",
     "hooks.mts": "0050b57d1500145d1e382b036e180a02ccca5fff1a151b159add51b3d8770a6a",
     "integration.mts": "8b72212bef05ddb2851346eeaee9d52a0518cab49c68f53948563a87e9a9d9d8",
-    "KURALLAR.md": "367ab8bb7c4fef776ab951e80bd8c43e0b1161ddb894e468ac6376c430456a55",
+    "KURALLAR.md": "510a39693a71b89a97866ebb12b0d57f0d62772454139d6f1b1ce9ce5b90a985",
     "lean.mts": "1e0fc45ae21bffe05c197c9cfa1b3f1a5d6d33d3ebd22256544f7e82b515ca93",
     "location.mts": "43ba99df62bc92cec513f9fcbba125c89a1f77b7c5ed27578da86eefba4a7873",
     "mcp.mts": "7510cd37541a81d5c24678ac1ab0ef0f15a0bab49174499a529fafd7aa28f0a6",
@@ -120,8 +120,8 @@
   },
   "packages": {
     "claude-code": {
-      ".claude-plugin/marketplace.json": "79e3f61d5e3cb4319176877c221bdcc6998590ce7ac756f8fa2adf9385f7effb",
-      ".claude-plugin/plugin.json": "6572e7a4e2167df264296e62c574aae94619b8f4f333fdb8a16095df632daf27",
+      ".claude-plugin/marketplace.json": "4a77eec93900e25badbe6372e30aaeca5cc54315edf4c3d353b5e8ee8ea8f946",
+      ".claude-plugin/plugin.json": "adf5dc6de382d5717a134cce43de64916866732d2686d8e18284821f475a5de8",
       "commands/handoff.md": "612ccdd8f37b183b4ed0d8507245b8e769f32cbacf4f9197a631891942b02d70",
       "commands/neredeyiz.md": "8bae8a1186aa75c7b77220ae35a104ac72eb3c99958a89f73a5a6ffb36769b6e",
       "commands/saglik.md": "bb754037de69f5abd0f1b66e9e985b5a9eed914bc6198830e4f4f5d0fb662203",
@@ -136,10 +136,10 @@
       "launcher.mjs": "1f777256f95f297ed6220970894cf8b60625bde2c2f3f430a0e8c2ccb84f5727",
       "launcher.py": "0881aba70741f8a9211306362b99e5a9bb1007fdc81ee2c11d8bf1f63fce3c9b",
       "LICENSE": "c0efa1a90538210e7c6036221b9dc4b2d1db710101f6ffc58dbfefe7b601c57a",
-      "mods/orkestra-devir/.claude-plugin/plugin.json": "d5bfeadced1f75ea7e082ceaa765c8d355f1838af49ad4560e866ffbc225493d",
+      "mods/orkestra-devir/.claude-plugin/plugin.json": "abb9bc0abff8c2b7f903c290c7108fb1f716da155f4cb94c802a13ff6b0e66c2",
       "mods/orkestra-devir/band.test.ts": "8eea558ef3e24c280933bc5b6ff0c6bfce277813f91227e47a49f471e4e459fc",
       "mods/orkestra-devir/hooks/hooks.json": "c835c92d8e1159d20a40ca78ad654da7433942c3694ffeda0b376b0c4dfd52cf",
-      "mods/orkestra-devir/hooks/register.ts": "d47394d281f40c45e549e1c9e381db888f83c085fea7138e1988e2f88487ea71",
+      "mods/orkestra-devir/hooks/register.ts": "0aa492f8b51169746e9eac25cf03cc533e8e46936432e5873112e10184b67ff8",
       "mods/orkestra-devir/types/index.d.ts": "b417ed2471adda473ae1a16c40ebc9931695296993af02082a820e2fa40dedc4",
       "probe.mjs": "88574ea7bd11a8f4e3b1dfef3be55ae657380fb0e8b1b9a0e39f88b179dac1f3",
       "README.md": "4a299cde13628223327bed279379d8338c155ff2ec11a8fcda382af1b9f0ff75",
@@ -161,7 +161,7 @@
       "LICENSE": "c0efa1a90538210e7c6036221b9dc4b2d1db710101f6ffc58dbfefe7b601c57a",
       "probe.mjs": "88574ea7bd11a8f4e3b1dfef3be55ae657380fb0e8b1b9a0e39f88b179dac1f3",
       "README.md": "8a5fb1193e51159c95837590416e6d85d821225756226fb27e64bf40a0104030",
-      "rules/orkestra.mdc": "f2abcc5ce6613c89aa44af346146a65cf537afcbe0449c2d22faa059d61e723a",
+      "rules/orkestra.mdc": "4c3186af9557454d5192e8e22033c64486ecfb5334905e2e3586cc04ad0dc4bd",
       "runtime.mjs": "8b51e615ebd520ec2e86c4263dba114c4209a1a693d8c6a2b32deca7a35de686",
       "schemas/orchestrator.schema.json": "a28bc70f1339ede98c425677cf10c5abf5b86d3090ab7ed21fa12b837c8c06fc",
       "selection.mjs": "607cd11f4fec803dab9bea5f97006529746d7aef30a4c88c906b14ddd9f2c94f"
@@ -185,7 +185,7 @@
       "selection.mjs": "607cd11f4fec803dab9bea5f97006529746d7aef30a4c88c906b14ddd9f2c94f"
     }
   },
-  "commit": "4fd0f47424dd57d10ddc2addf2985be9b75807dc",
+  "commit": "c8e85e3619a11ad93877b2bebc358a46559b4d85",
   "source": "claude-code",
-  "signature": "Gb7AUuRF+6AXWYWZcfPauZzlo8+kLKp4oQ0AKMWnYMT0kxbLbrJudomu9lFGB7s0q87/TylT4BqrTyT3RQmGDg=="
+  "signature": "pT5WwPvscmcry4FF2XWFE9fT2FftsvjObC04lzo/ssR/EyPAaGMWUFm8tlhX+JeQcFCgzUc1eo7vK4ItBN5NDQ=="
 }
