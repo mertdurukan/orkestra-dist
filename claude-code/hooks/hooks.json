@@ -119,7 +119,7 @@
           {
             "type": "command",
             "command": "node",
-            "async": true,
+            "timeout": 30,
             "args": [
               "${CLAUDE_PLUGIN_ROOT}/entry.mjs",
               "hook-server.mts",
