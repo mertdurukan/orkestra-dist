@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "stamp": "53d0ab686f42",
-  "published": "2026-11-30T11:35:27Z",
+  "stamp": "7c53390982f9",
+  "published": "2026-11-30T17:43:03Z",
   "product": {
     "awaited.mts": "90e50313833080b5d77d411884eaa84d6d2dcf01d2d0cea674d4b6e910f3e29d",
     "cli.mts": "7f417bef940e270f2ad768223911e4952565b8dd554c2298cd53c02a97015e0c",
@@ -16,8 +16,8 @@
     "git-local.mts": "ebbb8fc71983f9cc5b288e295b0662ffe4655cad6f0a79c38078b9880111aff5",
     "handoff.mts": "e7cac66e6207003cf6405801b633832a45eff2ae12448da09b8778ff2fd8d3e4",
     "health.mts": "c613ea214c77fa9aba76fe0937970f1aadaf08dd42955c8a38281644bbd9566f",
-    "hook-server.mts": "4f14ec2e4d939cb77f3e25723ddad7d2cba1660605dd835d3f1428ea08010872",
-    "hooks.mts": "7a555c4aa748cd10e3c8c524770f54d251703fd8e0044231f53fa21d3ccaba70",
+    "hook-server.mts": "51aa5174a528aa84b5f39913024793d61b0b64e003ebfc33ab164b3ce6ca671f",
+    "hooks.mts": "9cf6ba98178a8b20920fa1479becb60677d1c6d0ced14cbcba5061dd9a209d2a",
     "integration.mts": "d47b1d82a74816b878a568dfc2a8ad087ba680b55f4cb894fd12cc176cf8618f",
     "KURALLAR.md": "51e9f8bbb33fbe2b68916d0d2cdc1aad96b8590e4fe164db53395bc3fd3187f0",
     "lean.mts": "1e0fc45ae21bffe05c197c9cfa1b3f1a5d6d33d3ebd22256544f7e82b515ca93",
@@ -36,7 +36,7 @@
     "settings-ui.mts": "156ec4f963591d4646e160ade3350311e8ace21fbc64dc7525af036530eef0eb",
     "state.mts": "b4d061db6af0a8f3f12de863dab031ec8da36d22223d700560ec32b5ab4a38e2",
     "successor.mts": "f103df93df8c2f1c5de5f08c51f491b953cd0b2e5e2dfabf2b9ebfe1194140a4",
-    "topics.mts": "0fa6c61dd156db35b936797903f4b99161b4f0455a94ec4858ecc3583d550c99",
+    "topics.mts": "6aa0d1793c0f11458552e0e3b579611e97f38b41ec5408e2b7e34bf041909ae9",
     "updater.mts": "cab10dfe6675caf41c7a6c0e6ad1623a41c16e755aacac03989c81dc50377f5e",
     "vendor/yaml/dist/compose/compose-collection.js": "a7db11a1a7987d6412df8adbbb85ccd4370171f82265703b2b6af2d13c45d646",
     "vendor/yaml/dist/compose/compose-doc.js": "0f388537747b5c1a241639413f17fc2b5f831451b5017d6902e46db6842a5fe4",
@@ -120,8 +120,8 @@
   },
   "packages": {
     "claude-code": {
-      ".claude-plugin/marketplace.json": "08f4d1080b10aa882cecd4fd9f99ac8e4a717ad19ab2b98916511faf21419161",
-      ".claude-plugin/plugin.json": "99c6db06689869fb1c0812b6b368212994fb5307c588235562baa3cc224b817c",
+      ".claude-plugin/marketplace.json": "be24b2a1aad7c5a8c9a90d2e4a37f011f8e1c2c9b442081693c2fe5ad5cf66cc",
+      ".claude-plugin/plugin.json": "ea1a038fe83c96babb187261fc8bcb67f84ff2c9c9c8591d6aea54bb5e9fffab",
       "commands/handoff.md": "612ccdd8f37b183b4ed0d8507245b8e769f32cbacf4f9197a631891942b02d70",
       "commands/neredeyiz.md": "8bae8a1186aa75c7b77220ae35a104ac72eb3c99958a89f73a5a6ffb36769b6e",
       "commands/saglik.md": "bb754037de69f5abd0f1b66e9e985b5a9eed914bc6198830e4f4f5d0fb662203",
@@ -132,7 +132,7 @@
       "docs/tasima.md": "9f5e0bb2b7aa0d1a73e9eb323bd929b02d1509a1146b3c38fbbe4327f2d2747c",
       "entry.mjs": "df56fe45cc9097eb45e44af0b2b7823d82a1e554f5f741677a1c7ba2669f36df",
       "examples/orchestrator.example.yaml": "64f69c7363700918c0043fce0f36cea4ad3e14382c11352c111052887f89969e",
-      "hooks/hooks.json": "653a7196a7e5c7a9ac246d6ab8f94695c696fe7c350a46337551d6b172cc288e",
+      "hooks/hooks.json": "ca25e949cc54d7c50d671f8d560e08ade0322ce8a22ec6728d1924a320591ea9",
       "launcher.mjs": "1f777256f95f297ed6220970894cf8b60625bde2c2f3f430a0e8c2ccb84f5727",
       "launcher.py": "0881aba70741f8a9211306362b99e5a9bb1007fdc81ee2c11d8bf1f63fce3c9b",
       "LICENSE": "c0efa1a90538210e7c6036221b9dc4b2d1db710101f6ffc58dbfefe7b601c57a",
@@ -185,7 +185,7 @@
       "selection.mjs": "607cd11f4fec803dab9bea5f97006529746d7aef30a4c88c906b14ddd9f2c94f"
     }
   },
-  "commit": "d8cd4a38759f20ba7f7f3b90add736ec75cc53f8",
+  "commit": "af7e187f41d4ecf8e630bcc1317f2b27bed99a67",
   "source": "claude-code",
-  "signature": "B4Af0W2cDkZUg/EUvUx8iI9XpXURrZ/rcEMRPdRUmvkFw+lKbFhXQ9PpDQ3bJvlY/P1Tid4qi/Pouk48dV8jBw=="
+  "signature": "3NTkycjai1NnaqL3Wp9z3KONtvihuHz4JwNrsRW5NX9wsMqHiB8PjyoEXd5AD2cp4g0rhrFvGrlCRj+XFogVAw=="
 }
