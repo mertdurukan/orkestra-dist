@@ -1543,10 +1543,14 @@ function windUp(platform: string, eventName: string, raw: Bag, options: Options)
 }
 // The two calls a handed-off desktop chat still makes (ADR-0374): the successor's start, carrying
 // this handoff's key in its prompt, and the archive of the chat itself.
+const MOD_READS = new Set(['mcp__ccd_window__get_window_layout', 'mcp__ccd_session_mgmt__get_session', 'mcp__ccd_session_mgmt__list_sessions']);
 export function successorCall(event: Pick<HookEvent, 'name' | 'args'>, key: string) {
   if (event.name === 'mcp__ccd_session__start_session') return MARKER.exec(String(event.args?.prompt ?? ''))?.[1] === key;
   if (event.name === 'mcp__ccd_session_mgmt__archive_session') return event.args?.session_id === 'self';
-  return false;
+  // The archive's lifecycle (ADR-0419): detach the successor (never this chat), read the layout, this
+  // chat's state and its family. Refused, the successor stayed a side session and the archive did not hold.
+  if (event.name === 'mcp__ccd_session_mgmt__detach_session') return !!event.args?.session_id && event.args.session_id !== 'self';
+  return MOD_READS.has(event.name);
 }
 // Where this chat's handoff records may be: the project store, then root `state/handoffs/<platform>`.
 const recordDirectories = (root: string, platform: string, store: Store | null) =>

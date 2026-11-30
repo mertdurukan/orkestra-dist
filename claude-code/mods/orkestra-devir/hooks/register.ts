@@ -77,6 +77,17 @@ async function handoff($: any, trigger: string) {
         await archive($, request, log)
         return
       }
+      // The app answered "archiving" but the chat is back in the list (ADR-0419; live 30.11.2026 the
+      // undetached successor's notes reopened it): the app's own state decides, tried again at most RETRIES times.
+      if (prior.state === 'archived') {
+        if (trigger !== 'turn' && trigger !== 'timer') return
+        const again = (prior as { rearchived?: number }).rearchived ?? 0
+        if (again >= RETRIES || (await archivedNow($)) !== false) return
+        entry = prior
+        await log({ rearchived: again + 1 })
+        await archive($, request, log)
+        return
+      }
       if (prior.state === 'proposed') {
         // A card the user clicked opened the successor: its prompt hook wrote its key to the record.
         entry = prior
@@ -201,6 +212,12 @@ async function archive($: any, request: Request, log: (extra: object) => Promise
 async function onScreen($: any) {
   const layout = await call($, 'ccd_window', 'get_window_layout', {})
   try { return !layout.isError && JSON.parse(text(layout)).this_session?.on_screen === true } catch { return false }
+}
+
+// Whether the app lists this chat as archived; undefined when it does not say.
+async function archivedNow($: any): Promise<boolean | undefined> {
+  const self = await call($, 'ccd_session_mgmt', 'get_session', { session_id: 'self' })
+  try { const value = !self.isError && JSON.parse(text(self)).isArchived; return typeof value === 'boolean' ? value : undefined } catch { return undefined }
 }
 
 async function recorded($: any, request: Request): Promise<{ detached?: boolean; successor_id?: string }> {

@@ -28,6 +28,8 @@ type World ={
   onScreen?: boolean
   // The direct start's answer names this session id; `detached` collects detach_session's targets.
   startedId?: string; detached?: string[]
+  // `get_session` self's `isArchived` (unset: the app does not say).
+  isArchived?: boolean
   // The transcript's newest rows, as `$.session.messages` returns them.
   messages?: { role: 'user' | 'assistant'; text: string; toolUses: object[] }[]
 }
@@ -84,7 +86,7 @@ function engine(on: any, world: World) {
     if (e.tool === 'archive_session' && world.refuseArchive) return { value: { isError: true, content: [{ type: 'text', text: world.refuseArchive }] } }
     if (e.tool === 'get_window_layout' && world.onScreen !== undefined)
       return { value: { content: [{ type: 'text', text: JSON.stringify({ this_session: { on_screen: world.onScreen } }) }] } }
-    if (e.tool === 'get_session') return { value: { content: [{ type: 'text', text: JSON.stringify({ sessionId: 'local_self' }) }] } }
+    if (e.tool === 'get_session') return { value: { content: [{ type: 'text', text: JSON.stringify({ sessionId: 'local_self', isArchived: world.isArchived }) }] } }
     if (e.tool === 'list_sessions') return { value: { content: [{ type: 'text', text: JSON.stringify(world.linked ?? []) }] } }
     return { value: { content: [{ type: 'text', text: 'ok' }] } }
   })
@@ -777,4 +779,26 @@ test('handoff: a chat on screen is archived once the user leaves it', async ($, 
   expect(JSON.parse(world.files![TAKEN]).state).toBe('archived')
   expect(world.calls!.filter(c => c === 'archive_session').length).toBe(1)
   expect(world.toasts.some(t => t.includes('arşivlenemedi'))).toBe(false)
+})
+
+// ADR-0419: the app answered "archiving" but still lists the chat (live 30.11.2026): the timer archives it again.
+test('handoff: an archive the app did not keep is tried again until the app lists the chat archived', async ($, on) => {
+  const world = { ...cardWorld(), refuse: undefined, startedId: SUCCESSOR, detached: [] as string[], isArchived: false }
+  const clock = engine(on, world)
+  await $.session.start({ cwd: 'C:/w' } as any)
+  await $.prompt.submit({ text: 'devam' } as any)
+  await clock.settle()
+  expect(JSON.parse(world.files![TAKEN]).state).toBe('archived')
+  await clock.advance(30000)
+  expect(world.calls!.filter(c => c === 'archive_session').length).toBe(2)
+  expect(JSON.parse(world.files![TAKEN])).toMatchObject({ state: 'archived', rearchived: 1 })
+  world.isArchived = true
+  await clock.advance(30000)
+  expect(world.calls!.filter(c => c === 'archive_session').length).toBe(2)
+  // A prompt is its own live turn: never there.
+  world.isArchived = false
+  await $.prompt.submit(NOTIFY)
+  await clock.settle()
+  expect(world.calls!.filter(c => c === 'archive_session').length).toBe(2)
+  expect(world.calls!.filter(c => c === 'start_session').length).toBe(1)
 })
