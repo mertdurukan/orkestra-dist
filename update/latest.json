@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "stamp": "7c53390982f9",
-  "published": "2026-11-30T17:43:03Z",
+  "stamp": "e30bb4427487",
+  "published": "2026-11-30T18:17:47Z",
   "product": {
     "awaited.mts": "90e50313833080b5d77d411884eaa84d6d2dcf01d2d0cea674d4b6e910f3e29d",
     "cli.mts": "7f417bef940e270f2ad768223911e4952565b8dd554c2298cd53c02a97015e0c",
@@ -17,8 +17,8 @@
     "handoff.mts": "e7cac66e6207003cf6405801b633832a45eff2ae12448da09b8778ff2fd8d3e4",
     "health.mts": "c613ea214c77fa9aba76fe0937970f1aadaf08dd42955c8a38281644bbd9566f",
     "hook-server.mts": "51aa5174a528aa84b5f39913024793d61b0b64e003ebfc33ab164b3ce6ca671f",
-    "hooks.mts": "9cf6ba98178a8b20920fa1479becb60677d1c6d0ced14cbcba5061dd9a209d2a",
-    "integration.mts": "d47b1d82a74816b878a568dfc2a8ad087ba680b55f4cb894fd12cc176cf8618f",
+    "hooks.mts": "8adfbc84c35fc5e3b70e76aff783f39da5f217f68ff183a59037f313ddba1bf4",
+    "integration.mts": "8b72212bef05ddb2851346eeaee9d52a0518cab49c68f53948563a87e9a9d9d8",
     "KURALLAR.md": "51e9f8bbb33fbe2b68916d0d2cdc1aad96b8590e4fe164db53395bc3fd3187f0",
     "lean.mts": "1e0fc45ae21bffe05c197c9cfa1b3f1a5d6d33d3ebd22256544f7e82b515ca93",
     "location.mts": "43ba99df62bc92cec513f9fcbba125c89a1f77b7c5ed27578da86eefba4a7873",
@@ -120,8 +120,8 @@
   },
   "packages": {
     "claude-code": {
-      ".claude-plugin/marketplace.json": "be24b2a1aad7c5a8c9a90d2e4a37f011f8e1c2c9b442081693c2fe5ad5cf66cc",
-      ".claude-plugin/plugin.json": "ea1a038fe83c96babb187261fc8bcb67f84ff2c9c9c8591d6aea54bb5e9fffab",
+      ".claude-plugin/marketplace.json": "fb0fd2f7c6b28b251a0b41ba4488b4bac8f69ecc8b6eb9305da2e066ef05eb88",
+      ".claude-plugin/plugin.json": "30220375bdeffbe293e9e6292fa69c565ca2e2a06e5f82795577d39ed853c117",
       "commands/handoff.md": "612ccdd8f37b183b4ed0d8507245b8e769f32cbacf4f9197a631891942b02d70",
       "commands/neredeyiz.md": "8bae8a1186aa75c7b77220ae35a104ac72eb3c99958a89f73a5a6ffb36769b6e",
       "commands/saglik.md": "bb754037de69f5abd0f1b66e9e985b5a9eed914bc6198830e4f4f5d0fb662203",
@@ -185,7 +185,7 @@
       "selection.mjs": "607cd11f4fec803dab9bea5f97006529746d7aef30a4c88c906b14ddd9f2c94f"
     }
   },
-  "commit": "af7e187f41d4ecf8e630bcc1317f2b27bed99a67",
+  "commit": "1d56dc091626b8014f76f72a550325c344982d99",
   "source": "claude-code",
-  "signature": "3NTkycjai1NnaqL3Wp9z3KONtvihuHz4JwNrsRW5NX9wsMqHiB8PjyoEXd5AD2cp4g0rhrFvGrlCRj+XFogVAw=="
+  "signature": "D2u6viZ/UYaEGz+kX1vbfNfuD8ej6j9rGkrv7DwTmiCr8RHHmQnBQSSVaJ5iglFUeJzPRcfO48hIQ/0dGEhtBA=="
 }
