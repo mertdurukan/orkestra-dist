@@ -24,7 +24,7 @@ export const WINDOW_SHARE = 0.85;
 // Opus/Sonnet chats at ~245k (561 auto compactions, 14 days to 27.11.2026, p10 233k, p50 245.7k), so the
 // ceiling taken from 1M (400k) never came before it, and Fable (cost crossover 389k with the 1h cache)
 // always compacted. The context before each auto compaction is kept per platform under root state; the
-// median of the last 21, once three exist, is the window the decision uses (`decisionWindow`).
+// median of the last 21 is the window the decision uses (`decisionWindow`).
 const COMPACTIONS = (root: string) => join(root, 'state', 'compactions-v1.json');
 export function noteCompactions(root: string, platform: string, contexts: number[]) {
   const values = contexts.filter(n => Number.isSafeInteger(n) && n > 0);
@@ -38,7 +38,9 @@ export function compactionPoint(root: string, platform: string): number | null {
   let values: number[] = [];
   try { values = JSON.parse(readFileSync(COMPACTIONS(root), 'utf8'))[platform] ?? []; } catch { return null; }
   values = values.filter(n => Number.isFinite(n) && n > 0).sort((a, b) => a - b);
-  return values.length >= 3 ? values[Math.floor(values.length / 2)] : null;
+  // One compaction is enough (ADR-0420): handoffs before it keep compactions rare (2 in three days to
+  // 30.11.2026), and a lower point only hands off earlier, the safe side.
+  return values.length ? values[Math.floor(values.length / 2)] : null;
 }
 export const decisionWindow = (root: string, platform: string, window: number) =>
   Math.min(window, compactionPoint(root, platform) ?? Infinity);
@@ -87,19 +89,41 @@ export function detachedLaunch(argv: string[]) {
   return true;
 }
 
-// Calibration: `handoff.json` in the store directory overrides the defaults; the successor base is
-// the median of the measured `handoff_base` events once three exist.
-export function calibration(store: Store) {
+// The successor's first call, measured on every successor, with or without a task (ADR-0420): its context
+// is the base B, its cache read the shared prefix S. The task event alone never filled: 63 live handoffs
+// to 30.11.2026 had no task, B stayed 34k while 55 successors measured 74.9k (S 46.4k, Opus 5.5).
+const BASES = (root: string) => join(root, 'state', 'handoff-base-v1.json');
+export type BaseSample = {context: number; read: number};
+export function noteBase(root: string, platform: string, sample: BaseSample) {
+  if (!(Number.isSafeInteger(sample.context) && sample.context > 0)) return;
+  let rows: Record<string, BaseSample[]> = {};
+  try { rows = JSON.parse(readFileSync(BASES(root), 'utf8')); } catch { rows = {}; }
+  rows[platform] = [...(Array.isArray(rows[platform]) ? rows[platform] : []), {context: sample.context, read: Math.max(0, sample.read || 0)}].slice(-21);
+  try { mkdirSync(join(root, 'state'), {recursive: true}); writeFileSync(BASES(root), JSON.stringify(rows)); } catch { /* not measured */ }
+}
+const median = (values: number[]) => values.length >= 3 ? [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)] : null;
+export function measuredBase(root: string, platform: string): {base: number | null; shared: number | null} {
+  let rows: BaseSample[] = [];
+  try { rows = JSON.parse(readFileSync(BASES(root), 'utf8'))[platform] ?? []; } catch { rows = []; }
+  rows = rows.filter(row => Number.isFinite(row?.context) && row.context > 0);
+  return {base: median(rows.map(row => row.context)), shared: median(rows.map(row => Number(row.read) || 0))};
+}
+// Calibration: `handoff.json` in the store directory overrides the defaults; otherwise the successor base
+// and shared prefix are the medians of the platform's measured successors once three exist (ADR-0420),
+// else of the store's `handoff_base` events.
+export function calibration(store: Store | null, root?: string, platform?: string) {
   let file: Record<string, number> = {};
   try {
-    const path = join(store.directory, 'handoff.json');
-    if (existsSync(path)) file = JSON.parse(readFileSync(path, 'utf8'));
+    const path = store ? join(store.directory, 'handoff.json') : '';
+    if (path && existsSync(path)) file = JSON.parse(readFileSync(path, 'utf8'));
   } catch { file = {}; }
   const values = {...DEFAULTS};
   for (const key of Object.keys(DEFAULTS) as (keyof typeof DEFAULTS)[])
     if (Number.isFinite(file[key]) && file[key] > 0) values[key] = file[key];
-  const measured = store.recent('handoff_base', 21).map(row => Number(row.context)).filter(n => n > 0).sort((a, b) => a - b);
-  if (measured.length >= 3 && !Number.isFinite(file.base)) values.base = measured[Math.floor(measured.length / 2)];
+  const measured = root && platform ? measuredBase(root, platform) : {base: null, shared: null};
+  const events = store ? median(store.recent('handoff_base', 21).map(row => Number(row.context)).filter(n => n > 0)) : null;
+  if (!Number.isFinite(file.base)) values.base = measured.base ?? events ?? values.base;
+  if (!Number.isFinite(file.shared) && measured.shared !== null) values.shared = measured.shared;
   return values;
 }
 

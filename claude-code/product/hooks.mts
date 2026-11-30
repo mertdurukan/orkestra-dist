@@ -15,8 +15,8 @@ import {DatabaseSync} from 'node:sqlite';
 import yaml from './vendor/yaml/dist/index.js';
 import {approvalWord, digest, homeRoot, identifier, limitMode, present, readText, redact, rootPath, writeText, LOCATION_FILE, PLATFORMS, Store, transaction, UNKNOWN_MODEL} from './state.mts';
 import {branchMatches, loadProfile} from './policy.mts';
-import {calibration, ceilingFor, decideHandoff, decisionWindow, noteCompactions, DEFAULTS, handoffDirectory, handoffDocument, MARKER, performHandoff, readRecord, remainingCalls,
-  sessionKey, successorPrompt, writeRecord, type HandoffRecord, type Launch} from './handoff.mts';
+import {calibration, ceilingFor, decideHandoff, decisionWindow, noteCompactions, handoffDirectory, handoffDocument, MARKER, noteBase, performHandoff, readRecord, remainingCalls,
+  sessionKey, successorPrompt, writeRecord, type BaseSample, type HandoffRecord, type Launch} from './handoff.mts';
 import {openSuccessor, type Open} from './successor.mts';
 import {endTurn, turnLine} from './integration.mts';
 import {awaited} from './awaited.mts';
@@ -1464,12 +1464,8 @@ function priced(root: string, platform: string, state: HookState) {
 // unfinished, so it hands off at this turn end instead of at the next request (revision 3).
 function stopHandoff(root: string, store: Store | null, task: Bag | null, event: HookEvent, state: HookState, workspace: string, options: Options): Outcome | null {
   if (state.context === undefined) return null;
-  if (state.successorOf && !state.baseRecorded && store && task) {
-    store.event(task.id, 'handoff_base', {context: state.context});
-    state.baseRecorded = true;
-  }
   if (state.handoff || (task && task.status !== 'open')) return null;
-  const values = store ? calibration(store) : {...DEFAULTS};
+  const values = calibration(store, root, event.platform);
   // A headless turn ends its process: the next `-p --resume` process wrote the whole conversation to
   // the cache again on every turn (C10 r8, handoff-dose-claude-resume.json), so its next call is cold.
   const decision = decideHandoff({context: state.context, window: decisionWindow(root, event.platform, state.window ?? windowFor(null)),
@@ -1598,7 +1594,7 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
     // locks again and points at the successor it already has (one record per session).
     if (MANUAL.test(prompt)) {
       const active = store?.active() ?? null;
-      const values = store ? calibration(store) : {...DEFAULTS};
+      const values = calibration(store, root, platform);
       const open = active?.status === 'open' ? active : null;
       const remaining = open ? remainingCalls(open, values.calls_per_criterion, values.min_calls) : null;
       const decision = {...decideHandoff({context: state.context ?? 0, window: decisionWindow(root, platform, state.window ?? windowFor(null)), remaining, ...values}),
@@ -1620,7 +1616,7 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
     // refused prompt's result was lost. The user's next prompt hands off with the same rule.
     if (!state.context || AUTOMATED_PROMPT.test(prompt.trim())) return null;
     const active = store?.active() ?? null;
-    const values = store ? calibration(store) : {...DEFAULTS};
+    const values = calibration(store, root, platform);
     if (!active || remainingCalls(active, values.calls_per_criterion) === 0) {
       const lifetime = cacheLifetime(profileFor(state.answering ?? state.model), state.ttl);
       const cold = headless(platform, state.entry) || (!!state.lastAt && lifetime !== null && now - state.lastAt > lifetime * 1000);
@@ -1816,6 +1812,8 @@ function appended(path: string, offset: number) {
 export function transcriptUsage(path: string, offset: number, seen: string[]) {
   const read = appended(path, offset);
   let tokens = 0, context: number | null = null, model: string | null = null, ttl: number | null = null;
+  // The first call in the lines read: a successor's base and cached prefix (ADR-0420).
+  let first: BaseSample | null = null;
   // Context before each automatic compaction (`compact_boundary`), also mid-turn ones.
   const compacted: number[] = [];
   const ids = new Set(seen);
@@ -1831,6 +1829,7 @@ export function transcriptUsage(path: string, offset: number, seen: string[]) {
     if (typeof entry.message.model === 'string' && entry.message.model !== '<synthetic>') model = entry.message.model;
     const count = (key: string) => Number.isSafeInteger(usage[key]) && usage[key] > 0 ? usage[key] : 0;
     context = count('input_tokens') + count('cache_creation_input_tokens') + count('cache_read_input_tokens');
+    first ??= {context, read: count('cache_read_input_tokens')};
     // Cache lifetime of the session: a 1h write marks the 1h cache, a 5m write the default one.
     if (Number(usage.cache_creation?.ephemeral_1h_input_tokens) > 0) ttl = 3600;
     else if (Number(usage.cache_creation?.ephemeral_5m_input_tokens) > 0) ttl = 300;
@@ -1838,7 +1837,7 @@ export function transcriptUsage(path: string, offset: number, seen: string[]) {
     if (id) ids.add(id);
     tokens += context + count('output_tokens');
   }
-  return {tokens, offset: read.offset, seen: [...ids].slice(-50), context, model, ttl, compacted};
+  return {tokens, offset: read.offset, seen: [...ids].slice(-50), context, model, ttl, compacted, first};
 }
 // Antigravity transcript (`transcript_full.jsonl`, append-only; agy 1.5.16, live run 2026-11-26):
 // each PLANNER_RESPONSE step carries `input_tokens` (the uncached part), `cache_read_tokens` and
@@ -1847,7 +1846,7 @@ export function transcriptUsage(path: string, offset: number, seen: string[]) {
 export function antigravityUsage(path: string, offset: number, seen: string[]) {
   const restart = statSync(path).size < offset;
   const read = appended(path, restart ? 0 : offset);
-  let tokens = 0, context: number | null = null, model: string | null = null;
+  let tokens = 0, context: number | null = null, model: string | null = null, first: BaseSample | null = null;
   const steps = new Set(restart ? [] : seen);
   for (const line of read.lines) {
     if (!line.trim()) continue;
@@ -1856,13 +1855,14 @@ export function antigravityUsage(path: string, offset: number, seen: string[]) {
     if (entry?.type !== 'PLANNER_RESPONSE' || !Number.isSafeInteger(entry.input_tokens)) continue;
     const count = (key: string) => Number.isSafeInteger(entry[key]) && entry[key] > 0 ? entry[key] : 0;
     context = count('input_tokens') + count('cache_read_tokens');
+    first ??= {context, read: count('cache_read_tokens')};
     if (typeof entry.model === 'string' && entry.model) model = entry.model;
     const step = Number.isSafeInteger(entry.step_index) ? String(entry.step_index) : '';
     if (step && steps.has(step)) continue;
     if (step) steps.add(step);
     tokens += context + count('output_tokens');
   }
-  return {tokens, offset: read.offset, seen: [...steps].slice(-50), context, model, ttl: null as number | null};
+  return {tokens, offset: read.offset, seen: [...steps].slice(-50), context, model, ttl: null as number | null, first};
 }
 
 // ---- context ---------------------------------------------------------------------------------
@@ -2427,8 +2427,15 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
         // them in the hook input (below).
         const reader = platform === 'claude-code' ? transcriptUsage : platform === 'antigravity' ? antigravityUsage : null;
         if (reader && event.transcript && existsSync(event.transcript)) {
+          const fresh = !state.offset;
           const usage = reader(event.transcript, state.offset, state.seen);
           state.offset = usage.offset; state.seen = usage.seen;
+          // A successor's first read starts at its first call: the base for every handoff (ADR-0420).
+          if (state.successorOf && !state.baseRecorded && fresh && usage.first) {
+            noteBase(root, platform, usage.first);
+            if (store && task) store.event(task.id, 'handoff_base', {context: usage.first.context});
+            state.baseRecorded = true;
+          }
           if (store && task && usage.tokens) store.update(task.id, 'usage', {tokens:String(usage.tokens)});
           // The transcript names the model actually answering (ADR-0366: the prompt hook knows none).
           if (store && task && usage.model && !(task.models ?? [task.model]).includes(usage.model)) store.update(task.id, 'model', {model:usage.model});
