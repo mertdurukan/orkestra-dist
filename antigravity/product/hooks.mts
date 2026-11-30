@@ -1484,11 +1484,9 @@ const RESUME = /\b(?:burada devam|continue here)\b/i;
 // prompt, so a sentence that mentions it does not hand off. Picked from the slash menu it arrives as
 // `/orkestra:handoff` (revision 2).
 const MANUAL = /^\s*(?:\/(?:orkestra:)?)?(?:takeover|handoff)\s*$/i;
-// next: the desktop request was left at turn end, where the app refuses start_session (ADR-0421); the
-// user's next prompt opens the successor.
-function handedOff(language: unknown, record: Pick<HandoffRecord, 'name' | 'context' | 'opened' | 'archived' | 'commit'>, prompt: string, next = false) {
+function handedOff(language: unknown, record: Pick<HandoffRecord, 'name' | 'context' | 'opened' | 'archived' | 'commit'>, prompt: string) {
   return message(language, 'handed_off', JSON.stringify({name: record.name, context: record.context, prompt,
-    opened: record.opened, archived: record.archived, commit: record.commit, next}));
+    opened: record.opened, archived: record.archived, commit: record.commit}));
 }
 // ADR-0421: the prompt refused in a handed-off desktop chat goes to the successor the mod opens right after.
 function carryPrompt(root: string, session: string, record: HandoffRecord, key: string, prompt: string) {
@@ -1543,7 +1541,7 @@ function stopHandoff(root: string, store: Store | null, task: Bag | null, event:
   if (done.record.launch === 'started') return {};
   // Cursor and Antigravity show no Stop message to the user: the paste text comes with the refusal of
   // the next prompt (Antigravity PreInvocation, revision 7), before any model call.
-  return {notice: handedOff(task?.language, done.record, done.record.prompt, true)};
+  return {notice: handedOff(task?.language, done.record, done.record.prompt)};
 }
 // ADR-0417: the handoff point is checked after every tool call, not only at turn end. Live 29.11.2026
 // one turn ran 261 calls from 72k to 537k (45.5M tokens read past the 400k ceiling) before its first Stop.

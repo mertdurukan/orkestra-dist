@@ -1,8 +1,9 @@
 // Orkestra handoff for the Claude desktop app (ADR-0374). The orkestra hook decides the handoff,
 // commits the working tree and leaves a request at
 // `%USERPROFILE%/.orkestra/state/launch/claude-code/<session id>.json` (ADR-0376). This mod picks it up,
-// starts the successor session from the committed branch and archives this session. No model call:
-// both steps are the desktop app's own session tools, called by the mod.
+// clears this chat and goes on here with the handoff prompt (ADR-0429); when that fails it starts the
+// successor session from the committed branch and archives this session. No model call: every step is
+// the engine's or the desktop app's own, called by the mod.
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
@@ -63,6 +64,8 @@ async function handoff($: any, trigger: string) {
     if (!(await $.fs.exists(path))) return
     const request = JSON.parse(await $.fs.read(path)) as Request
     let attempts: object[] = []
+    // A failed clear stays on the record of the start that follows it.
+    let carried: object = {}
     if (await $.fs.exists(taken)) {
       // A start left half way (the session went away mid-call) is tried again after two minutes; a
       // refused one at the next look: the app refuses a start in a turn another session's message
@@ -105,11 +108,21 @@ async function handoff($: any, trigger: string) {
         }
       }
       const age = (await $.clock.now()) - Date.parse(prior.taken ?? '')
-      if (prior.state === 'starting' ? !(age > 120000) : !['failed', 'proposed'].includes(prior.state ?? '')) return
+      if (['starting', 'clearing'].includes(prior.state ?? '') ? !(age > 120000) : !['failed', 'proposed'].includes(prior.state ?? '')) return
       attempts = prior.attempts ?? []
+      const { clear_failed, clear_result } = prior as { clear_failed?: boolean; clear_result?: string }
+      if (clear_failed) carried = { clear_failed, clear_result }
       if (trigger === 'timer' && (prior.state === 'proposed' || attempts.length >= RETRIES)) return
     } else if (trigger === 'timer') return
-    entry = { ...request, prompt: undefined, attempts }
+    else {
+      // ADR-0429: a fresh handoff clears this chat and goes on here with the handoff prompt. `/clear`
+      // is refused inside a hook the turn waits on, so it runs from the clock, once the session is idle.
+      entry = { ...request, prompt: undefined, attempts }
+      await log({ taken: new Date(await $.clock.now()).toISOString(), state: 'clearing', trigger })
+      $.clock.after(0, () => clearHere($, request, taken, trigger))
+      return
+    }
+    entry = { ...request, prompt: undefined, attempts, ...carried }
     await log({ taken: new Date(await $.clock.now()).toISOString(), state: 'starting', trigger })
     // From the handoff commit's branch, so the successor starts where this chat stopped. The app
     // first refreshes that branch from `origin`; without one that fails at once and the local branch
@@ -156,6 +169,43 @@ async function handoff($: any, trigger: string) {
     $.ui.toast(`Orkestra devri: ${message}`.slice(0, 200))
   } finally {
     busy = false
+  }
+}
+
+// ADR-0429: the handoff in the same chat. The mod runs `/clear` itself (live 30.11.2026: from the
+// clock it cleared the chat, the engine's session id changed and the mod kept running), then submits
+// the handoff prompt, whose prompt hook adds the handoff document, and names the chat after the
+// successor. No model call, no card, no new session, no archive. A clear that fails or leaves the
+// conversation as it was falls back to the successor session (`handoff` retries a failed record).
+async function clearHere($: any, request: Request, taken: string, trigger: string) {
+  const write = async (extra: object) => {
+    let now = {}
+    try { now = JSON.parse(await $.fs.read(taken)) } catch { now = {} }
+    await $.fs.write(taken, JSON.stringify({ ...now, ...extra }, null, 2))
+  }
+  const message = (error: unknown) => (error instanceof Error ? error.message : String(error)).slice(0, 600)
+  try {
+    const before = String(await $.session.id())
+    let cleared: unknown
+    try { cleared = await $.command.run({ command: 'clear' }) } catch (error) { cleared = { thrown: message(error) } }
+    const after = String(await $.session.id())
+    if (after === before) {
+      await write({ state: 'failed', clear_failed: true, clear_result: JSON.stringify(cleared ?? null).slice(0, 600) })
+      await handoff($, trigger)
+      return
+    }
+    await write({ state: 'cleared', cleared_session: after })
+    try { await $.prompt.submit({ text: request.prompt }) } catch (error) {
+      await write({ submitted: false, submit_error: message(error) })
+      $.ui.toast(`Orkestra: sohbet temizlendi ama devir istemi gönderilemedi; şunu yaz: ${request.prompt}`.slice(0, 300))
+      return
+    }
+    const titled = await call($, 'ccd_session_mgmt', 'set_session_title', { session_id: 'self', title: request.name })
+    await write({ submitted: true, titled: !titled.isError, title_result: text(titled).slice(0, 300) })
+    $.ui.toast(`Orkestra: sohbet temizlendi, devir burada sürüyor: ${request.name}`)
+  } catch (error) {
+    try { await write({ state: 'failed', clear_failed: true, error: message(error) }) } catch { /* the toast is all that is left */ }
+    $.ui.toast(`Orkestra devri (temizleme): ${message(error)}`.slice(0, 200))
   }
 }
 

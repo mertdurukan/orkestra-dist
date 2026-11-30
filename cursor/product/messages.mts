@@ -16,8 +16,8 @@ export const MESSAGES: Record<string, Record<string, Text>> = {
       const resume = '\n\nYine de burada sürdürmek için mesajına "burada devam" yaz.';
       const paste = (lead: string) => '\n\n' + lead + ' şunu yapıştır:\n\n' + c.prompt + resume;
       if (c.opened === 'opened') return 'Bu sohbet devredildi (bağlam ' + k + '). Yeni sohbet açıldı ve devam ediyor: ' + c.name + '.' + commit + (c.archived ? ' Bu sohbet arşivlendi.' : '') + resume;
-      if (c.opened === 'requested' && c.next) return 'Bu sohbet devredildi (bağlam ' + k + '). Yeni oturum (' + c.name + ') bir sonraki mesajınla açılır; mesajını burada yaz, oraya taşınır.' + commit + paste('Açılmazsa yeni sohbete');
-      if (c.opened === 'requested') return 'Bu sohbet devredildi (bağlam ' + k + '). Yeni oturum açılıyor: ' + c.name + '.' + commit + paste('Açılmazsa yeni sohbete');
+      // ADR-0429: the desktop mod clears this chat and goes on here with the handoff prompt.
+      if (c.opened === 'requested') return 'Bu sohbet devredildi (bağlam ' + k + '). Sohbet temizlenip devir belgesiyle burada sürüyor: ' + c.name + '.' + commit + paste('Sürmezse yeni sohbete');
       if (c.opened === 'prefilled') return 'Bu sohbet devredildi (bağlam ' + k + '). Yeni sohbet devir metniyle açıldı: göndermek için Enter\'a bas.' + commit + paste('Açılmadıysa yeni sohbete');
       return 'Bu sohbet devredildi: bağlam ' + k + '; burada sürdürmek her çağrıda hepsini yeniden okutur.' + commit + ' Yeni sohbet aç (' + c.name + ') ve şunu yapıştır:\n\n' + c.prompt + resume; },
     topic_taken: arg => { const c = JSON.parse(arg); return 'Bu konu (' + shownKey(c.key) + ') başka bir sohbette açık: ' + named(c) + ', son etkinlik ' + ago(c, true)
@@ -78,8 +78,7 @@ export const MESSAGES: Record<string, Record<string, Text>> = {
       const resume = '\n\nTo continue here anyway, include "continue here" in your message.';
       const paste = (lead: string) => '\n\n' + lead + ', paste into a new chat:\n\n' + c.prompt + resume;
       if (c.opened === 'opened') return 'This chat was handed off (context ' + k + '). A new chat was opened and continues: ' + c.name + '.' + commit + (c.archived ? ' This chat was archived.' : '') + resume;
-      if (c.opened === 'requested' && c.next) return 'This chat was handed off (context ' + k + '). The new session (' + c.name + ') opens with your next message; write it here and it is carried there.' + commit + paste('If it does not open');
-      if (c.opened === 'requested') return 'This chat was handed off (context ' + k + '). A new session is opening: ' + c.name + '.' + commit + paste('If it does not open');
+      if (c.opened === 'requested') return 'This chat was handed off (context ' + k + '). It is cleared and goes on here with the handoff document: ' + c.name + '.' + commit + paste('If it does not go on');
       if (c.opened === 'prefilled') return 'This chat was handed off (context ' + k + '). A new chat opened with the handoff text: press Enter to send it.' + commit + paste('If it did not open');
       return 'This chat was handed off: context ' + k + '; continuing here re-reads all of it on every call.' + commit + ' Open a new chat (' + c.name + ') and paste:\n\n' + c.prompt + resume; },
     // ADR-0417: a turn that crossed the handoff ceiling winds up; after the grace its tools stop.

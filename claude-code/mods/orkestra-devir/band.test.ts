@@ -32,6 +32,9 @@ type World ={
   isArchived?: boolean
   // The transcript's newest rows, as `$.session.messages` returns them.
   messages?: { role: 'user' | 'assistant'; text: string; toolUses: object[] }[]
+  // `/clear` (ADR-0429): `clears` lets it start a new conversation (the session id becomes `s2`);
+  // unset, the command is refused. `commands` collects the commands run; `sid` is the session id now.
+  clears?: boolean; commands?: string[]; sid?: string; titles?: string[]
 }
 
 const slash = (path: string) => path.replace(/\\/g, '/')
@@ -40,7 +43,13 @@ function engine(on: any, world: World) {
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
   on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200000, tokens: 84000, percent: world.percent ?? 42 }, rateLimits: [] } }))
   on('session.turns', () => ({ value: 3 }))
-  on('session.id', () => ({ value: 's1' }))
+  on('session.id', () => ({ value: world.sid ?? 's1' }))
+  on('command.run', (_: any, e: any) => {
+    world.commands?.push(e.command)
+    if (!world.clears) throw new Error('refused: /clear')
+    world.sid = 's2'
+    return { text: '' }
+  })
   on('session.messages', () => ({ value: world.messages ?? [] }))
   on('env.get', () => ({ value: 'C:/home' }))
   // The engine hands paths on in the platform's form (backslashes on Windows).
@@ -82,6 +91,7 @@ function engine(on: any, world: World) {
       return { value: { content: [{ type: 'text', text: 'Proposed (task_id: task_ab12cd34)' }] } }
     if (e.tool === 'start_session' && world.startedId) return { value: { content: [{ type: 'text', text: `Started (session ${world.startedId})` }] } }
     if (e.tool === 'detach_session') world.detached?.push(e.args?.session_id)
+    if (e.tool === 'set_session_title') world.titles?.push(e.args?.title)
     if (e.tool === 'dismiss_task') return { value: { content: [{ type: 'text', text: world.dismiss ?? 'Withdrawn.' }] } }
     if (e.tool === 'archive_session' && world.refuseArchive) return { value: { isError: true, content: [{ type: 'text', text: world.refuseArchive }] } }
     if (e.tool === 'get_window_layout' && world.onScreen !== undefined)
@@ -801,4 +811,37 @@ test('handoff: an archive the app did not keep is tried again until the app list
   await clock.settle()
   expect(world.calls!.filter(c => c === 'archive_session').length).toBe(2)
   expect(world.calls!.filter(c => c === 'start_session').length).toBe(1)
+})
+
+// ADR-0429: the handoff clears this chat and goes on here; no new session, no card, no archive.
+test('handoff: a turn-end handoff clears this chat, submits the handoff prompt and names the chat', async ($, on) => {
+  const world = { ...cardWorld(), clears: true, commands: [] as string[], prompts: [] as any[], titles: [] as string[], toasts: [] as string[] }
+  const clock = engine(on, world)
+  await $.session.start({ cwd: 'C:/w' } as any)
+  await $.turn.complete(END)
+  await clock.settle()
+  await clock.advance(0)
+  expect(world.commands).toEqual(['clear'])
+  expect(world.prompts.map(p => p.text)).toEqual(['Devir anahtarı: k1'])
+  expect(world.titles).toEqual(['İş_01'])
+  expect(JSON.parse(world.files![TAKEN])).toMatchObject({ state: 'cleared', cleared_session: 's2', submitted: true, titled: true, trigger: 'turn' })
+  expect(world.calls).not.toContain('start_session')
+  expect(world.calls).not.toContain('archive_session')
+  // The cleared chat has no handoff of its own: the timer does nothing more.
+  await clock.advance(30000)
+  expect(world.commands).toEqual(['clear'])
+  expect(world.calls).not.toContain('start_session')
+})
+
+test('handoff: a refused clear falls back to the successor session', async ($, on) => {
+  const world = { ...cardWorld(), refuse: undefined, commands: [] as string[], prompts: [] as any[] }
+  const clock = engine(on, world)
+  await $.session.start({ cwd: 'C:/w' } as any)
+  await $.turn.complete(END)
+  await clock.settle()
+  await clock.advance(0)
+  expect(world.commands).toEqual(['clear'])
+  expect(JSON.parse(world.files![TAKEN])).toMatchObject({ state: 'archived', clear_failed: true })
+  expect(world.calls!.filter(c => c === 'start_session').length).toBe(1)
+  expect(world.prompts).toEqual([])
 })
