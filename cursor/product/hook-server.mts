@@ -7,7 +7,7 @@
 import {createServer, request, type IncomingMessage, type ServerResponse} from 'node:http';
 import {spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {appendFileSync, closeSync, mkdirSync, openSync, readdirSync, renameSync, statSync, unlinkSync} from 'node:fs';
+import {appendFileSync, closeSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -259,11 +259,49 @@ export async function ensure(port = portFrom(), root = rootPath(), dir = HERE) {
   const lock = startLock(port);
   if (!lock) return {running: await until(usable, PORT_RELEASE.waitMs + 4000), started: false};
   try {
-    const child = spawn(process.execPath, [join(dir, 'hook-server.mts'), 'serve'], {detached: true, stdio: 'ignore',
-      windowsHide: true, env: {...process.env, ORKESTRA_HOOK_PORT: String(port)}});
-    child.unref();
+    await launch(join(dir, 'hook-server.mts'), {...process.env, ORKESTRA_HOOK_PORT: String(port)}, root);
     return {running: await until(usable, PORT_RELEASE.waitMs + 4000), started: true};
   } finally { lock(); }
+}
+
+// Starts `serve` with the caller's environment, outside the caller's lifetime (ADR-0425). On Windows a
+// child stays in its parent's job object, and Claude Code ends the session's job when the session
+// closes: the supervisor and its worker died with it. Node cannot ask for CREATE_BREAKAWAY_FROM_JOB,
+// so WMI (Win32_Process.Create) starts it: the WMI service is the parent, in no job of the session.
+// WMI does not pass the environment, so it goes in a file `serve --env` reads and deletes. If WMI
+// fails, the plain detached start still serves until the session closes; the failure is logged.
+export async function launch(server: string, env: NodeJS.ProcessEnv, root = rootPath(env)) {
+  const plain = () => spawn(process.execPath, [server, 'serve'], {detached: true, stdio: 'ignore', windowsHide: true, env}).unref();
+  if (process.platform !== 'win32') return plain();
+  const file = join(tmpdir(), `orkestra-hooks-${process.pid}-${Date.now()}.env.json`);
+  writeFileSync(file, JSON.stringify(env), {mode: 0o600});
+  const line = [process.execPath, server, 'serve', '--env', file].map(part => `"${part}"`).join(' ');
+  const script = '$s = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ShowWindow = [uint16]0}; ' +
+    '$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine = $env:ORKESTRA_LAUNCH; ' +
+    'CurrentDirectory = $env:ORKESTRA_LAUNCH_DIR; ProcessStartupInformation = $s}; exit [int]$r.ReturnValue';
+  const failure = await new Promise<string>(done => {
+    const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {stdio: ['ignore', 'ignore', 'pipe'],
+      windowsHide: true, env: {...process.env, ORKESTRA_LAUNCH: line, ORKESTRA_LAUNCH_DIR: dirname(server)}});
+    let err = '';
+    ps.stderr.on('data', chunk => { err += chunk; });
+    ps.on('error', error => done(error.message));
+    ps.on('exit', code => done(code === 0 ? '' : `code=${code} ${err.trim()}`));
+  });
+  if (!failure) return;
+  logLine(root, `wmi start failed, starting inside the caller's job: ${failure}`);
+  try { unlinkSync(file); } catch { /* serve may have read it */ }
+  plain();
+}
+
+// `serve --env <file>`: takes the starter's environment over and deletes the file.
+function adoptEnv(args: string[]) {
+  const at = args.indexOf('--env');
+  if (at < 0) return;
+  const file = args[at + 1];
+  const env = JSON.parse(readFileSync(file, 'utf8')) as NodeJS.ProcessEnv;
+  unlinkSync(file);
+  for (const key of Object.keys(process.env)) if (!(key in env)) delete process.env[key];
+  Object.assign(process.env, env);
 }
 
 // One start per port at a time: a file created exclusively; one left by a caller that died is taken
@@ -354,7 +392,17 @@ export async function sessionStart(input: string, port = portFrom(), env: NodeJS
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [command] = process.argv.slice(2);
   if (command === 'serve') {
-    supervise({port: portFrom()});
+    adoptEnv(process.argv.slice(3));
+    // The supervisor logs its own start and end (ADR-0425): a start line with no end line means it was
+    // terminated from outside (TerminateProcess, a closed job), which no handler can record.
+    const root = rootPath();
+    logLine(root, `supervisor start pid=${process.pid}`);
+    const supervised = supervise({port: portFrom()});
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'] as const) process.on(signal, () => {
+      logLine(root, `supervisor signal ${signal}`);
+      supervised.stop();
+    });
+    process.on('exit', code => logLine(root, `supervisor exit code=${code}`));
   } else if (command === 'worker') {
     // The supervisor's pipe closes when it ends (also when it is killed): the worker follows it.
     if (process.env[SUPERVISOR_ENV]) { for (const end of ['end', 'close']) process.stdin.on(end, () => process.exit(0)); process.stdin.resume(); }

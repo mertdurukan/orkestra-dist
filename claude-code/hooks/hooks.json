@@ -113,6 +113,20 @@
             "onFailure": "continue"
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "async": true,
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/entry.mjs",
+              "hook-server.mts",
+              "revive"
+            ]
+          }
+        ]
       }
     ],
     "PreCompact": [

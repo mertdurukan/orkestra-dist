@@ -145,7 +145,7 @@ export class Topics {
   touch(holder: string, now: number) {
     for (const table of ['claims', 'sessions', 'files']) this.db.prepare('UPDATE ' + table + ' SET at=? WHERE holder=?').run(now, holder);
   }
-  // A chat title the platform sent later (Claude Code Stop `session_title`) names the chat in notices.
+  // A chat title the platform sent later (Claude Code UserPromptSubmit `session_title`, kept for Stop) names the chat in notices.
   rename(holder: string, label: string) {
     for (const table of ['claims', 'sessions', 'files']) this.db.prepare('UPDATE ' + table + ' SET label=? WHERE holder=?').run(label, holder);
   }

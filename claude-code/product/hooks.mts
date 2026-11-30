@@ -1534,7 +1534,7 @@ function stopHandoff(root: string, store: Store | null, task: Bag | null, event:
     return null;
   }
   const done = performHandoff({store, taskId: task?.id ?? null, session: event.session, decision, workspace, transcript: event.transcript,
-    name: event.title, headless: headless(event.platform, state.entry), launch: options.launch, root, platform: event.platform,
+    name: chatTitle(event, state), headless: headless(event.platform, state.entry), launch: options.launch, root, platform: event.platform,
     ...opener(options, state, options.env ?? process.env, event.cwd)});
   // The user chose "burada devam" on this record: no new notice, no lock.
   if (!done.created && done.record.old_session === 'resumed') return null;
@@ -1656,7 +1656,7 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
         choice: 'handoff' as const, reason: 'user' as const};
       const working = !!open && !!remaining;
       const done = performHandoff({store, taskId: working ? open!.id : null, session: event.session, decision,
-        workspace: found?.workspace ?? event.cwd, transcript: event.transcript, name: event.title, headless: headless(platform, state.entry),
+        workspace: found?.workspace ?? event.cwd, transcript: event.transcript, name: chatTitle(event, state), headless: headless(platform, state.entry),
         launch: options.launch, root, platform, finished: working ? null : open, ...opener(options, state, env, event.cwd)});
       if (!done.created && done.record.old_session === 'resumed') {
         done.record.old_session = 'archived';
@@ -1680,7 +1680,7 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
       if (decision.choice !== 'handoff') return null;
       const finished = active?.status === 'open' ? active : null;
       const done = performHandoff({store, taskId: null, session: event.session, decision, workspace: found?.workspace ?? event.cwd,
-        transcript: event.transcript, name: event.title, headless: headless(platform, state.entry), launch: options.launch,
+        transcript: event.transcript, name: chatTitle(event, state), headless: headless(platform, state.entry), launch: options.launch,
         pending: prompt, root, platform, finished, ...opener(options, state, env, event.cwd)});
       if (!done.created && done.record.old_session === 'resumed') return null;
       state.handoff = done.key;
@@ -1697,7 +1697,7 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
       remaining: remainingCalls(task, values.calls_per_criterion, values.min_calls), ...values});
     if (decision.choice !== 'handoff') return null;
     const done = performHandoff({store, taskId: task.id, session: event.session, decision, workspace: found!.workspace,
-      transcript: event.transcript, name: event.title, headless: false, pending: prompt, root, platform, ...opener(options, state, env, event.cwd)});
+      transcript: event.transcript, name: chatTitle(event, state), headless: false, pending: prompt, root, platform, ...opener(options, state, env, event.cwd)});
     if (!done.created && done.record.old_session === 'resumed') return null;
     state.handoff = done.key;
     releaseLock(root, digest([platform, event.session]));
@@ -1863,6 +1863,21 @@ function appended(path: string, offset: number) {
   const whole = text.slice(0, text.lastIndexOf('\n') + 1);
   return {lines: whole.split('\n'), offset: offset + Buffer.byteLength(whole)};
 }
+// The chat title Claude Code writes into its transcript (`custom-title` entries, repeated as the chat
+// goes on): the last one within the transcript's last megabyte.
+export function transcriptTitle(path: string | undefined): string | undefined {
+  if (!path || !existsSync(path)) return undefined;
+  const {lines} = appended(path, Math.max(0, statSync(path).size - 1_048_576));
+  for (const line of lines.reverse()) {
+    const match = line.includes('"custom-title"') ? /"customTitle":("(?:[^"\\]|\\.)*")/.exec(line) : null;
+    if (match) return JSON.parse(match[1]).trim() || undefined;
+  }
+  return undefined;
+}
+// The successor's name base (ADR-0426): Claude Code sends `session_title` with UserPromptSubmit and
+// SessionStart, never with Stop, where the ceiling handoff runs (ADR-0417); live 30.11.2026 three such
+// successors were named `devir_01`. The title kept from earlier events, then the transcript's.
+const chatTitle = (event: HookEvent, state: HookState) => event.title || state.title || transcriptTitle(event.transcript);
 // Claude Code transcript (JSONL): assistant entries carry message.usage; one message can span lines.
 export function transcriptUsage(path: string, offset: number, seen: string[]) {
   const read = appended(path, offset);
@@ -1976,7 +1991,9 @@ type HookState = {question: boolean; approved: boolean; settings: boolean; promp
   anchor?: string;
   // ADR-0417: transcript offset of the mid-turn context reads; tool calls since the wind-up note (set
   // while the turn is past the ceiling); the user kept this chat after a handoff ("continue here").
-  live?: number; wrap?: number; stay?: boolean};
+  live?: number; wrap?: number; stay?: boolean;
+  // ADR-0426: the chat title from the last event that carried one (Stop carries none).
+  title?: string};
 const EMPTY: HookState = {question:false, approved:false, settings:false, prompt:null, promptText:null, offset:0, seen:[], failures:{}, pending:[],
   calls:0, idle:0, turnStart:0, trees:[], reported:[]};
 const fresh = (): HookState => ({...EMPTY, seen:[], failures:{}, pending:[], trees:[], reported:[]});
@@ -2242,6 +2259,7 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
   const now = options.now ?? Date.now();
   // The session model comes with SessionStart; the handoff prices the cache write with it (ADR-0367).
   if (event.model) state.model = event.model;
+  if (event.title) state.title = event.title;
   // The entry point (headless or not, ADR-0367) is the session's own: a header the session filled
   // (options.entry, HTTP) or the environment of a command hook in the session's process. The server's
   // environment may belong to another session and is never read (ADR-0370 P4, ADR-0373).
@@ -2318,9 +2336,9 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
   const newTurn = event.prompt !== undefined && digest(event.prompt) !== state.prompt;
   if (newTurn) turn(state, event.prompt!, now);
   if (!state.turnStart) state.turnStart = now;
-  // The chat title (Claude Code Stop `session_title`) names this chat in other chats' topic notices.
-  if (event.phase === 'stop' && event.title && state.topicAt) {
-    const label = (PLATFORMS[platform] ?? platform) + ' «' + clip(event.title, 60) + '»';
+  // The chat title (kept from UserPromptSubmit/SessionStart `session_title`, ADR-0426) names this chat in other chats' topic notices.
+  if (event.phase === 'stop' && state.title && state.topicAt) {
+    const label = (PLATFORMS[platform] ?? platform) + ' «' + clip(state.title, 60) + '»';
     if (label !== state.topicLabel) {
       state.topicLabel = label;
       if (topicConfig(root).enabled) withTopics(root, !!options.stores, topics => topics.rename(holderOf(platform, sessionKey(event.session)), label));
