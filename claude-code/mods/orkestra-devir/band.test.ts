@@ -723,7 +723,17 @@ test('proposals: a refused direct start leaves the card until the user\'s next p
   expect(world.starts).toEqual(['user_asked', 'own_initiative', 'user_asked'])
 })
 
-const LIVE_REFUSAL = 'Session self was not archived: it still has live work (an agent run, a Remote Control client, a queued message or a background task).'
+test('proposals: an input error is not a refusal; the next proposal still starts at once', async ($, on) => {
+  const world: World = { starts: [], refuseStart: 'prompt is required.' }
+  engine(on, world)
+  await $.prompt.submit({ text: 'devam' } as any)
+  await $.tool.call({ tool: START, initiation: 'offer', title: 'a' } as any)
+  delete world.refuseStart
+  await $.tool.call({ tool: START, initiation: 'own_initiative', title: 'a', prompt: 'p' } as any)
+  expect(world.starts).toEqual(['user_asked', 'user_asked'])
+})
+
+const LIVE_REFUSAL ='Session self was not archived: it still has live work (an agent run, a Remote Control client, a queued message or a background task).'
 const SUCCESSOR = 'local_11111111-2222-3333-4444-555555555555'
 
 test('handoff: the successor is detached before this chat is archived', async ($, on) => {

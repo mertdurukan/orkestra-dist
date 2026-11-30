@@ -615,7 +615,8 @@ export const register: Register = on => {
     const args = e as { initiation?: string; proposal_id?: string }
     if (cards || args.proposal_id || !['own_initiative', 'offer'].includes(args.initiation ?? '')) return next(e)
     const result = await next({ ...e, initiation: 'user_asked' } as typeof e)
-    if ((result as { isError?: boolean }).isError || 'deny' in result) cards = true
+    // Only the app's refusal turns cards on; an input error ("prompt is required.") does not (live 01.12.2026).
+    if ('deny' in result || ((result as { isError?: boolean }).isError && /own_initiative|own words/.test(JSON.stringify(result)))) cards = true
     return result
   }).catch(($, e, next) => next(e))
   // A chat started to report back to this one (`wake_when_done`) keeps this one open.
