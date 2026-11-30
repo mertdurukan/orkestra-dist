@@ -180,15 +180,60 @@ export function antigravityExit(transcript: string | undefined, step: number | u
 }
 
 // ---- gates ---------------------------------------------------------------------------------
-const DELETION: RegExp[] = [
+const FILE_DELETION: RegExp[] = [
   /\brm\s+(?:-[a-z]*\s+)*-[a-z]*(?:r[a-z]*f|f[a-z]*r)\b/i, /\brm\s+(?:-[a-z]+\s+)*(?:-r|-R|--recursive)\b/,
   /\bremove-item\b[^|;]*-recurse\b/i, /\b(?:rmdir|rd)\s+\/s\b/i, /\bdel\s+(?:\/[a-z]\s+)*\/s\b/i,
   /\bgit\s+clean\s+-[a-z]*f/i, /\bgit\s+reset\s+--hard\b/i,
-  /\bgit\s+branch\s+-D\b/, /\bfind\b.*\s-delete\b/i, /\bdrop\s+(?:table|database|schema)\b/i, /\btruncate\s+(?:table\s+)?\w/i,
-  /\bdelete\s+from\s+[\w."]+\s*(?:;|$|')/i,
-];
+  /\bgit\s+branch\s+-D\b/, /\bfind\b.*\s-delete\b/i];
+const SQL_DELETION: RegExp[] = [/\bdrop\s+(?:table|database|schema)\b/i, /\btruncate\s+(?:table\s+)?\w/i,
+  /\bdelete\s+from\s+[\w."]+\s*(?:;|$|')/i];
 export function deletion(text: string | undefined) {
-  return !!text && DELETION.some(pattern => pattern.test(text));
+  return !!text && [...FILE_DELETION, ...SQL_DELETION].some(pattern => pattern.test(text));
+}
+// A shell line deletes when a command it runs does (ADR-0423). Programs that only show or search
+// text, and a git commit's or tag's message, are data: "TRUNCATE" in a commit message was refused
+// (30.11.2026). A recursive remove whose every target is a temp or scratch folder is free. SQL text
+// counts on the whole line once it runs any other program (a client may read it from a heredoc).
+const DATA_PROGRAMS = new Set(['echo','printf','cat','head','tail','wc','grep','rg','ls','dir','sort','uniq','less','more',
+  'select-string','write-output','write-host','get-content','get-childitem','test-path']);
+const MOVES = new Set(['cd','pushd','popd','set-location','sl','chdir']);
+const REMOVERS = new Set(['rm','remove-item','rmdir','rd','del','ri']);
+const GIT_DATA = new Set(['commit','tag','notes','log','show','grep','status','diff']);
+function scratchOnly(words: Word[], cwd: string, moved: boolean) {
+  const targets = words.slice(1).filter(word => word.dynamic || !word.text.startsWith('-'));
+  return targets.length > 0 && targets.every(word => {
+    if (word.dynamic) return false;
+    const path = drivePath(word.text.replace(/^~(?=[\\/]|$)/, () => homedir()));
+    if (!isAbsolute(path) && moved) return false;
+    return scratch(resolve(cwd, path));
+  });
+}
+// A temp or scratch target: inside a git work tree only its path within the tree counts, so a
+// repository that happens to live under the temp folder is no scratch (ADR-0423).
+function scratch(target: string) {
+  const tree = workTree(target);
+  return tree ? SCRATCH.test(relative(tree, target)) : SCRATCH.test(target) || within(tmpdir(), target);
+}
+export function shellDeletion(command: string | undefined, cwd: string) {
+  if (!command) return false;
+  const {runs, code} = invoked(command);
+  if (code.some(deletion)) return true;
+  let moved = false, opaque = false;
+  for (const words of runs) {
+    const text = words.map(word => word.text).join(' ');
+    const program = words[0].dynamic ? '' : words[0].text.toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '');
+    if (program === 'git') {
+      if (GIT_DATA.has(gitSubcommand(words) ?? '')) continue;
+      if (deletion(text)) return true;
+      continue;
+    }
+    if (DATA_PROGRAMS.has(program)) continue;
+    if (MOVES.has(program)) { moved = true; continue; }
+    if (REMOVERS.has(program) && scratchOnly(words, cwd, moved)) continue;
+    if (deletion(text)) return true;
+    opaque = true;
+  }
+  return opaque && SQL_DELETION.some(pattern => pattern.test(command));
 }
 // A force push rewrites remote history. Only a push the line runs counts, as in `externalAction`:
 // a commit message or a grep pattern that mentions one is data (27.11.2026). Inline code and a
@@ -437,7 +482,7 @@ const SCRATCH = /(?:^|[\\/])(?:tmp|temp|scratch(?:pad)?)(?:[\\/]|$)/i;
 export function shellCode(command: string, cwd: string): string | null {
   const authored: string[] = [];
   shellTargets(command, cwd, cwd, 0, authored);
-  const code = authored.find(target => CODE_FILE.test(target) && !SCRATCH.test(target) && !within(tmpdir(), target));
+  const code = authored.find(target => CODE_FILE.test(target) && !scratch(target));
   return code === undefined ? null : code.replaceAll('\\', '/');
 }
 const writes = (event: HookEvent) => event.tool === 'write' || event.tool === 'delete'
@@ -1374,7 +1419,7 @@ export function gate(event: HookEvent, context: Context): Outcome {
   const language = context.profile.policy?.language;
   const deny = (key: string, arg = ''): Outcome => ({decision:'deny', reason:message(language, key, arg)});
   const sql = event.tool === 'mcp' ? pick(event.args, ['sql','query','statement']) : undefined;
-  if (deletion(event.command) || forcePush(event.command) || deletion(sql)) return deny('deletion');
+  if (shellDeletion(event.command, event.cwd) || forcePush(event.command) || deletion(sql)) return deny('deletion');
   // Model ceiling (ADR-0403): an agent outside the profile's models or effort runs no tool.
   if (context.model) return deny(context.model.key, context.model.arg);
   // Paused task (ADR-0358): the user's or a budget gate's stop holds until the user resumes it.
@@ -1395,7 +1440,6 @@ export function gate(event: HookEvent, context: Context): Outcome {
       && guarded(context.root).some(path => within(path, resolve(event.cwd, event.path!))))
     return deny('config');
   if (event.tool === 'shell' && event.command && configWrite(event.command, event.cwd, context.root)) return deny('config');
-  if (event.tool === 'shell' && event.command) { const code = shellCode(event.command, event.cwd); if (code) return deny('shell_code', code); }
   if (writes(event)) {
     if (context.task?.phase === 'analysis') return deny('analysis');
     if (!inScope(event, context.task?.scope ?? [], context.workspace))
@@ -2421,7 +2465,9 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
           state.pending = [...(state.pending ?? []), {command, step: event.step, transcript: event.transcript}];
       }
       if (event.exitCode !== undefined) finished(command, event.exitCode);
-      return {};
+      // Shell-authored code (ADR-0423): a note after the write instead of a refusal before it.
+      const code = event.phase === 'post' ? shellCode(command, event.cwd) : null;
+      return code ? {context: message(languageOf(root, event.cwd, env), 'shell_code', code)} : {};
     }
     if ((event.phase === 'post' || event.phase === 'failed') && (event.tool === 'write' || event.tool === 'delete')) {
       progressed(treeFingerprint(workspace));
