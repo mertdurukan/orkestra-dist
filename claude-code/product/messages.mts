@@ -6,11 +6,6 @@ const named = (c: any) => c.label + (c.snippet ? ' («' + c.snippet + '»)' : ''
 const ago = (c: any, tr: boolean) => c.minutes < 1 ? (tr ? 'az önce' : 'just now') : c.minutes + (tr ? ' dk önce' : ' min ago');
 const shownKey = (key: string) => key.replace(/^(?:konu|is):/, '');
 type Text = (arg: string) => string;
-// ADR-0434: the block a handed-off chat writes; `handoff.mts` takes it from the heading on.
-export const STATE_HEADING = '# Handoff state';
-const STATE_BLOCK = STATE_HEADING + '\n## Decisions\n- each decision made or approved, with its reason; approaches tried and dropped, and why'
-  + '\n## Open work\n- each unfinished step, next one first, with its file or command'
-  + '\n## Environment\n- facts learned from tools: systems, servers, databases and schemas, paths, read-only or production limits, errors and their causes (name secrets, never write their values)';
 export const MESSAGES: Record<string, Record<string, Text>> = {
   tr: {
     // arg: JSON {name, context, prompt}; shown to the user only (no model call reads it).
@@ -88,10 +83,7 @@ export const MESSAGES: Record<string, Record<string, Text>> = {
       return 'This chat was handed off: context ' + k + '; continuing here re-reads all of it on every call.' + commit + ' Open a new chat (' + c.name + ') and paste:\n\n' + c.prompt + resume; },
     // ADR-0417: a turn that crossed the handoff ceiling winds up; after the grace its tools stop.
     wrap_up: arg => { const c = JSON.parse(arg); return 'Context is ' + Math.round(c.context / 1000) + 'k tokens, past the handoff ceiling (' + Math.round(c.ceiling / 1000)
-      + 'k); every further call re-reads all of it. Within ' + c.grace + ' tool calls reach a safe point and commit, then end the turn with what is done and what is left, followed by:\n' + STATE_BLOCK + '\nThe chat is handed off to a new one at turn end.'; },
-    // ADR-0434: the handoff state the previous chat writes; the successor's document carries it.
-    handoff_state: () => 'This chat is handed off to a new one now. Call no tools and do not go on with the work. Reply with only this block, in English, from the whole conversation:\n' + STATE_BLOCK,
-    handoff_state_prompt: () => 'This chat is handed off to a new one now; the new chat answers the request above, do not answer it. Call no tools. Reply with only this block, in English, from the whole conversation:\n' + STATE_BLOCK,
+      + 'k); every further call re-reads all of it. Within ' + c.grace + ' tool calls reach a safe point: commit, write down what is done and what is left, then end the turn. The chat is handed off to a new one at turn end.'; },
     wrap_deny: arg => 'Context ceiling (' + arg + '): tools no longer run in this turn. End the turn now with what is done and what is left; the chat is handed off at turn end.',
     handed_off_tool: arg =>'This chat was handed off; tools do not run. Stop and remind the user of the new chat (' + arg + ').',
     topic_taken: arg => { const c = JSON.parse(arg); return 'This topic (' + shownKey(c.key) + ') is open in another chat: ' + named(c) + ', last active ' + ago(c, false)

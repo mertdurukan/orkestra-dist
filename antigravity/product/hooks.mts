@@ -16,7 +16,7 @@ import yaml from './vendor/yaml/dist/index.js';
 import {approvalWord, digest, homeRoot, identifier, limitMode, present, readText, redact, rootPath, writeText, LOCATION_FILE, PLATFORMS, Store, transaction, UNKNOWN_MODEL} from './state.mts';
 import {branchMatches, loadProfile} from './policy.mts';
 import {calibration, ceilingFor, decideHandoff, decisionWindow, noteCompactions, handoffDirectory, handoffDocument, MARKER, noteBase, performHandoff, readRecord, remainingCalls,
-  sessionKey, stateBlock, successorPrompt, writeRecord, type BaseSample, type Decision, type HandoffRecord, type Launch} from './handoff.mts';
+  sessionKey, successorPrompt, writeRecord, type BaseSample, type HandoffRecord, type Launch} from './handoff.mts';
 import {launchPrompt, openSuccessor, requestFile, type Open} from './successor.mts';
 import {endTurn, turnLine} from './integration.mts';
 import {awaited} from './awaited.mts';
@@ -1513,25 +1513,14 @@ function priced(root: string, platform: string, state: HookState) {
 // task null: a chat without a task whose turn was wound up at the ceiling (ADR-0417); its work is
 // unfinished, so it hands off at this turn end instead of at the next request (revision 3).
 function stopHandoff(root: string, store: Store | null, task: Bag | null, event: HookEvent, state: HookState, workspace: string, options: Options): Outcome | null {
-  const asked = event.phase === 'stop' ? state.summary : undefined;
-  if (event.phase === 'stop') state.summary = undefined;
-  if (state.handoff) return null;
-  if (!asked && (state.context === undefined || (task && task.status !== 'open'))) return null;
+  if (state.context === undefined) return null;
+  if (state.handoff || (task && task.status !== 'open')) return null;
   const values = calibration(store, root, event.platform);
-  // ADR-0434: Claude Code's Stop can send the turn back to the model, which still has the cache warm
-  // (a headless process too, within its own turn): the old chat writes its handoff state first.
-  const summary = event.platform === 'claude-code' && event.phase === 'stop';
   // A headless turn ends its process: the next `-p --resume` process wrote the whole conversation to
   // the cache again on every turn (C10 r8, handoff-dose-claude-resume.json), so its next call is cold.
-  const decided = decideHandoff({context: state.context ?? 0, window: decisionWindow(root, event.platform, state.window ?? windowFor(null)),
-    cold: headless(event.platform, state.entry), write: priced(root, event.platform, state), summary: summary && !asked && !stateBlock(event.message),
+  const decision = decideHandoff({context: state.context, window: decisionWindow(root, event.platform, state.window ?? windowFor(null)),
+    cold: headless(event.platform, state.entry), write: priced(root, event.platform, state),
     remaining: task ? remainingCalls(task as any, values.calls_per_criterion, values.min_calls) : null, ...values});
-  const decision: Decision = asked ? {...decided, choice: 'handoff', reason: asked.reason} : decided;
-  if (!asked && decision.choice === 'handoff' && summary && !stateBlock(event.message)) {
-    state.summary = {reason: decision.reason, task: task?.id ?? null};
-    state.wrap = GRACE + 1;
-    return {block: true, reason: message('en', 'handoff_state')};
-  }
   if (decision.choice !== 'handoff') {
     // Compaction keeps the chat: a backup document goes back in after it (SessionStart `compact`).
     if (event.phase === 'compact' && store) {
@@ -1542,9 +1531,9 @@ function stopHandoff(root: string, store: Store | null, task: Bag | null, event:
     }
     return null;
   }
-  const done = performHandoff({store, taskId: asked ? asked.task : task?.id ?? null, session: event.session, decision, workspace, transcript: event.transcript,
+  const done = performHandoff({store, taskId: task?.id ?? null, session: event.session, decision, workspace, transcript: event.transcript,
     name: chatTitle(event, state), headless: headless(event.platform, state.entry), launch: options.launch, root, platform: event.platform,
-    pending: asked?.prompt, state: stateBlock(event.message), ...opener(options, state, options.env ?? process.env, event.cwd)});
+    ...opener(options, state, options.env ?? process.env, event.cwd)});
   // The user chose "burada devam" on this record: no new notice, no lock.
   if (!done.created && done.record.old_session === 'resumed') return null;
   state.handoff = done.key;
@@ -1628,16 +1617,6 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
     if (taskId && store) return store.task(taskId).language;
     try { return found ? loadProfile(root, found.project).policy?.language : undefined; } catch { return undefined; }
   };
-  // ADR-0434: an interactive Claude Code chat whose cache is still warm writes its handoff state in this
-  // turn instead of answering; its Stop hands off with the block. A cold cache hands off now, without one.
-  const lifetime = cacheLifetime(profileFor(state.answering ?? state.model), state.ttl);
-  const cold = headless(platform, state.entry) || (!!state.lastAt && lifetime !== null && now - state.lastAt > lifetime * 1000);
-  const summary = platform === 'claude-code' && !cold;
-  const ask = (reason: Decision['reason'], task: string | null, pending?: string): Outcome => {
-    state.summary = {reason, task, ...(pending ? {prompt: pending} : {})};
-    state.wrap = GRACE + 1;
-    return {context: message('en', 'handoff_state_prompt')};
-  };
   try {
     if (state.handoff) {
       const record = readRecord(directories, state.handoff);
@@ -1674,8 +1653,6 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
       const decision = {...decideHandoff({context: state.context ?? 0, window: decisionWindow(root, platform, state.window ?? windowFor(null)), remaining, ...values}),
         choice: 'handoff' as const, reason: 'user' as const};
       const working = !!open && !!remaining;
-      // A chat resumed after a handoff relocks on the record it has: no new document, no state block.
-      if (summary && !state.stay) return ask('user', working ? open!.id : null);
       const done = performHandoff({store, taskId: working ? open!.id : null, session: event.session, decision,
         workspace: found?.workspace ?? event.cwd, transcript: event.transcript, name: chatTitle(event, state), headless: headless(platform, state.entry),
         launch: options.launch, root, platform, finished: working ? null : open, ...opener(options, state, env, event.cwd)});
@@ -1694,10 +1671,11 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
     const active = store?.active() ?? null;
     const values = calibration(store, root, platform);
     if (!active || remainingCalls(active, values.calls_per_criterion) === 0) {
+      const lifetime = cacheLifetime(profileFor(state.answering ?? state.model), state.ttl);
+      const cold = headless(platform, state.entry) || (!!state.lastAt && lifetime !== null && now - state.lastAt > lifetime * 1000);
       const decision = decideHandoff({context: state.context, window: decisionWindow(root, platform, state.window ?? windowFor(null)), remaining: null,
-        cold, write: priced(root, platform, state), summary, ...values});
+        cold, write: priced(root, platform, state), ...values});
       if (decision.choice !== 'handoff') return null;
-      if (summary) return ask(decision.reason, null, prompt);
       const finished = active?.status === 'open' ? active : null;
       const done = performHandoff({store, taskId: null, session: event.session, decision, workspace: found?.workspace ?? event.cwd,
         transcript: event.transcript, name: chatTitle(event, state), headless: headless(platform, state.entry), launch: options.launch,
@@ -1709,6 +1687,7 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
     }
     if (!store) return null;
     // A cache whose lifetime is not published (Gemini implicit caching) is never assumed cold.
+    const lifetime = cacheLifetime(profileFor(state.answering ?? state.model), state.ttl);
     if (headless(platform, state.entry) || !state.context || !state.lastAt || lifetime === null || now - state.lastAt <= lifetime * 1000) return null;
     const task = active;
     if (!task || task.status !== 'open') return null;
@@ -2014,9 +1993,7 @@ type HookState = {question: boolean; approved: boolean; settings: boolean; promp
   // while the turn is past the ceiling); the user kept this chat after a handoff ("continue here").
   live?: number; wrap?: number; stay?: boolean;
   // ADR-0426: the chat title from the last event that carried one (Stop carries none).
-  title?: string;
-  // ADR-0434: this chat was asked for its handoff state; the next Stop hands off with the block it wrote.
-  summary?: {reason: Decision['reason']; prompt?: string; task: string | null}};
+  title?: string};
 const EMPTY: HookState = {question:false, approved:false, settings:false, prompt:null, promptText:null, offset:0, seen:[], failures:{}, pending:[],
   calls:0, idle:0, turnStart:0, trees:[], reported:[]};
 const fresh = (): HookState => ({...EMPTY, seen:[], failures:{}, pending:[], trees:[], reported:[]});
@@ -2313,12 +2290,8 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       if (latest.context !== null) state.context = latest.context;
     }
     try {
-      // A turn that was asked for the handoff state and never reached Stop (interrupted) starts unwound.
-      if (state.summary) { state.summary = undefined; state.wrap = undefined; }
       const handed = promptHandoff(platform, root, env, event, state, now, options);
       if (handed?.block) return handed;
-      // ADR-0434: this turn only writes the handoff state; no other note goes with the request.
-      if (state.summary) return handed ?? {};
       const topic = promptTopic(platform, root, env, event, state, now, options);
       if (topic?.block) return topic;
       // Claude Code's SessionStart runs in the background (ADR-0373): the open task reaches the
@@ -2430,7 +2403,6 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       // (mcp__ccd_*, $.mcp.call runs PreToolUse) neither count nor stop.
       if (state.wrap !== undefined && !/^mcp__ccd_/.test(event.name)) {
         state.wrap += 1;
-        if (state.summary) return {decision:'deny', reason:message('en', 'handoff_state')};
         if (state.wrap > GRACE) return {decision:'deny', reason:message('en', 'wrap_deny', Math.round((state.context ?? 0) / 1000) + 'k tokens')};
       }
       // A push follows the GitHub rule of the repository it pushes (one project for every push of
