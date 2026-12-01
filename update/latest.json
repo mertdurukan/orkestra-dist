@@ -1,7 +1,7 @@
 {
   "format": 1,
   "stamp": "8b73b26df631",
-  "published": "2026-12-01T10:08:28Z",
+  "published": "2026-12-01T10:19:48Z",
   "product": {
     "awaited.mts": "7b27e3a43e390e79ddc4f1242a952e7138631ed0010a38d403098e5e6d858c38",
     "check.mts": "25bdf2b4b180b487fe0f7b4266bf097bac5a274aee227ab09436dd943bceba9c",
@@ -131,7 +131,7 @@
       "commands/takeover.md": "ab844df2a47cd50e9ccda9dd060a3654ee21a101ff69a8fef0b287e80452d4cb",
       "docs/ayarlar.md": "61fbaf28af479de180484056c29b790dab8e034642a5fae61702fb0ee5939896",
       "docs/istenen-durum.md": "c2aeee793324d5b59d709b073194bf869ca40a56af30ee0171689e26dded79f9",
-      "docs/kurulum.md": "594f297804268abcd461d533efa2314772117f511c22621fcf7720eaa6745b9a",
+      "docs/kurulum.md": "83a78be59ae84a5d25ed49ad5e66423b28f2608eeffd8178f6f1c796e2c73c31",
       "docs/tasima.md": "83fd4a8800b825544fe63da7be347ef36649967ab1c1e55d6fe194807e294253",
       "entry.mjs": "df56fe45cc9097eb45e44af0b2b7823d82a1e554f5f741677a1c7ba2669f36df",
       "examples/orchestrator.example.yaml": "64f69c7363700918c0043fce0f36cea4ad3e14382c11352c111052887f89969e",
@@ -145,7 +145,7 @@
       "mods/orkestra-devir/hooks/register.ts": "76e2f4f389cb603a509a825e665b90e36174b7970c01f2dea6b5ee43a6445cf8",
       "mods/orkestra-devir/types/index.d.ts": "b417ed2471adda473ae1a16c40ebc9931695296993af02082a820e2fa40dedc4",
       "probe.mjs": "88574ea7bd11a8f4e3b1dfef3be55ae657380fb0e8b1b9a0e39f88b179dac1f3",
-      "README.md": "de87d43011bb03d6546fda2b27ec09545b4f71c2263524b5e966115fa3e810ab",
+      "README.md": "ee405d2022e1cc4f12714df1517f44d8276c823a4888c64891b9317c41ad565b",
       "runtime.mjs": "8b51e615ebd520ec2e86c4263dba114c4209a1a693d8c6a2b32deca7a35de686",
       "schemas/orchestrator.schema.json": "5677be49f86a4242404ed9c81100e61b2c4b5e5f3cb04819fcdd5847c0fb9f7b",
       "selection.mjs": "607cd11f4fec803dab9bea5f97006529746d7aef30a4c88c906b14ddd9f2c94f"
@@ -188,7 +188,7 @@
       "selection.mjs": "607cd11f4fec803dab9bea5f97006529746d7aef30a4c88c906b14ddd9f2c94f"
     }
   },
-  "commit": "59c87bfbf57ff631f95689339f9c8799da0e6bf1",
+  "commit": "82fa1d117491dbbb43f9ab0716ad84a32981fa3c",
   "source": "claude-code",
-  "signature": "OW+z6bU1NngFNuRcShkbNGIyZZjmQdTQV5IQsLJnT3fssi2vBwEFm8pxDGEhRXhvui1rmbxw5sWqfNHC3ZD1BQ=="
+  "signature": "ooTgzFnYF0c2qROiX9/sOs9z62ZcnG8eHilZM8172k2TsG5dMh04ZU8wTmX35/dQEjHUYbLJdJfBa9FBWdNPDg=="
 }
