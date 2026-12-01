@@ -8,6 +8,7 @@ import {spawn, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {limitMode, redact, type Store} from './state.mts';
 import {commitWorkspace, type CommitResult, type Open, type OpenState} from './successor.mts';
+import {STATE_HEADING} from './messages.mts';
 
 // Prices come from the model profile table (`models.mts`, `models.json`), in cache-read tokens.
 // Calibrated by the live C10 dose-response (ADR-0367 revision 8, Sonnet 5.5, 12 bases of 50k-400k,
@@ -146,15 +147,17 @@ export type Decision = {choice: 'continue' | 'handoff'; reason: 'done' | 'floor'
 // remaining null: the work left is unknown (no task, or a finished task and a new request); it counts
 // as the measured minimum work, `min_calls` (revision 9: with the ceiling alone a chat went on to 400k,
 // where continuing cost 10x the handoff at 192k already, P3-KANIT p11).
+// summary (ADR-0434): the old chat writes the handoff state first, one more call that reads C from the cache.
 export function decideHandoff(input: {context: number; window: number; remaining: number | null; cold?: boolean;
-  base?: number; shared?: number; ceiling?: number; floor?: number; margin?: number; min_calls?: number; write?: number | null}): Decision {
+  base?: number; shared?: number; ceiling?: number; floor?: number; margin?: number; min_calls?: number; write?: number | null;
+  summary?: boolean}): Decision {
   const C = input.context, N = input.remaining ?? (input.min_calls ?? DEFAULTS.min_calls);
   const cold = !!input.cold, B = input.base ?? DEFAULTS.base, W = input.write ?? null;
   // The system prefix stays cached across sessions of one setup: a first call writes only the rest.
   const S = Math.max(0, Math.min(input.shared ?? DEFAULTS.shared, B, C));
   const ceiling = ceilingFor(input.window, input.ceiling);
   const continueUnits = N <= 0 || W === null ? 0 : (cold ? (C - S) * W + S + (N - 1) * C : N * C);
-  const handoffUnits = N <= 0 || W === null ? 0 : (B - S) * W + S + (N - 1) * B;
+  const handoffUnits = N <= 0 || W === null ? 0 : (B - S) * W + S + (N - 1) * B + (input.summary ? C : 0);
   const result = (choice: Decision['choice'], reason: Decision['reason']): Decision =>
     ({choice, reason, context: C, ceiling, remaining: N, continue_units: continueUnits, handoff_units: handoffUnits, cold});
   if (!(N > 0) || !Number.isFinite(C)) return result('continue', 'done');
@@ -185,9 +188,35 @@ export function conversation(transcript: string | undefined) {
     const text = clean(textOf(entry?.message?.content ?? entry?.content));
     if (!text || text.startsWith('<command-') || text.startsWith('<local-command')) continue;
     if (role === 'user') users.push(text);
-    else if (role === 'assistant' && text.length > 40) answers.push(text);
+    else if (role === 'assistant') {
+      // The handoff state block goes in its own section (ADR-0434), not again among the answers.
+      const answer = text.split(STATE_HEADING)[0].trim();
+      if (answer.length > 40) answers.push(answer);
+    }
   }
   return {users, answers};
+}
+// ADR-0434: the handoff state block of a text, from its heading on; null when it has none.
+export const STATE_CHARS = 8000;
+export function stateBlock(text: string | undefined | null) {
+  const at = text ? text.lastIndexOf(STATE_HEADING) : -1;
+  return at < 0 ? null : clip(text!.slice(at + STATE_HEADING.length).trim(), STATE_CHARS) || null;
+}
+// MCP servers the chat called (`mcp__<server>__<tool>`): the systems the work touched.
+export function servers(transcript: string | undefined) {
+  const found = new Set<string>();
+  if (!transcript || !existsSync(transcript)) return [];
+  for (const match of readFileSync(transcript, 'utf8').matchAll(/"type":"tool_use","id":"[^"]*","name":"mcp__([^"]+?)__/g))
+    if (!match[1].startsWith('ccd_')) found.add(match[1]);
+  return [...found].slice(0, 20);
+}
+// Where the work stands in git, read without a model (ADR-0434).
+function where(workspace: string) {
+  const run = (args: string[]) => spawnSync('git', args, {cwd: workspace, encoding: 'utf8', windowsHide: true, timeout: 10000});
+  const branch = run(['rev-parse', '--abbrev-ref', 'HEAD']);
+  const log = run(['log', '-5', '--format=%h %s']);
+  return {branch: branch.status === 0 ? branch.stdout.trim() : null,
+    commits: log.status === 0 ? log.stdout.split('\n').filter(Boolean).map(line => clip(line, 160)) : []};
 }
 function changed(workspace: string, base: string | null | undefined) {
   const run = (args: string[]) => spawnSync('git', args, {cwd: workspace, encoding: 'utf8', windowsHide: true, timeout: 10000});
@@ -220,7 +249,9 @@ export function keepRequests(users: string[], budget = REQUEST_CHARS): [number, 
 // task null: a chat without an open task (revision 3); the document carries the requests verbatim,
 // the last answers and git only. finished: the task this chat completed, named for reference.
 export function handoffDocument(input: {task: Bag | null; archive: string; transcript?: string; workspace: string;
-  prompt?: string; finished?: Bag | null; commit?: CommitResult}) {
+  prompt?: string; finished?: Bag | null; commit?: CommitResult;
+  // ADR-0434: the block the old chat wrote; previous: the block of the handoff this chat came from.
+  state?: string | null; previous?: string | null}) {
   const {task} = input;
   const {users, answers} = conversation(input.transcript);
   const kept = keepRequests(users);
@@ -228,6 +259,12 @@ export function handoffDocument(input: {task: Bag | null; archive: string; trans
   const pending = input.prompt ? ['', '## Pending user request', clip(input.prompt, 4000)] : [];
   const commit = input.commit?.state === 'committed' ? [`- handoff commit: ${input.commit.head} (${input.commit.branch ?? 'no branch'})`]
     : input.commit?.state === 'failed' ? ['- handoff commit failed: ' + input.commit.error] : [];
+  const git = where(input.workspace);
+  const used = servers(input.transcript);
+  const state = input.state ? ['', STATE_HEADING + ' (written by the previous chat)', input.state.replace(/^## /gm, '### ')]
+    : input.previous ? ['', STATE_HEADING + ' (from the handoff before; the previous chat wrote none)', input.previous.replace(/^## /gm, '### ')] : [];
+  const environment = ['', '## Where the work is', '- folder: ' + input.workspace, ...(git.branch ? ['- branch: ' + git.branch] : []),
+    ...(git.commits.length ? ['- last commits: ' + git.commits.join(' | ')] : []), ...(used.length ? ['- MCP servers used: ' + used.join(', ')] : [])];
   const tree = ['', '## Files', ...commit, ...(files.status.length ? files.status.map(line => '- ' + line) : ['- working tree clean'])];
   const requests = ['', '## User requests (verbatim)',
     ...(kept.length ? kept.map(([number, text]) => `### ${number}\n${text}`) : ['- no transcript'])];
@@ -245,7 +282,7 @@ export function handoffDocument(input: {task: Bag | null; archive: string; trans
       'This document replaces the previous chat; the user requests below are verbatim and still apply.', '',
       '## First move', input.prompt ? 'Answer the pending request; earlier requests are context.'
         : 'Check whether the last user request was fulfilled.',
-      ...pending, ...earlier, ...tree, ...requests, ...last,
+      ...pending, ...state, ...environment, ...earlier, ...tree, ...requests, ...last,
     ].join('\n')), DOCUMENT_CHARS);
   }
   const criteria = (task.criteria as string[]).map((criterion, index) => (index + 1) + '. ' + criterion);
@@ -256,7 +293,7 @@ export function handoffDocument(input: {task: Bag | null; archive: string; trans
     `Task: ${task.id} · status ${task.status}/${task.phase} · archive: ${input.archive}`,
     'This document replaces the previous chat; the user requests below are verbatim and still apply.', '',
     '## First move', task.status === 'open' ? 'Complete the criteria in order: ' + (task.criteria as string[]).join(' | ') : 'Task closed; answer the pending request.',
-    ...pending, ...earlier,
+    ...pending, ...state, ...environment, ...earlier,
     '', '## Criteria', ...criteria,
     ...(summary.length ? ['', '## Summary', ...summary] : []),
     ...(task.checkpoint ? ['', '## Checkpoint', String(task.checkpoint)] : []),
@@ -292,6 +329,20 @@ export function writeRecord(record: FoundRecord, key: string) {
   const {directory, ...rest} = record;
   writeFileSync(join(directory, key + '.json'), JSON.stringify(rest, null, 2));
 }
+// The state block of the handoff this chat started from (its first request carries the key), so a
+// chain of handoffs keeps the decisions when the last chat wrote no block (ADR-0434).
+function previousState(directories: string[], transcript: string | undefined) {
+  const first = conversation(transcript).users[0];
+  const key = first ? MARKER.exec(first)?.[1] : undefined;
+  const record = key ? readRecord(directories, key) : null;
+  let lines: string[];
+  try { lines = record && existsSync(record.document) ? readFileSync(record.document, 'utf8').split('\n') : []; } catch { return null; }
+  // In a document the block's parts are `###`; the next `##` section ends it.
+  const start = lines.findIndex(line => line.startsWith(STATE_HEADING + ' ('));
+  if (start < 0) return null;
+  const end = lines.findIndex((line, index) => index > start && /^#{1,2} /.test(line));
+  return lines.slice(start + 1, end < 0 ? undefined : end).join('\n').replace(/^### /gm, '## ').trim() || null;
+}
 // The line the successor starts with; the prompt hook finds the record by its key and puts the
 // document into the successor's context, so the successor reads no file for it.
 export const MARKER = /Devir anahtarı: ([0-9a-f]{16})/;
@@ -313,7 +364,9 @@ export function performHandoff(input: {store: Store | null; taskId: string | nul
   commit?: boolean; open?: Open; entry?: string; model?: string; env?: Bag;
   // cwd: the session's own folder (a worktree of the project, live 27.11.2026); the commit and the
   // successor go there, the project workspace only names the project.
-  cwd?: string}) {
+  cwd?: string;
+  // ADR-0434: the handoff state block the old chat wrote (null: it wrote none).
+  state?: string | null}) {
   const {store, taskId, session, decision} = input;
   const key = sessionKey(session);
   const directory = handoffDirectory(input.root, input.platform, store);
@@ -327,7 +380,8 @@ export function performHandoff(input: {store: Store | null; taskId: string | nul
   const tree = input.cwd || input.workspace;
   const commit = input.commit === false ? undefined : commitWorkspace(tree, name);
   writeFileSync(documentPath, handoffDocument({task, archive: archive.path, transcript: input.transcript,
-    workspace: input.workspace, prompt: input.pending, finished: input.finished, commit}));
+    workspace: input.workspace, prompt: input.pending, finished: input.finished, commit, state: input.state,
+    previous: input.state ? null : previousState([directory, handoffDirectory(input.root, input.platform, null)], input.transcript)}));
   const record: HandoffRecord = {task: task?.id ?? '', from_session: key, name, archive: archive.path,
     document: documentPath, prompt: '', old_session: 'archived', launch: input.headless ? 'started' : 'manual',
     reason: decision.reason, context: decision.context, at: new Date().toISOString(), ...(commit ? {commit} : {})};

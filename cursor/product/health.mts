@@ -49,7 +49,7 @@ function runSuite(suite: Suite, cwd: string): Promise<Item> {
 }
 
 // The installed platform package carries the product without its tests: there the list says where they run.
-async function tests(suites: Suite[], code: string): Promise<Item[]> {
+export async function tests(suites: Suite[], code: string): Promise<Item[]> {
   if (!existsSync(join(code, 'package.json')) || !existsSync(join(code, 'platforms'))) return [{group: 'testler', check: 'test grupları',
     status: 'warn', detail: 'kurulu pakette test dosyası yok; orkestra kaynak klasöründe çalıştır: node cli.mts doctor --all'}];
   return Promise.all(suites.map(s => runSuite(s, code)));
