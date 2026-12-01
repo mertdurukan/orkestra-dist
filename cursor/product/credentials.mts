@@ -18,7 +18,7 @@ export type Vault = {
   // Last write time per target; null when the target is not stored.
   written: (targets: string[]) => Promise<Map<string, Date | null>>;
 };
-export type CredentialOptions = {terminal?: Terminal; vault?: Vault; sources?: CredentialSources};
+export type CredentialOptions = {terminal?: Terminal; vault?: Vault; sources?: CredentialSources; apply?: boolean};
 
 const STORE = {wincred: 'Windows Kimlik Yöneticisi', folder: 'düz metin dosyası'};
 const day = (date: Date | null) => date ? date.toISOString().slice(0, 10) : 'bulunamadı';
@@ -50,7 +50,28 @@ export async function credentialCommand(root: string, action: string | undefined
     if (plain) lines.push('', `${plain} kimlik düz metin dosyasında; "orkestra credential set AD --project ${project}" ile Windows Kimlik Yöneticisi'ne taşınır.`);
     return {report: lines.join('\n'), ok: true};
   }
-  if (action !== 'show' && action !== 'set') throw new Error('credential needs list, show or set');
+  if (action === 'import') {
+    // Every plain-text reference moves into Credential Manager inside this process: value from the file
+    // to the vault, never to output, so the agent may run it. Dry run unless --apply; files stay.
+    if (name) throw new Error('excess arguments');
+    const plain = Object.keys(connections).sort().filter(item => credentialReference(connections[item]).kind === 'folder');
+    if (!options.apply)
+      return {report: `${project}: ${plain.length} kimlik düz metin dosyasında; --apply ile Windows Kimlik Yöneticisi'ne taşınır.`, ok: true};
+    const moved: Record<string, string> = {}, failed: string[] = [];
+    for (const item of plain) {
+      const target = `Orkestra:${project}:${item}`;
+      try {
+        await vault.write(target, (await resolveCredential(profile, item, options.sources)).reveal());
+        moved[item] = `wincred:${target}`;
+      } catch (error) { failed.push(`${item}: ${(error as Error).message}`); }
+    }
+    if (Object.keys(moved).length) saveReferences(root, project, moved);
+    const lines = [`${project}: ${Object.keys(moved).length} kimlik Windows Kimlik Yöneticisi'ne taşındı.`];
+    if (failed.length) lines.push(`${failed.length} kimlik dosyada kaldı:`, ...failed.map(line => '  ' + line));
+    lines.push(`Düz metin dosyaları silinmedi (${options.sources?.folderRoot ?? defaultCredentialFolder()}); Orkestra artık onları okumuyor.`);
+    return {report: lines.join('\n'), ok: failed.length === 0};
+  }
+  if (action !== 'show' && action !== 'set') throw new Error('credential needs list, show, set or import');
   if (!name || !NAME.test(name)) throw new Error('credential needs a NAME (letters, digits, _ . -)');
   const terminal = options.terminal ?? processTerminal();
   // An agent's shell is a pipe; a value is shown or typed only on the person's own terminal.
@@ -65,20 +86,22 @@ export async function credentialCommand(root: string, action: string | undefined
   if (!value) throw new Error('empty credential');
   await vault.write(target, value);
   const reference = `wincred:${target}`;
-  if (connections[name] !== reference) {
-    const path = join(root, 'config', 'device.yaml');
-    const device = existsSync(path) ? parse(path) : {schema_version: 1, projects: {}};
-    if (device?.schema_version !== 1) throw new Error('unsupported device schema');
-    device.projects ??= {};
-    const entry = device.projects[project] ??= {};
-    entry.connections = {...(entry.connections ?? {}), [name]: reference};
-    mkdirSync(dirname(path), {recursive: true});
-    atomic(path, yaml.stringify(device));
-  }
+  if (connections[name] !== reference) saveReferences(root, project, {[name]: reference});
   const lines = [`${name} kaydedildi: ${STORE.wincred} (${target}).`];
   if (previous?.kind === 'folder')
     lines.push(`Eski değer hâlâ düz metin dosyasında: ${join(options.sources?.folderRoot ?? defaultCredentialFolder(), previous.service, previous.file + '.env')} (${previous.key}); artık okunmuyor, silebilirsin.`);
   return {report: lines.join('\n'), ok: true};
+}
+
+function saveReferences(root: string, project: string, references: Record<string, string>) {
+  const path = join(root, 'config', 'device.yaml');
+  const device = existsSync(path) ? parse(path) : {schema_version: 1, projects: {}};
+  if (device?.schema_version !== 1) throw new Error('unsupported device schema');
+  device.projects ??= {};
+  const entry = device.projects[project] ??= {};
+  entry.connections = {...(entry.connections ?? {}), ...references};
+  mkdirSync(dirname(path), {recursive: true});
+  atomic(path, yaml.stringify(device));
 }
 
 // Hidden entry: raw mode, no echo; a paste arrives as one chunk.
@@ -144,12 +167,20 @@ function powershell(script: string, env: Record<string, string>, input?: string)
     child.stdin?.end(input ?? '');
   });
 }
+// CRED_MAX_CREDENTIAL_BLOB_SIZE is 2560 bytes: UTF-16LE (as cmdkey writes) when it fits, else UTF-8, which
+// the reader tells apart by the second byte (a PEM key or a long JSON value does not fit as UTF-16LE).
+export function credentialBlob(value: string) {
+  const wide = Buffer.from(value, 'utf16le');
+  if (wide.length <= 2560) return wide;
+  const narrow = Buffer.from(value, 'utf8');
+  if (narrow.length <= 2560 && narrow.length > 1 && narrow[1] !== 0) return narrow;
+  throw new Error('credential longer than 2560 bytes');
+}
 export function windowsVault(): Vault {
   return {
     write: async (target, value) => {
-      await powershell(`$v=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd()))
-if(-not [OrkestraVault]::Write($env:ORKESTRA_CREDENTIAL_TARGET,[Text.Encoding]::Unicode.GetBytes($v))){exit 1}`,
-        {ORKESTRA_CREDENTIAL_TARGET: target}, Buffer.from(value, 'utf8').toString('base64'));
+      await powershell(`if(-not [OrkestraVault]::Write($env:ORKESTRA_CREDENTIAL_TARGET,[Convert]::FromBase64String([Console]::In.ReadToEnd()))){exit 1}`,
+        {ORKESTRA_CREDENTIAL_TARGET: target}, credentialBlob(value).toString('base64'));
     },
     written: async targets => {
       const out = await powershell(`foreach($t in $env:ORKESTRA_CREDENTIAL_TARGETS -split "\`n"){[Console]::Out.WriteLine([OrkestraVault]::Written($t))}`,

@@ -42,7 +42,7 @@ export const USAGE: Record<string, string> = {
   mcp: 'mcp status | mcp enable|disable jira|github|postgresql [--platform claude-code|cursor|antigravity] [--apply]',
   lean: 'lean status | lean on|off [--apply]',
   'env-check': 'env-check --sql | env-check TASK --work FILE --reference FILE',
-  credential: 'credential list --project ID | credential show|set NAME --project ID',
+  credential: 'credential list --project ID | credential show|set NAME --project ID | credential import --project ID [--apply]',
 };
 export const HELP = {
   usage: 'node cli.mts --platform ID --project ID COMMAND ...; in a package: node launcher.mjs --surface cli task --project PROJECT [--model MODEL] COMMAND ...',
@@ -125,7 +125,7 @@ async function command(argv: string[], root: string) {
   }
   if (command === 'credential') {
     // Names in the list; a value is shown or typed only on the person's own terminal (ADR-0439).
-    return credentialCommand(root, subject, stage, values.project);
+    return credentialCommand(root, subject, stage, values.project, {apply: !!values.apply});
   }
   if (command === 'mcp') {
     // On-demand MCP server in this workspace's MCP file (ADR-0372); dry run unless --apply.
