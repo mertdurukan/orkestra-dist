@@ -162,7 +162,9 @@ not enforced.
   (direct writes to `<root>/config` and `<root>/state`) and settings request (`settings-set` and
   `settings-import` pass only with the user's settings request in that turn); write lock (stage 1 and
   turns whose prompt ends with `?`); scope (`start|replan --scope PATH`, workspace-relative prefixes;
-  empty means off); working-tree write lock (one writer per tree for the holder's turn: released at
+  empty means off); write lock (one writer per file, per tree only for whole-tree git commands such
+  as commit, checkout, merge; shell writes lock their targets, an unknown target the cwd tree, ADR-0438;
+  held for the holder's turn: released at
   Stop, renewed by each holder event for 2 minutes, a running shell command keeps it up to 10 minutes;
   another session is denied and told to move to its own worktree, the holder's next prompt names
   another session's writes; ADR-0352, ADR-0378); loop guard (the same failed command with the same working-tree fingerprint is

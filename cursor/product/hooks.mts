@@ -1277,7 +1277,11 @@ export function pushBranches(command: string, cwd: string): string[] | null {
 // null when a push sits where its folder cannot be told: a nested shell, a substitution, inline code,
 // a dynamic or relative-to-unknown `cd`, `--git-dir`/`--work-tree`; the caller keeps the session folder.
 export function pushPlaces(command: string, cwd: string): {cwd: string; repo: string}[] | null {
-  const pushes = invoked(command).runs.filter(words => { const at = gitIndex(words); return at !== undefined && words[at]?.text.toLowerCase() === 'push'; });
+  return gitPlaces(command, cwd, (words, at) => words[at]?.text.toLowerCase() === 'push');
+}
+// The same for the git runs `match` picks (a whole-tree command for the write lock, ADR-0438).
+function gitPlaces(command: string, cwd: string, match: (words: Word[], at: number) => boolean): {cwd: string; repo: string}[] | null {
+  const pushes = invoked(command).runs.filter(words => { const at = gitIndex(words); return at !== undefined && match(words, at); });
   if (!pushes.length || substitutions(command).length) return null;
   const places: {cwd: string; repo: string}[] = [];
   let directory: string | null = cwd;
@@ -1297,7 +1301,7 @@ export function pushPlaces(command: string, cwd: string): {cwd: string; repo: st
     else if (head === 'pushd' || head === 'push-location') { stack.push(directory); directory = moved(words.slice(1)); }
     else if (head === 'popd' || head === 'pop-location') directory = stack.length ? stack.pop()! : null;
     const at = gitIndex(words);
-    if (at === undefined || words[at]?.text.toLowerCase() !== 'push') continue;
+    if (at === undefined || !match(words, at)) continue;
     if (directory === null) return null;
     let repo = directory;
     for (let index = 1; index < at; index++) {
@@ -1444,9 +1448,10 @@ export function gate(event: HookEvent, context: Context): Outcome {
     if (context.task?.phase === 'analysis') return deny('analysis');
     if (!inScope(event, context.task?.scope ?? [], context.workspace))
       return {decision:'deny', reason:scopeRefusal(language, context.task, (context.task?.scope ?? []).join(', '))};
-    // Claude Code can move to its own worktree; Cursor and Antigravity work in the workspace folder (ADR-0378).
-    if (context.lockedBy) return deny(event.platform === 'claude-code' ? 'lock' : 'lock_shared', context.lockedBy);
   }
+  // Claude Code can move to its own worktree; Cursor and Antigravity work in the workspace folder (ADR-0378).
+  // Set for a write tool, a whole-tree git command or a shell write (ADR-0438).
+  if (context.lockedBy) return deny(event.platform === 'claude-code' ? 'lock' : 'lock_shared', context.lockedBy);
   if (context.loop && event.command) return deny('loop', event.command.length > 120 ? event.command.slice(0, 117) + '...' : event.command);
   const external = externalAction(event);
   if (external) {
@@ -1725,7 +1730,8 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
 }
 
 // ---- working-tree write lock -------------------------------------------------------------------
-// One writer per working tree across sessions and platforms, for the length of a turn (ADR-0378): the
+// One writer per file (per tree for whole-tree git commands, ADR-0438) across sessions and platforms,
+// for the length of a turn (ADR-0378): the
 // lock goes when the holder's turn ends (Stop), is handed off or the holder stops sending events. Every
 // event of the holder renews it for LOCK_TTL_MS; a shell command keeps it for LOCK_INFLIGHT_MS until
 // its PostToolUse (Claude Code's longest Bash timeout), so a long test run keeps its tree. A released
@@ -1753,8 +1759,8 @@ function withLocks<T>(root: string, use: (db: DatabaseSync) => T, fallback: T, n
   const db = new DatabaseSync(lockPath(root));
   try { openLocks(db, now); return use(db); } finally { db.close(); }
 }
-// The lock key is the git work tree that holds the write target, not the project workspace of
-// device.yaml: sessions in separate worktrees of one repository (Claude Desktop
+// A lock belongs to the git work tree that holds the write target (a file, ADR-0438), not the project
+// workspace of device.yaml: sessions in separate worktrees of one repository (Claude Desktop
 // `<repo>/.claude/worktrees/<name>`) no longer block each other, and a target outside any work tree
 // (e.g. a memory file under ~/.claude) takes no lock (ADR-0352 revision 1). A worktree has a `.git`
 // file, a main checkout a `.git` directory; plain fs checks, no git process.
@@ -1764,19 +1770,70 @@ export function workTree(target: string): string | null {
     if (dirname(directory) === directory) return null;
   }
 }
-export function writeLock(root: string, workspace: string, holder: string, label: string, now = Date.now(), ttl = LOCK_TTL_MS): string | null {
+// A lock row's key: the resolved path, case-folded where the file system ignores case.
+const lockKey = (path: string) => process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path);
+// The key is the written file; a whole-tree command (commit, checkout, merge...) keys its work tree
+// (ADR-0438). A file row waits for another holder's row on the file or on its tree; a tree row waits
+// for any row of another holder in the tree. A file write also leaves its tree row as the tree's last
+// writer (until=0 unless the holder has the tree locked), which `changedTrees` reads.
+export type LockTarget = {key: string; tree: string};
+function liveIn(db: DatabaseSync, tree: string, holder: string, now: number): string | null {
+  const row = db.prepare('SELECT holder,label,until FROM locks WHERE tree=?').get(tree);
+  if (row && row.holder !== holder && Number(row.until) > now) return String(row.label);
+  const prefix = tree + (process.platform === 'win32' ? '\\' : '/');
+  for (const file of db.prepare('SELECT tree,label FROM locks WHERE holder<>? AND until>? AND substr(tree,1,?)=?').all(holder, now, prefix.length, prefix) as any[]) {
+    // A row inside a nested work tree (`.claude/worktrees/<name>`) belongs to that tree.
+    const owner = workTree(String(file.tree));
+    if (owner && lockKey(owner) === tree) return String(file.label);
+  }
+  return null;
+}
+// What a call locks (ADR-0438): a write tool its file; a shell line the trees its whole-tree git runs
+// change and the files it writes; a write whose target cannot be told, the cwd's tree. Only targets
+// inside a work tree; outside one (a memory file under ~/.claude) nothing.
+const TREE_GIT = /^(?:commit|checkout|switch|merge|rebase|reset|stash|pull|cherry-pick|revert)$/;
+export function lockTargets(event: HookEvent): LockTarget[] {
+  const found: LockTarget[] = [];
+  const file = (path: string) => { const tree = workTree(path); if (tree) found.push({key: path, tree}); };
+  const whole = (path: string) => { const tree = workTree(path); if (tree) found.push({key: tree, tree}); };
+  if (event.tool === 'write' || event.tool === 'delete') { if (event.path) file(resolve(event.cwd, event.path)); return found; }
+  if (event.tool !== 'shell' || !event.command) return found;
+  const reads = /^(?:list|show)$/;
+  const runs = (words: Word[], at: number) => TREE_GIT.test(words[at]?.text.toLowerCase() ?? '')
+    && !(words[at].text.toLowerCase() === 'stash' && reads.test(words[at + 1]?.text.toLowerCase() ?? ''));
+  if (invoked(event.command).runs.some(words => { const at = gitIndex(words); return at !== undefined && runs(words, at); })) {
+    const places = gitPlaces(event.command, event.cwd, runs);
+    if (places) for (const place of places) whole(place.repo); else whole(event.cwd);
+  }
+  const candidate = shellTargets(event.command, event.cwd);
+  if (candidate?.unresolved) whole(event.cwd);
+  else for (const target of candidate?.targets ?? []) file(target);
+  return found;
+}
+export function writeLock(root: string, target: string | LockTarget[], holder: string, label: string, now = Date.now(), ttl = LOCK_TTL_MS): string | null {
+  const targets = (typeof target === 'string' ? [{key: target, tree: target}] : target)
+    .map(item => ({key: lockKey(item.key), tree: lockKey(item.tree)}));
+  if (!targets.length) return null;
   mkdirSync(join(root, 'state'), {recursive:true});
   const db = new DatabaseSync(lockPath(root));
   try {
     openLocks(db, now);
-    const tree = resolve(workspace).toLowerCase();
-    // The holder's own lock with more than half its TTL left needs no write (one commit per half TTL).
-    const held = db.prepare('SELECT holder,until FROM locks WHERE tree=?').get(tree);
-    if (held && held.holder === holder && Number(held.until) - now > ttl / 2) return null;
+    // The holder's own locks with more than half their TTL left need no write (one commit per half TTL).
+    if (targets.every(item => { const held = db.prepare('SELECT holder,until FROM locks WHERE tree=?').get(item.key);
+      return held && held.holder === holder && Number(held.until) - now > ttl / 2; })) return null;
     return transaction(db, () => {
-      const row = db.prepare('SELECT holder,label,until FROM locks WHERE tree=?').get(tree);
-      if (row && row.holder !== holder && Number(row.until) > now) return String(row.label);
-      db.prepare('INSERT OR REPLACE INTO locks VALUES(?,?,?,?)').run(tree, holder, label, now + ttl);
+      for (const item of targets) {
+        const row = db.prepare('SELECT holder,label,until FROM locks WHERE tree=?').get(item.key);
+        if (row && row.holder !== holder && Number(row.until) > now) return String(row.label);
+        const tree = item.key === item.tree ? liveIn(db, item.tree, holder, now)
+          : (row => row && row.holder !== holder && Number(row.until) > now ? String(row.label) : null)(db.prepare('SELECT holder,label,until FROM locks WHERE tree=?').get(item.tree));
+        if (tree) return tree;
+      }
+      for (const item of targets) {
+        db.prepare('INSERT OR REPLACE INTO locks VALUES(?,?,?,?)').run(item.key, holder, label, now + ttl);
+        if (item.key !== item.tree) db.prepare('INSERT INTO locks VALUES(?,?,?,0) ON CONFLICT(tree) DO UPDATE SET holder=excluded.holder,label=excluded.label,until=0 WHERE NOT (locks.holder=excluded.holder AND locks.until>?)')
+          .run(item.tree, holder, label, now);
+      }
       return null;
     });
   } finally { db.close(); }
@@ -1801,10 +1858,7 @@ export function changedTrees(root: string, holder: string, trees: string[]): str
 
 // The live lock of another session on a work tree, as its label; null when free or held by `holder`.
 export function lockedBy(root: string, tree: string, holder: string, now = Date.now()): string | null {
-  return withLocks(root, db => {
-    const row = db.prepare('SELECT holder,label,until FROM locks WHERE tree=?').get(resolve(tree).toLowerCase());
-    return row && row.holder !== holder && Number(row.until) > now ? String(row.label) : null;
-  }, null as string | null, now);
+  return withLocks(root, db => liveIn(db, lockKey(tree), holder, now), null as string | null, now);
 }
 
 // ---- turn-end integration (ADR-0380) -----------------------------------------------------------
@@ -1842,13 +1896,13 @@ const withNotice = (outcome: Outcome, extra: Outcome | null): Outcome =>
   !extra?.notice ? outcome : {...outcome, notice: outcome.notice ? extra.notice + '\n' + outcome.notice : extra.notice};
 
 // The holder's turn ended (ADR-0378) or it was handed off (ADR-0367 revision 8): all of its locks go
-// at once (the key is the target's tree, so it may hold several). The rows stay with until=0 as the
-// trees' last writer. Returns the trees it held.
+// at once (files and trees, ADR-0438). The rows stay with until=0, a tree row as the tree's last
+// writer. Returns the work trees it held.
 export function releaseLock(root: string, holder: string): string[] {
   return withLocks(root, db => {
-    const trees = db.prepare('SELECT tree FROM locks WHERE holder=? AND until>0').all(holder).map((row: any) => String(row.tree));
-    if (trees.length) db.prepare('UPDATE locks SET until=0 WHERE holder=?').run(holder);
-    return trees;
+    const keys = db.prepare('SELECT tree FROM locks WHERE holder=? AND until>0').all(holder).map((row: any) => String(row.tree));
+    if (keys.length) db.prepare('UPDATE locks SET until=0 WHERE holder=?').run(holder);
+    return [...new Set(keys.map(key => { const tree = workTree(key); return tree ? lockKey(tree) : key; }))];
   }, [] as string[]);
 }
 
@@ -2497,11 +2551,9 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       }
       const outcome = gate(event, context);
       const overlap = outcome.decision !== 'deny' ? writeOverlap(root, platform, event, state, profile.policy?.language, store, task, now, options) : null;
-      // Lock key: the work tree of the written file (git commit: of the command's cwd); none outside a work tree.
-      const tree = outcome.decision !== 'deny' && writes(event)
-        ? workTree(event.tool === 'shell' || !event.path ? event.cwd : resolve(event.cwd, event.path)) : null;
-      if (tree) {
-        context.lockedBy = writeLock(root, tree, holder, PLATFORMS[platform] + ' ' + event.session.slice(0, 8), now,
+      const targets = outcome.decision !== 'deny' ? lockTargets(event) : [];
+      if (targets.length) {
+        context.lockedBy = writeLock(root, targets, holder, PLATFORMS[platform] + ' ' + event.session.slice(0, 8), now,
           event.tool === 'shell' ? LOCK_INFLIGHT_MS : LOCK_TTL_MS);
         if (!context.lockedBy) state.locked = true;
       }
