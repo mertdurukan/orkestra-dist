@@ -10,7 +10,7 @@
 // Antigravity                 | ConversationService.CreateConversation       | UpdateConversation archived
 //                             | (the prompt is submitted at creation)        |
 import {existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync} from 'node:fs';
-import {join} from 'node:path';
+import {join, resolve, sep} from 'node:path';
 import {homedir} from 'node:os';
 import {spawn, spawnSync} from 'node:child_process';
 
@@ -42,7 +42,8 @@ export function commitWorkspace(workspace: string, label: string): CommitResult 
 // opened: the successor runs (its prompt was sent); prefilled: open with the prompt typed in, the user
 // sends it; requested: the desktop mod opens it; manual: nothing could be opened, the paste text stays.
 export type OpenState = 'opened' | 'prefilled' | 'requested' | 'manual';
-export type OpenResult = {state: OpenState; archived: boolean; error?: string};
+// fix: the one command that makes the next handoff open by itself (shown to the user with the paste text).
+export type OpenResult = {state: OpenState; archived: boolean; error?: string; fix?: string};
 export type OpenInput = {platform: string; entry?: string; session: string; key: string; name: string;
   prompt: string; workspace: string; root: string; archive: boolean; branch?: string; model?: string; env?: Bag;
   // The handoff record: the desktop mod reads the successor's key from it after a card start.
@@ -94,6 +95,38 @@ export function requestDesktop(input: OpenInput) {
     workspace: input.workspace, branch: input.branch ?? null, archive: input.archive, at: new Date().toISOString(),
     ...(input.record ? {record: input.record} : {})}, null, 2));
   return file;
+}
+
+// The request is read only by the orkestra-devir mod. `orkestra@orkestra` does not install it, so a
+// request without the mod sat unread while the user was told the chat goes on (report 01.12.2026,
+// Orkestra 1.1.0): the hook checks Claude Code's own plugin records before it writes one.
+// installed_plugins.json lists the installs; enabledPlugins in user < project < local settings turns
+// them on or off (unset counts as on, as `claude plugin list` shows it).
+export const DESKTOP_MOD = 'orkestra-devir';
+export const claudeDir = (env: Bag = process.env) => env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
+const readJson = (file: string): any => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return undefined; } };
+const within = (folder: string, project: string) => {
+  const a = resolve(folder).toLowerCase(), b = resolve(project).toLowerCase();
+  return a === b || a.startsWith(b.endsWith(sep) ? b : b + sep);
+};
+export type ModState = {state: 'ready' | 'missing' | 'disabled'; key: string; install: string};
+export function desktopMod(workspace: string, dir: string): ModState {
+  const plugins = readJson(join(dir, 'plugins', 'installed_plugins.json'))?.plugins ?? {};
+  const usable = (key: string) => (Array.isArray(plugins[key]) ? plugins[key] : []).filter((e: any) =>
+    e?.scope === 'user' || (typeof e?.projectPath === 'string' && within(workspace, e.projectPath)));
+  // The mod goes where orkestra itself went: a project install gets a project install.
+  const core = Object.keys(plugins).find(key => key.split('@')[0] === 'orkestra' && usable(key).length);
+  const marketplace = core?.split('@')[1] ?? 'orkestra';
+  const scope = core ? usable(core)[0].scope : 'user';
+  const fallback = `${DESKTOP_MOD}@${marketplace}`;
+  const install = `claude plugin install ${fallback}` + (scope && scope !== 'user' ? ` --scope ${scope}` : '');
+  const key = Object.keys(plugins).find(name => name.split('@')[0] === DESKTOP_MOD && usable(name).length);
+  if (!key) return {state: 'missing', key: fallback, install};
+  const projects = [workspace, ...usable(key).map((e: any) => e.projectPath).filter(Boolean)];
+  const layers = [join(dir, 'settings.json'), ...projects.flatMap(p => [join(p, '.claude', 'settings.json'), join(p, '.claude', 'settings.local.json')])];
+  let enabled: unknown;
+  for (const file of layers) { const value = readJson(file)?.enabledPlugins?.[key]; if (value !== undefined) enabled = value; }
+  return enabled === false ? {state: 'disabled', key, install: `claude plugin enable ${key}`} : {state: 'ready', key, install};
 }
 
 // ---- Antigravity ConversationService ------------------------------------------------------------
@@ -164,7 +197,12 @@ export const openSuccessor: Open = input => {
   if (input.platform === 'antigravity') return antigravityOpen(input);
   if (input.platform === 'cursor') return {state: openUrl(cursorLink(input.prompt)) ? 'prefilled' : 'manual', archived: false};
   if (input.platform !== 'claude-code') return {state: 'manual', archived: false};
-  if (input.entry === 'claude-desktop') { requestDesktop(input); return {state: 'requested', archived: false}; }
+  if (input.entry === 'claude-desktop') {
+    const mod = desktopMod(input.workspace, claudeDir(input.env));
+    if (mod.state !== 'ready') return {state: 'manual', archived: false, error: `${mod.key} ${mod.state === 'missing' ? 'kurulu değil' : 'kapalı'}`, fix: mod.install};
+    requestDesktop(input);
+    return {state: 'requested', archived: false};
+  }
   if (input.entry === 'cli') return {state: detached(...terminalLaunch(input)) ? 'opened' : 'manual', archived: false};
   // The VS Code extension and unknown entries: no way to open a chat from outside yet.
   return {state: 'manual', archived: false};

@@ -9,6 +9,7 @@ import { legacyRoot, rootInfo, rootPath, runtimeRoot } from './state.mts';
 import { listRules, RULES_CHARS, syncStatus } from './config-sync.mts';
 import { cursorModel, syncClaudeSettings } from './model-guard.mts';
 import { commandFolder, commandStatus } from './location.mts';
+import { desktopMod } from './successor.mts';
 
 type Check = {check: string; status: 'ok'|'warn'|'fail'; detail: string};
 // sources: the old root and its MSIX copies (tests pass their own); packages: where platform packages are installed.
@@ -100,7 +101,7 @@ function claudeHook(packages: string, cwd: string, claudeDir: string, core: stri
     if (core && installedStamp && installedStamp !== core && running !== core)
       return {status: 'warn' as const, detail: `${where} kurulu ama bu çekirdekten farklı. Güncelle: ${rebuild}, `
         + `claude plugin marketplace update ${MARKETPLACE}, claude plugin update ${key}; sonra oturumu yeniden aç`};
-    return {status: 'ok' as const, detail: `Claude Code eklentisi kurulu: ${where}`};
+    return {status: 'ok' as const, detail: `Claude Code eklentisi kurulu: ${where}`, plugin: true};
   }
   if (existsSync(join(pkg, 'hooks', 'hooks.json')))
     return {status: 'warn' as const, detail: `Paket hazır ama kalıcı kurulu değil; hook'lar yalnız claude --plugin-dir "${pkg}" `
@@ -269,6 +270,13 @@ export function doctor(root: string, options: Options = {}) {
       const c = claudeHook(options.packages ?? join((own && legacyRoot()) || root, 'packages'), cwd, claudeDir, options.core ?? coreStamp(HERE) ?? '',
         update.stamp ? coreStamp(join(runtime, 'versions', update.stamp)) : '');
       add('hook:claude', c.status, c.detail);
+      // The desktop app's handoff needs the orkestra-devir mod, which the orkestra plugin does not install.
+      if ('plugin' in c) {
+        const mod = desktopMod(cwd, claudeDir);
+        add('devir:claude-masaustu', mod.state === 'ready' ? 'ok' : 'warn', mod.state === 'ready' ? `${mod.key} kurulu`
+          : `${mod.key} ${mod.state === 'missing' ? 'kurulu değil' : 'kapalı'}; Claude masaüstü uygulamasında devirde sohbet kendiliğinden sürmez, `
+            + `devir metni elle yapıştırılır. Düzelt: ${mod.install}, sonra Claude uygulamasını yeniden başlat`);
+      }
       continue;
     }
     const found = hookInstalled(p.files(cwd, home));

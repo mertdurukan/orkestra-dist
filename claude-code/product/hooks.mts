@@ -1489,9 +1489,9 @@ const RESUME = /\b(?:burada devam|continue here)\b/i;
 // prompt, so a sentence that mentions it does not hand off. Picked from the slash menu it arrives as
 // `/orkestra:handoff` (revision 2).
 const MANUAL = /^\s*(?:\/(?:orkestra:)?)?(?:takeover|handoff)\s*$/i;
-function handedOff(language: unknown, record: Pick<HandoffRecord, 'name' | 'context' | 'opened' | 'archived' | 'commit'>, prompt: string) {
+function handedOff(language: unknown, record: Pick<HandoffRecord, 'name' | 'context' | 'opened' | 'archived' | 'commit' | 'open_fix'>, prompt: string) {
   return message(language, 'handed_off', JSON.stringify({name: record.name, context: record.context, prompt,
-    opened: record.opened, archived: record.archived, commit: record.commit}));
+    opened: record.opened, archived: record.archived, commit: record.commit, fix: record.open_fix}));
 }
 // ADR-0421: the prompt refused in a handed-off desktop chat goes to the successor the mod opens right after.
 function carryPrompt(root: string, session: string, record: HandoffRecord, key: string, prompt: string) {

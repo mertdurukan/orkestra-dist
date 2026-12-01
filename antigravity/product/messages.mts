@@ -24,7 +24,8 @@ export const MESSAGES: Record<string, Record<string, Text>> = {
       // ADR-0429: the desktop mod clears this chat and goes on here with the handoff prompt.
       if (c.opened === 'requested') return 'Bu sohbet devredildi (bağlam ' + k + '). Sohbet temizlenip devir belgesiyle burada sürüyor: ' + c.name + '.' + commit + paste('Sürmezse yeni sohbete');
       if (c.opened === 'prefilled') return 'Bu sohbet devredildi (bağlam ' + k + '). Yeni sohbet devir metniyle açıldı: göndermek için Enter\'a bas.' + commit + paste('Açılmadıysa yeni sohbete');
-      return 'Bu sohbet devredildi: bağlam ' + k + '; burada sürdürmek her çağrıda hepsini yeniden okutur.' + commit + ' Yeni sohbet aç (' + c.name + ') ve şunu yapıştır:\n\n' + c.prompt + resume; },
+      return 'Bu sohbet devredildi: bağlam ' + k + '; burada sürdürmek her çağrıda hepsini yeniden okutur.' + commit + ' Yeni sohbet aç (' + c.name + ') ve şunu yapıştır:\n\n' + c.prompt + resume
+        + (c.fix ? '\n\nDevirde sohbetin kendiliğinden sürmesi için masaüstü devir eklentisini bir kez kur, sonra Claude uygulamasını yeniden başlat: ' + c.fix : ''); },
     topic_taken: arg => { const c = JSON.parse(arg); return 'Bu konu (' + shownKey(c.key) + ') başka bir sohbette açık: ' + named(c) + ', son etkinlik ' + ago(c, true)
       + '. Mesajın modele gönderilmedi. O sohbette sürdür; burada sürdürmek için mesajına "burada devam" yaz (konu bu sohbete geçer).'; },
     topic_similar: arg => { const c = JSON.parse(arg); return 'Benzer bir konu başka bir sohbette açık olabilir: ' + named(c) + ', son etkinlik ' + ago(c, true) + '. Aynı işse o sohbette sürdür.'; },
@@ -85,7 +86,8 @@ export const MESSAGES: Record<string, Record<string, Text>> = {
       if (c.opened === 'opened') return 'This chat was handed off (context ' + k + '). A new chat was opened and continues: ' + c.name + '.' + commit + (c.archived ? ' This chat was archived.' : '') + resume;
       if (c.opened === 'requested') return 'This chat was handed off (context ' + k + '). It is cleared and goes on here with the handoff document: ' + c.name + '.' + commit + paste('If it does not go on');
       if (c.opened === 'prefilled') return 'This chat was handed off (context ' + k + '). A new chat opened with the handoff text: press Enter to send it.' + commit + paste('If it did not open');
-      return 'This chat was handed off: context ' + k + '; continuing here re-reads all of it on every call.' + commit + ' Open a new chat (' + c.name + ') and paste:\n\n' + c.prompt + resume; },
+      return 'This chat was handed off: context ' + k + '; continuing here re-reads all of it on every call.' + commit + ' Open a new chat (' + c.name + ') and paste:\n\n' + c.prompt + resume
+        + (c.fix ? '\n\nFor handoffs to go on by themselves, install the desktop handoff plugin once, then restart the Claude app: ' + c.fix : ''); },
     // ADR-0417: a turn that crossed the handoff ceiling winds up; after the grace its tools stop.
     wrap_up: arg => { const c = JSON.parse(arg); return 'Context is ' + Math.round(c.context / 1000) + 'k tokens, past the handoff ceiling (' + Math.round(c.ceiling / 1000)
       + 'k); every further call re-reads all of it. Within ' + c.grace + ' tool calls reach a safe point and commit, then end the turn with what is done and what is left, followed by:\n' + STATE_BLOCK + '\nThe chat is handed off to a new one at turn end.'; },

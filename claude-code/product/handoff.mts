@@ -310,7 +310,7 @@ export type HandoffRecord = {task: string; from_session: string; name: string; a
   prompt: string; old_session: 'archived' | 'resumed'; launch: 'started' | 'manual'; reason: string; context: number;
   at: string; successor?: string;
   // ADR-0374: the commit before the handoff, how the successor was opened, whether this chat was archived.
-  commit?: CommitResult; opened?: OpenState; archived?: boolean; open_error?: string};
+  commit?: CommitResult; opened?: OpenState; archived?: boolean; open_error?: string; open_fix?: string};
 // Records live in the project store (`state/<platform>/<project>/handoffs`); a chat outside every
 // device.yaml project has no store, so its records go to `state/handoffs/<platform>` (revision 3).
 // A record is looked up in both; `directory` is where it was found.
@@ -404,6 +404,7 @@ export function performHandoff(input: {store: Store | null; taskId: string | nul
     record.opened = opened.state;
     record.archived = opened.archived;
     if (opened.error) record.open_error = opened.error.slice(0, 300);
+    if (opened.fix) record.open_fix = opened.fix;
     writeRecord({...record, directory}, key);
   }
   if (task && store) store.event(task.id, 'handoff', {reason: decision.reason, context: decision.context, remaining: decision.remaining,
