@@ -1,9 +1,10 @@
 {
   "format": 1,
-  "stamp": "b52c50f04942",
-  "published": "2026-12-01T04:56:31Z",
+  "stamp": "62dec23b5ae7",
+  "published": "2026-12-01T05:06:17Z",
   "product": {
     "awaited.mts": "7b27e3a43e390e79ddc4f1242a952e7138631ed0010a38d403098e5e6d858c38",
+    "check.mts": "25bdf2b4b180b487fe0f7b4266bf097bac5a274aee227ab09436dd943bceba9c",
     "cli.mts": "7f417bef940e270f2ad768223911e4952565b8dd554c2298cd53c02a97015e0c",
     "config-messages.mts": "93e03bf184b5d844a5832823a7b4c1c0c6f9dbca3c19b4fbd1a722e944d60b0b",
     "config-sync.mts": "08ab7bba52295507d3f39556a01854556927fff9b040e2ae667081e3dbd07ee1",
@@ -14,26 +15,27 @@
     "execution.mts": "fcefe30d4cbdf2e07d0f1fb3915c1d90a2c737ebcf96ffa89335a0fd99aea157",
     "fsutil.mts": "8c7b5f52f8795e239190a4b54ef656791cea2049cc42fc25980b2bfe5f2242d0",
     "git-local.mts": "ebbb8fc71983f9cc5b288e295b0662ffe4655cad6f0a79c38078b9880111aff5",
-    "handoff.mts": "e7cac66e6207003cf6405801b633832a45eff2ae12448da09b8778ff2fd8d3e4",
-    "health.mts": "c613ea214c77fa9aba76fe0937970f1aadaf08dd42955c8a38281644bbd9566f",
+    "handoff.mts": "fb58804c09623748368f5fe111dbbf82d7213bc402473f57bc9836cb0d657fbe",
+    "health.mts": "3a861a0bf72ae8da506777057fcbbf420f266d6e8397d8ebdc4b41cae26609ba",
     "hook-server.mts": "51aa5174a528aa84b5f39913024793d61b0b64e003ebfc33ab164b3ce6ca671f",
-    "hooks.mts": "0050b57d1500145d1e382b036e180a02ccca5fff1a151b159add51b3d8770a6a",
+    "hooks.mts": "b1a2542e2147b60c4bb6dac6e71ede01715e397f0ca59e6f0fc02c076f12cc07",
     "integration.mts": "8b72212bef05ddb2851346eeaee9d52a0518cab49c68f53948563a87e9a9d9d8",
     "KURALLAR.md": "510a39693a71b89a97866ebb12b0d57f0d62772454139d6f1b1ce9ce5b90a985",
     "lean.mts": "1e0fc45ae21bffe05c197c9cfa1b3f1a5d6d33d3ebd22256544f7e82b515ca93",
     "location.mts": "43ba99df62bc92cec513f9fcbba125c89a1f77b7c5ed27578da86eefba4a7873",
     "mcp.mts": "7510cd37541a81d5c24678ac1ab0ef0f15a0bab49174499a529fafd7aa28f0a6",
-    "messages.mts": "8d3b46234372e31eba0094f9786d03ab0793b951d5aa4d1c8a32e824a91b7d25",
+    "messages.mts": "25538c4b373131a5b1608bf7464d7fcaae77225671d0b40d02389b2636399752",
     "migrate.mts": "9c608792c2eacbe56dd381601d0c5d0c3439b1cf2f246192454a35b37610d360",
     "model-guard.mts": "96a345e9826ddf0afd0d5890bc68842b773feb9494fcd37fa8e68180bbaf9566",
     "models.json": "79100e53a00633d861783af044b25671aa7e1f90ee51dfad86d505aeabc1eba4",
     "models.mts": "9914bd44d8b2082a6bedb11489853f260eec793966bc4c44256f290aac73e7ed",
-    "package.json": "ce62f29eb2da18a77415b3018a19ace9ce39d13880e428073c2c707f4f2fce16",
+    "package.json": "5d9b192e5d7b19470eb0ca48c357e749f6d62b7309ddd91472cc05a02513982f",
     "policy.mts": "df2c69cabc221591386ab0101b254e69b8e4cf96ed0d53b3f861f2da0a348928",
     "postgresql.mts": "06767ee1bf804cf9becf83f45a20a333077ccb6775567d13ae08cd41fe629aaa",
     "prompt-audit.mts": "841673917bd7a7b6157cb24010e8c3e3d10e48d51c3f4f2a86ea9af64f1ce4ca",
     "services.mts": "942863bf59bece67dfbf777e75c11b797c40d149e2d0c06e03883308e5a898b3",
     "settings-ui.mts": "156ec4f963591d4646e160ade3350311e8ace21fbc64dc7525af036530eef0eb",
+    "shard.mts": "1a807eb3b97e3f69c12d9653bf3ac6a6e71630898cd9ab164de6257d60200862",
     "state.mts": "b4d061db6af0a8f3f12de863dab031ec8da36d22223d700560ec32b5ab4a38e2",
     "successor.mts": "f103df93df8c2f1c5de5f08c51f491b953cd0b2e5e2dfabf2b9ebfe1194140a4",
     "topics.mts": "6aa0d1793c0f11458552e0e3b579611e97f38b41ec5408e2b7e34bf041909ae9",
@@ -120,8 +122,8 @@
   },
   "packages": {
     "claude-code": {
-      ".claude-plugin/marketplace.json": "50783fde81e9acd53aa3671cfb4fc98adc541df1d4f867b7538e0be907a989ef",
-      ".claude-plugin/plugin.json": "164494b25770ce0640ec7a4f9abfa4485ecbab9484d58f5feaef51bd58c50096",
+      ".claude-plugin/marketplace.json": "81b1dd262647e2e9ad2e2d502061bbb276d1c0f6ffa39b2403460392843e16c1",
+      ".claude-plugin/plugin.json": "e148a6d87e093516e5640d196c5efa61364e22d5569370c5afb9b78be931f860",
       "commands/handoff.md": "ab844df2a47cd50e9ccda9dd060a3654ee21a101ff69a8fef0b287e80452d4cb",
       "commands/neredeyiz.md": "8bae8a1186aa75c7b77220ae35a104ac72eb3c99958a89f73a5a6ffb36769b6e",
       "commands/saglik.md": "bb754037de69f5abd0f1b66e9e985b5a9eed914bc6198830e4f4f5d0fb662203",
@@ -185,7 +187,7 @@
       "selection.mjs": "607cd11f4fec803dab9bea5f97006529746d7aef30a4c88c906b14ddd9f2c94f"
     }
   },
-  "commit": "c1c15e8ac113f99855c0fe5da81b2f5d0f247719",
+  "commit": "eaa1e9f44770d57dab4d1f6ca5da8bc1f53f974a",
   "source": "claude-code",
-  "signature": "qbJliffeBcJPN7FbwttOOz/cNT4yPlRSknJVlXW/HhyimzWWN9IZ00dJJU3vrEt6d/mKEGp+2v0SF96XiNv3Bw=="
+  "signature": "8U9P4LOnZ9sx7i4TeadeG30BoDneVQjopjqozu8jslC8FC2NxfSzl0UV7xlhLVeMs0RYCnODEfrNEyRwZVx5Dg=="
 }
