@@ -950,3 +950,35 @@ test('handoff: a chat the user resumed takes no further handoff step', async ($,
   expect(world.calls).not.toContain('archive_session')
   expect(JSON.parse(world.files![TAKEN]).state).toBe('resumed')
 })
+
+// Live 01.12.2026: the engine started cold for the refused prompt and the mod's hooks came up 0.2 s after
+// it (the timer's phase), so no look took the request; the timer left a fresh request alone and the chat
+// sat handed off for 13 minutes.
+const REQUEST = 'C:/home/.orkestra/state/launch/claude-code/s1.json'
+// The test clock starts at 0: the request is written then, or ten minutes before.
+const writtenAt = (world: World, at: number) => {
+  world.files![REQUEST] = JSON.stringify({ ...JSON.parse(world.files![REQUEST]), at: new Date(at).toISOString() })
+}
+
+test('handoff: a fresh request no look took is cleared by the timer', async ($, on) => {
+  const world = { ...cardWorld(), refuse: undefined, clears: true, commands: [] as string[], prompts: [] as any[], titles: [] as string[] }
+  const clock = engine(on, world)
+  await $.session.start({ cwd: 'C:/w' } as any)
+  writtenAt(world, 0)
+  await clock.advance(30000)
+  await clock.advance(0)
+  expect(world.commands).toEqual(['clear'])
+  expect(JSON.parse(world.files![TAKEN])).toMatchObject({ state: 'cleared', submitted: true, trigger: 'timer' })
+  expect(world.calls).not.toContain('start_session')
+})
+
+test('handoff: the timer leaves a request no look took once it is old', async ($, on) => {
+  const world = { ...cardWorld(), refuse: undefined, clears: true, commands: [] as string[] }
+  writtenAt(world, -600000)
+  const clock = engine(on, world)
+  await $.session.start({ cwd: 'C:/w' } as any)
+  await clock.advance(30000)
+  await clock.advance(0)
+  expect(world.commands).toEqual([])
+  expect(world.files![TAKEN]).toBeUndefined()
+})

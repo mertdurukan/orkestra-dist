@@ -21,6 +21,9 @@ const BACKGROUND = 'Bu oturum, bağlamı dolan önceki sohbetin devamıdır. Dev
   + 'devir belgesini bağlama ekler. Belge hedefi, kısıtları, kararları, değişen dosyaları ve son yanıtları birebir taşır.'
 
 let busy = false
+// A look that came while another ran (a turn end and a prompt at once, or the timer's tick), run once
+// that one ends; dropped, a prompt's look was lost for good. A user's look outranks the timer's.
+let again: string | null = null
 // A direct start was refused in this turn: proposals go through as cards until the user's next prompt.
 let cards = false
 // Timer retries of a refused start, 30 s apart (the band's refresh tick).
@@ -56,8 +59,8 @@ async function call($: any, server: string, tool: string, args: object): Promise
 // `trigger` names the look (prompt, turn, timer); every look that tries a start is kept in `attempts`,
 // so a refused start's reason survives the retry that succeeds (live 27.11.2026: a refusal at a
 // task-notification prompt was overwritten by the user's next prompt and its reason lost).
-async function handoff($: any, trigger: string) {
-  if (busy) return
+async function handoff($: any, trigger: string): Promise<void> {
+  if (busy) { if (!again || again === 'timer') again = trigger; return }
   busy = true
   let entry: { attempts?: object[]; task_id?: string } = {}
   let taken = ''
@@ -188,6 +191,10 @@ async function handoff($: any, trigger: string) {
     $.ui.toast(`Orkestra devri: ${message}`.slice(0, 200))
   } finally {
     busy = false
+    // Every early return passes here too, so the waiting look always runs.
+    const next = again
+    again = null
+    if (next) await handoff($, next)
   }
 }
 
