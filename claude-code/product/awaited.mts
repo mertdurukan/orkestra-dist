@@ -61,4 +61,4 @@ function awaited(answer: string): string | null {
 }
 // ---- end shared: awaited ----
 
-export {awaited};
+export {awaited, SENDEN};

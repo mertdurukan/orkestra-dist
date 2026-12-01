@@ -19,7 +19,7 @@ import {calibration, ceilingFor, conversation, decideHandoff, decisionWindow, no
   sessionKey, stateBlock, successorPrompt, writeRecord, type BaseSample, type Decision, type HandoffRecord, type Launch} from './handoff.mts';
 import {launchPrompt, openSuccessor, requestFile, type Open} from './successor.mts';
 import {endTurn, turnLine} from './integration.mts';
-import {awaited} from './awaited.mts';
+import {awaited, SENDEN} from './awaited.mts';
 import {message, STATE_HEADING} from './messages.mts';
 import {viewableCopy, viewableMentions} from './viewable.mts';
 import {describeEnvironments, needsEnvironments} from './environments.mts';
@@ -2337,10 +2337,28 @@ export function capabilitySearch(event: HookEvent) {
   if (event.name === 'ToolSearch') return !/^\s*select:/i.test(String(event.args.query ?? ''));
   return DISCOVERY.test(event.name);
 }
-// An answer that leaves the user a sign-in or a manual step the agent claims it cannot do.
-const GAP = /giriş\s+yap|oturum\s+aç|\bsign(?:ed)?[\s-]?in\b|\blog(?:ged)?[\s-]?in\b|(?<!\p{L})(?:elle|manuel)(?!\p{L})|\bmanual(?:ly)?\b|erişim\p{L}*\s+(?:yok|bulunmuyor)|araç\p{L}*\s+yok|\bno (?:access|tool)\b|\bcan(?:not|'t) access\b|yapıştır/iu;
+// An answer that leaves the user a sign-in or a manual step the agent claims it cannot do. The step is
+// addressed to the user (imperative or second person: "giriş yapman gerekiyor", "yapıştır", "you need to
+// sign in") or the agent says it has no access; the agent's own manual work ("elle yazdım", "oturum
+// açarım"), a passive or past form ("elle kalır", "yapıştırdığın") is no gap. Live 01.12.2026: 66
+// turned-back answers in the transcripts, most for such words, each repeating its `Senden:` block.
+const YOU = String.raw`(?:ma(?:n|nız|lı\p{L}*)|ın(?:ız)?|ınca|abilir(?:sin|siniz)|[ıa]rsın(?:ız)?)?(?!\p{L})`;
+const GAP = new RegExp([
+  String.raw`giriş\s+yap` + YOU,String.raw`oturum\s+aç` + YOU, String.raw`yapıştır` + YOU,
+  String.raw`(?<!\p{L})(?:elle|manuel)\s+\p{L}+(?:ma(?:n|nız|lı\p{L}*)|abilir(?:sin|siniz)|[ıiuü]n(?:[ıi]z)?|[ae]r?s[ıi]n(?:[ıi]z)?|[ıiuü]rs[ıiuü]n)(?!\p{L})`,
+  String.raw`erişim(?:im|imiz)\s+(?:yok|bulunmuyor)`, String.raw`araç(?:ım|ımız)\s+yok`,
+  String.raw`\byou(?:'ll| will| need to| must| have to| can| should)?\s+(?:\w+\s+){0,2}?(?:sign|log)[\s-]?in\b`,
+  String.raw`^[\s>*_-]*(?:\d+[.)]\s*)?(?:please\s+)?(?:sign|log)[\s-]?in\b`, String.raw`\byou(?:'ll| will| need to| must| have to| can| should)?\s+(?:\w+\s+){0,3}?manually\b`,
+  String.raw`\bI (?:have no|don't have|do not have) access\b`, String.raw`\bI can(?:not|'t) access\b`,
+].join('|'), 'imu');
+// The part of the answer handed to the user: its `Senden:` block, else its closing two paragraphs (as `awaited` reads them).
+function handed(answer: string) {
+  const lines = answer.replace(/```[\s\S]*?```/g, '').replace(/`[^`\n]*`/g, '').trim().split('\n');
+  const block = lines.findLastIndex(line => SENDEN.test(line));
+  return block >= 0 ? lines.slice(block).join('\n') : lines.join('\n').split(/\n\s*\n/).slice(-2).join('\n');
+}
 export function capabilityGap(answer: string | undefined) {
-  return !!answer && GAP.test(answer) && awaited(answer) !== null;
+  return !!answer && awaited(answer) !== null && GAP.test(handed(answer));
 }
 function handleEvent(platform: string, eventName: string, raw: Bag, options: Options): Outcome {
   // Antigravity PreInvocation runs before every model call; `invocationNum` starts at 0 with each user
