@@ -36,6 +36,8 @@ type World ={
   // unset, the command is refused. `commands` collects the commands run; `sid` is the session id now.
   // `drops`: that many clears first leave the engine's queue unrun (live 01.12.2026).
   clears?: boolean; commands?: string[]; sid?: string; titles?: string[]; drops?: number
+  // `agent.list` answers once this settles: a refresh held in flight.
+  gate?: Promise<void>
 }
 
 const slash = (path: string) => path.replace(/\\/g, '/')
@@ -58,7 +60,7 @@ function engine(on: any, world: World) {
   // The engine hands paths on in the platform's form (backslashes on Windows).
   on('fs.exists', (_: any, e: any) => ({ value: slash(e.path) in (world.files ?? {}) }))
   on('fs.read', (_: any, e: any) => ({ value: world.files?.[slash(e.path)] ?? '' }))
-  on('agent.list', () => ({ value: world.agents ?? [] }))
+  on('agent.list', async () => { await world.gate; return { value: world.agents ?? [] } })
   on('process.run', (_: any, e: any) => {
     const argv = e.argv as string[]
     world.git?.push(argv[1])
@@ -198,6 +200,24 @@ for (const surface of ['terminal', 'desktop'] as const) {
     view = await texts($, surface)
     expect(view.line).not.toContain('Çalışıyor')
     expect(view.line).toContain('Arşivlenebilir')
+    await view.ui.unmount()
+  })
+
+  // Live 01.12.2026: `sleep 180` ran in the background and the band said "Arşivlenebilir"; a refresh
+  // in flight wrote back the band it had read before the command started, dropping the command.
+  test(`${surface}: a background command started during a refresh still holds the chat`, async ($, on) => {
+    let release = () => {}
+    const world: World = { gate: new Promise<void>(r => { release = r }) }
+    const clock = engine(on, world)
+    await $.prompt.submit({ text: 'go' } as any)
+    await $.tool.call({ tool: 'Bash', command: 'sleep 180', run_in_background: true } as any)
+    release()
+    await clock.settle()
+    await $.turn.complete(END)
+    await clock.settle()
+    const view = await texts($, surface)
+    expect(view.line).toContain('Çalışıyor')
+    expect(view.line).not.toContain('Arşivlenebilir')
     await view.ui.unmount()
   })
 

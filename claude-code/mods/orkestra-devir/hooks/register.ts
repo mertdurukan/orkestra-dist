@@ -599,7 +599,6 @@ async function refresh($: any, working = false, withLinked = true): Promise<void
   if (refreshing) { queued = [working, withLinked || (queued?.[1] ?? false)]; return }
   refreshing = true
   try {
-    const prior = await read($, band)
     const usage = await $.session.usage()
     const agents = ((await $.agent.list()) as { status: string }[]).filter(agent => LIVE.has(agent.status)).length
     const linked = withLinked ? (await linkedSessions($)) ?? {} : {}
@@ -608,11 +607,15 @@ async function refresh($: any, working = false, withLinked = true): Promise<void
       const taken = (await requestPath($)).replace(/\.json$/, '.taken.json')
       if (await $.fs.exists(taken)) handedOff = ['started', 'archive_pending', 'archived'].includes(JSON.parse(await $.fs.read(taken)).state)
     } catch { /* no record: no handoff */ }
-    const next: Band = { ...prior, ...linked, context: usage.context.percent ?? null, agents, handedOff }
-    // Waiting on started chats ends when none of them is left, running or idle.
-    if (withLinked && 'children' in linked && !next.children && !next.idleChildren) next.waits = false
-    await update($, band, () => next)
-    const left = await blocker($, next, working)
+    // Only the fields read here are written, onto the band as it is now: live 01.12.2026 a band read
+    // before the awaits above was written back whole, dropping a background command started meanwhile.
+    await update($, band, b => {
+      const next: Band = { ...b, ...linked, context: usage.context.percent ?? null, agents, handedOff }
+      // Waiting on started chats ends when none of them is left, running or idle.
+      if (withLinked && 'children' in linked && !next.children && !next.idleChildren) next.waits = false
+      return next
+    })
+    const left = await blocker($, await read($, band), working)
     // A running turn says nothing about git: the button kind it last found stays until the next look.
     await update($, band, b => ({ ...b, blocker: left?.why ?? null, git: working ? b.git : left?.git ?? null }))
   } catch { /* the band keeps what it last showed */ } finally {
