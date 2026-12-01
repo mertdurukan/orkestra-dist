@@ -1,0 +1,162 @@
+// `orkestra credential list|show|set` (ADR-0439): the person manages a project's credentials in their own
+// terminal. `list` prints names, store, place and last change; never a value, so the model may read it.
+// `show` and `set` run only on an interactive terminal: an agent's shell is a pipe, so a value never
+// enters a model's context through them (the hook also refuses `credential show` and the folder).
+// `set` stores in Windows Credential Manager; a plain-text folder reference moves there on its next set.
+import {existsSync, mkdirSync, statSync} from 'node:fs';
+import {dirname, join} from 'node:path';
+import {execFile} from 'node:child_process';
+import yaml from './vendor/yaml/dist/index.js';
+import {atomic, credentialReference, defaultCredentialFolder, loadProfile, parse, resolveCredential} from './policy.mts';
+import type {CredentialSources} from './policy.mts';
+import {identifier} from './state.mts';
+
+const NAME = /^[A-Za-z0-9_.-]{1,128}$/;
+export type Terminal = {interactive: boolean; read: (prompt: string) => Promise<string>};
+export type Vault = {
+  write: (target: string, value: string) => Promise<void>;
+  // Last write time per target; null when the target is not stored.
+  written: (targets: string[]) => Promise<Map<string, Date | null>>;
+};
+export type CredentialOptions = {terminal?: Terminal; vault?: Vault; sources?: CredentialSources};
+
+const STORE = {wincred: 'Windows Kimlik Yöneticisi', folder: 'düz metin dosyası'};
+const day = (date: Date | null) => date ? date.toISOString().slice(0, 10) : 'bulunamadı';
+
+export async function credentialCommand(root: string, action: string | undefined, name: string | undefined,
+    project: string | undefined, options: CredentialOptions = {}) {
+  if (!project) throw new Error('credential needs --project ID');
+  identifier(project);
+  const profile = loadProfile(root, project);
+  const connections: Record<string, string> = profile.device?.connections ?? {};
+  const vault = options.vault ?? windowsVault();
+  if (action === 'list') {
+    if (name) throw new Error('excess arguments');
+    const names = Object.keys(connections).sort();
+    const references = names.map(item => credentialReference(connections[item]));
+    const targets = references.flatMap(ref => ref.kind === 'wincred' ? [ref.target] : []);
+    const written = targets.length ? await vault.written(targets) : new Map<string, Date | null>();
+    const folder = options.sources?.folderRoot ?? defaultCredentialFolder();
+    const rows = names.map((item, index) => {
+      const ref = references[index];
+      if (ref.kind === 'wincred') return [item, STORE.wincred, ref.target, day(written.get(ref.target) ?? null)];
+      const file = join(folder, ref.service, ref.file + '.env');
+      return [item, STORE.folder, file + ' ' + ref.key, day(existsSync(file) ? statSync(file).mtime : null)];
+    });
+    if (!rows.length) return {report: `${project}: kayıtlı kimlik yok. Eklemek için: orkestra credential set AD --project ${project}`, ok: true};
+    const widths = [0, 1, 2].map(column => Math.max(...rows.map(row => row[column].length)));
+    const lines = rows.map(row => row.map((cell, column) => column < 3 ? cell.padEnd(widths[column]) : cell).join('  '));
+    const plain = rows.filter(row => row[1] === STORE.folder).length;
+    if (plain) lines.push('', `${plain} kimlik düz metin dosyasında; "orkestra credential set AD --project ${project}" ile Windows Kimlik Yöneticisi'ne taşınır.`);
+    return {report: lines.join('\n'), ok: true};
+  }
+  if (action !== 'show' && action !== 'set') throw new Error('credential needs list, show or set');
+  if (!name || !NAME.test(name)) throw new Error('credential needs a NAME (letters, digits, _ . -)');
+  const terminal = options.terminal ?? processTerminal();
+  // An agent's shell is a pipe; a value is shown or typed only on the person's own terminal.
+  if (!terminal.interactive) throw new Error(`credential ${action} runs only in your own terminal, not in an agent's shell`);
+  if (action === 'show') {
+    if (!Object.hasOwn(connections, name)) throw new Error('unknown credential connection');
+    return {report: (await resolveCredential(profile, name, options.sources)).reveal(), ok: true};
+  }
+  const previous = Object.hasOwn(connections, name) ? credentialReference(connections[name]) : null;
+  const target = previous?.kind === 'wincred' ? previous.target : `Orkestra:${project}:${name}`;
+  const value = await terminal.read(`${name} değeri (ekranda görünmez): `);
+  if (!value) throw new Error('empty credential');
+  await vault.write(target, value);
+  const reference = `wincred:${target}`;
+  if (connections[name] !== reference) {
+    const path = join(root, 'config', 'device.yaml');
+    const device = existsSync(path) ? parse(path) : {schema_version: 1, projects: {}};
+    if (device?.schema_version !== 1) throw new Error('unsupported device schema');
+    device.projects ??= {};
+    const entry = device.projects[project] ??= {};
+    entry.connections = {...(entry.connections ?? {}), [name]: reference};
+    mkdirSync(dirname(path), {recursive: true});
+    atomic(path, yaml.stringify(device));
+  }
+  const lines = [`${name} kaydedildi: ${STORE.wincred} (${target}).`];
+  if (previous?.kind === 'folder')
+    lines.push(`Eski değer hâlâ düz metin dosyasında: ${join(options.sources?.folderRoot ?? defaultCredentialFolder(), previous.service, previous.file + '.env')} (${previous.key}); artık okunmuyor, silebilirsin.`);
+  return {report: lines.join('\n'), ok: true};
+}
+
+// Hidden entry: raw mode, no echo; a paste arrives as one chunk.
+function processTerminal(): Terminal {
+  return {
+    interactive: !!process.stdin.isTTY && !!process.stdout.isTTY,
+    read: prompt => new Promise((done, fail) => {
+      const input = process.stdin;
+      let value = '';
+      const finish = () => { input.setRawMode(false); input.pause(); input.off('data', onData); process.stdout.write('\n'); };
+      const onData = (chunk: string) => {
+        for (const char of chunk) {
+          if (char === '\r' || char === '\n') { finish(); done(value); return; }
+          if (char === '\u0003') { finish(); fail(new Error('cancelled')); return; }
+          if (char === '\u007f' || char === '\b') value = value.slice(0, -1);
+          else value += char;
+        }
+      };
+      process.stdout.write(prompt);
+      input.setEncoding('utf8');
+      input.setRawMode(true);
+      input.on('data', onData);
+      input.resume();
+    }),
+  };
+}
+
+// Windows Credential Manager, generic credentials. Targets travel in the environment and the value on
+// stdin (base64), never in argv; the blob is UTF-16LE like cmdkey and the Windows UI write it.
+const CREDAPI = `$ErrorActionPreference='Stop'
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public static class OrkestraVault {
+  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] struct CREDENTIAL { public uint Flags; public uint Type;
+    public string TargetName; public string Comment; public long LastWritten; public uint CredentialBlobSize;
+    public IntPtr CredentialBlob; public uint Persist; public uint AttributeCount; public IntPtr Attributes;
+    public string TargetAlias; public string UserName; }
+  [DllImport("advapi32.dll", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool CredWriteW(ref CREDENTIAL c, uint flags);
+  [DllImport("advapi32.dll", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool CredReadW(string target, uint type, uint flags, out IntPtr credential);
+  [DllImport("advapi32.dll")] static extern void CredFree(IntPtr buffer);
+  public static bool Write(string target, byte[] bytes) {
+    var c = new CREDENTIAL(); c.Type = 1; c.TargetName = target; c.UserName = "orkestra"; c.Persist = 2;
+    c.CredentialBlobSize = (uint)bytes.Length; c.CredentialBlob = Marshal.AllocHGlobal(bytes.Length);
+    try { Marshal.Copy(bytes, 0, c.CredentialBlob, bytes.Length); return CredWriteW(ref c, 0); }
+    finally { Marshal.FreeHGlobal(c.CredentialBlob); }
+  }
+  public static long Written(string target) {
+    IntPtr pointer;
+    if (!CredReadW(target, 1, 0, out pointer)) return -1;
+    try { return ((CREDENTIAL)Marshal.PtrToStructure(pointer, typeof(CREDENTIAL))).LastWritten; } finally { CredFree(pointer); }
+  }
+}
+'@
+`;
+function powershell(script: string, env: Record<string, string>, input?: string) {
+  if (process.platform !== 'win32') return Promise.reject(new Error('Windows Credential Manager unavailable'));
+  const system = process.env.SystemRoot ?? 'C:\\Windows';
+  return new Promise<string>((done, fail) => {
+    const child = execFile(join(system, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(CREDAPI + script, 'utf16le').toString('base64')],
+      {env: {SystemRoot: system, ...env}, windowsHide: true, timeout: 30000, maxBuffer: 1 << 20},
+      (error, stdout) => error ? fail(new Error('credential helper failed')) : done(stdout));
+    child.stdin?.end(input ?? '');
+  });
+}
+export function windowsVault(): Vault {
+  return {
+    write: async (target, value) => {
+      await powershell(`$v=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd()))
+if(-not [OrkestraVault]::Write($env:ORKESTRA_CREDENTIAL_TARGET,[Text.Encoding]::Unicode.GetBytes($v))){exit 1}`,
+        {ORKESTRA_CREDENTIAL_TARGET: target}, Buffer.from(value, 'utf8').toString('base64'));
+    },
+    written: async targets => {
+      const out = await powershell(`foreach($t in $env:ORKESTRA_CREDENTIAL_TARGETS -split "\`n"){[Console]::Out.WriteLine([OrkestraVault]::Written($t))}`,
+        {ORKESTRA_CREDENTIAL_TARGETS: targets.join('\n')});
+      const times = out.trim().split(/\r?\n/).map(Number);
+      // FILETIME: 100 ns ticks since 1601-01-01.
+      return new Map(targets.map((target, index) => [target, times[index] >= 0 ? new Date(times[index] / 10000 - 11644473600000) : null]));
+    },
+  };
+}

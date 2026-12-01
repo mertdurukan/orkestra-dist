@@ -407,6 +407,20 @@ function cliCommand(command: string, word: RegExp, text: RegExp, mcp = false) {
 }
 export const settingsCommand = (command: string) => cliCommand(command, SETTINGS_WORD, SETTINGS_TEXT, true);
 export const verdictCommand = (command: string) => cliCommand(command, VERDICT_WORD, VERDICT_TEXT);
+// Credential values stay out of the model's context (ADR-0439): `credential show`, the plain-text credential
+// folder and a direct Credential Manager read are refused; the agent uses a credential by its connection name.
+const CREDENTIAL_SHOW = /\bcredential\W{1,4}show\b/i;
+const CREDENTIAL_STORE = /\.orkestra[\\/]+credentials(?![\w.-])|\bGet-StoredCredential\b/i;
+// A Credential Manager read is code that loads the API (`grep CredReadW policy.mts` is data).
+const CREDENTIAL_API = (command: string) => /\bCredRead[AW]?\b/i.test(command) && /\b(?:Add-Type|DllImport|ctypes|windll|ffi)\b/i.test(command);
+export function credentialRead(event: HookEvent) {
+  if (event.tool === 'shell' && event.command)
+    return CREDENTIAL_STORE.test(event.command) || CREDENTIAL_API(event.command)
+      || CREDENTIAL_SHOW.test(event.command) && cliCommand(event.command, /^credential$/i, CREDENTIAL_SHOW);
+  const folder = join(homedir(), '.orkestra', 'credentials');
+  const path = pick(event.args, ['file_path', 'notebook_path', 'path', 'Path', 'target_file', 'TargetFile', 'AbsolutePath']);
+  return typeof path === 'string' && (CREDENTIAL_STORE.test(path) || within(folder, resolve(event.cwd, path)));
+}
 const CONFIG_FILE = /\b(?:orchestrator|device)\.yaml\b|(?:\.orkestra|LOCALAPPDATA%?[\\/]Orkestra|Local[\\/]Orkestra)[\\/](?:config|state|location\.json)(?![\w.-])/i;
 // Not a bare `orkestra/state`: the repository itself is named orkestra and holds `state.mts`.
 // Configuration, task state and the pointer to a chosen data root (`location.json` in the home root):
@@ -1436,6 +1450,7 @@ export function gate(event: HookEvent, context: Context): Outcome {
   // Settings: the settings command needs the user's request in this turn; the agent never edits the
   // configuration or task state files directly (views there are generated, read-only copies).
   if (event.tool === 'shell' && event.command && verdictCommand(event.command)) return deny('gate_verdict');
+  if (credentialRead(event)) return deny('credential');
   if (event.tool === 'shell' && event.command && settingsCommand(event.command)) {
     if (!context.settings) return deny('settings');
     return {decision:'allow'};

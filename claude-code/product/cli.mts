@@ -8,6 +8,7 @@ import { health, report } from './health.mts';
 import { promptAudit } from './prompt-audit.mts';
 import { migrate } from './migrate.mts';
 import { mcpCommand } from './mcp.mts';
+import { credentialCommand } from './credentials.mts';
 import { leanCommand } from './lean.mts';
 import { ensureShortcut, moveRoot } from './location.mts';
 import { serveSettings } from './settings-ui.mts';
@@ -19,7 +20,7 @@ import { CATALOG_SQL, compareSchemas } from './environments.mts';
 // usage and the actual model are recorded by the platform hooks; diagnosis is `summary --field teshis`.
 const commands = ['init', 'doctor', 'settings-path', 'settings-export', 'settings-import', 'settings-set', 'settings-location', 'settings-ui', 'profile',
   'start', 'status', 'checkpoint', 'close', 'handoff', 'archive',
-  'pause', 'resume', 'cancel', 'replan', 'approve', 'summary', 'continuation', 'metrics', 'migrate', 'finding', 'gate-verdict', 'mcp', 'lean', 'env-check'];
+  'pause', 'resume', 'cancel', 'replan', 'approve', 'summary', 'continuation', 'metrics', 'migrate', 'finding', 'gate-verdict', 'mcp', 'lean', 'env-check', 'credential'];
 
 // One syntax line per command: `--help` returns them and a malformed call names its own line, so a
 // model never has to guess the form (25.11.2026: 42 of 58 launcher failures were guessed forms).
@@ -41,6 +42,7 @@ export const USAGE: Record<string, string> = {
   mcp: 'mcp status | mcp enable|disable jira|github|postgresql [--platform claude-code|cursor|antigravity] [--apply]',
   lean: 'lean status | lean on|off [--apply]',
   'env-check': 'env-check --sql | env-check TASK --work FILE --reference FILE',
+  credential: 'credential list --project ID | credential show|set NAME --project ID',
 };
 export const HELP = {
   usage: 'node cli.mts --platform ID --project ID COMMAND ...; in a package: node launcher.mjs --surface cli task --project PROJECT [--model MODEL] COMMAND ...',
@@ -76,7 +78,7 @@ async function command(argv: string[], root: string) {
   } });
   const [command, subject, stage, ...extra] = positionals;
   if (values.help) return HELP;
-  if (!commands.includes(command) || extra.length || (stage !== undefined && !['settings-set','finding','mcp'].includes(command)))
+  if (!commands.includes(command) || extra.length || (stage !== undefined && !['settings-set','finding','mcp','credential'].includes(command)))
     throw new Error('unknown command or excess arguments');
   if (command === 'continuation') {
     // Continue, compact or hand off: measured options in, one choice out. Malformed adapter JSON
@@ -120,6 +122,10 @@ async function command(argv: string[], root: string) {
     // Plugin credential folder -> device.yaml references; names only, dry run unless --apply.
     if (!values.from || !values.project || subject) throw new Error('migrate needs --from FOLDER and --project ID');
     return migrate(root, {from: values.from, project: values.project, apply: !!values.apply});
+  }
+  if (command === 'credential') {
+    // Names in the list; a value is shown or typed only on the person's own terminal (ADR-0439).
+    return credentialCommand(root, subject, stage, values.project);
   }
   if (command === 'mcp') {
     // On-demand MCP server in this workspace's MCP file (ADR-0372); dry run unless --apply.
