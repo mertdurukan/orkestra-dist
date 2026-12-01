@@ -47,7 +47,8 @@ export const decisionWindow = (root: string, platform: string, window: number) =
   Math.min(window, compactionPoint(root, platform) ?? Infinity);
 // The quality ceiling: the handoff point whatever the cost, never past the platform's compaction.
 export const ceilingFor = (window: number, ceiling: number = DEFAULTS.ceiling) => Math.min(ceiling, Math.floor(window * WINDOW_SHARE));
-export const DOCUMENT_CHARS = 24000;
+// ADR-0440: room for the unseen last answer and the earlier chats' requests (was 24000).
+export const DOCUMENT_CHARS = 32000;
 
 // `turns` > 0: the platform's own turn cap for the headless successor (ADR-0358); only Claude Code has one here.
 export const LAUNCH: Record<string, (name: string, prompt: string, turns?: number) => string[]> = {
@@ -176,9 +177,13 @@ const textOf = (content: unknown): string => typeof content === 'string' ? conte
   : Array.isArray(content) ? content.filter((part: Bag) => part?.type === 'text' && typeof part.text === 'string').map((part: Bag) => part.text).join('\n') : '';
 const clean = (text: string) => text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim();
 // User requests verbatim (the goal, constraints and decisions live there) and the last answers.
+// An answer is the last text of a turn (ADR-0440): a mid-turn line ("Now I write the README") took one of
+// the two answer slots in the live chain while the answer the user was owed was cut.
 export function conversation(transcript: string | undefined) {
   const users: string[] = [], answers: string[] = [];
   if (!transcript || !existsSync(transcript)) return {users, answers};
+  let turn: string | null = null;
+  const close = () => { if (turn) answers.push(turn); turn = null; };
   for (const line of readFileSync(transcript, 'utf8').split('\n')) {
     if (!line.trim()) continue;
     let entry: Bag;
@@ -187,13 +192,14 @@ export function conversation(transcript: string | undefined) {
     const role = entry?.type ?? entry?.role;
     const text = clean(textOf(entry?.message?.content ?? entry?.content));
     if (!text || text.startsWith('<command-') || text.startsWith('<local-command')) continue;
-    if (role === 'user') users.push(text);
+    if (role === 'user') { close(); users.push(text); }
     else if (role === 'assistant') {
       // The handoff state block goes in its own section (ADR-0434), not again among the answers.
       const answer = text.split(STATE_HEADING)[0].trim();
-      if (answer.length > 40) answers.push(answer);
+      if (answer.length > 40) turn = answer;
     }
   }
+  close();
   return {users, answers};
 }
 // ADR-0434: the handoff state block of a text, from its heading on; null when it has none.
@@ -232,6 +238,10 @@ function changed(workspace: string, base: string | null | undefined) {
 export const REQUEST_CHARS = 14000, REQUEST_MIN = 400;
 const headTail = (text: string, max: number) => text.length <= max ? text
   : text.slice(0, Math.ceil(max * 2 / 3)) + ' […] ' + text.slice(text.length - Math.floor(max / 3));
+// ADR-0440: the requests of the chats before this one (from the previous handoff document) keep their own
+// budget, so a standing request ("never forget …") outlives one handoff; the handoff marker is no request.
+export const EARLIER_CHARS = 6000, UNSEEN_CHARS = 12000, CARRY_CHARS = 3000;
+export const isMarker = (text: string) => MARKER.test(text) && text.length < 400;
 export function keepRequests(users: string[], budget = REQUEST_CHARS): [number, string][] {
   let numbered = users.map((text, index) => [index + 1, text] as [number, string]);
   const fit = Math.max(3, Math.floor(budget / REQUEST_MIN));
@@ -246,29 +256,81 @@ export function keepRequests(users: string[], budget = REQUEST_CHARS): [number, 
   }
   return numbered.map(([number, text]) => [number, headTail(text, Math.max(REQUEST_MIN, shares.get(number)!))]);
 }
+// ADR-0440: what the successor does first in a chat without a task. A turn-end answer the clear removed
+// reaches the user through the successor's first reply (the desktop folds a hook's systemMessage shut,
+// live 01.12.2026); when it asks them something the successor waits, it does not start over.
+const ASKS = /\*\*(?:Senden|Your part):\*\*/;
+function firstMove(prompt: string | undefined, unseen: string | null, state: string | null | undefined) {
+  if (prompt) return 'Answer the pending request; earlier requests are context.';
+  if (unseen) return 'The last answer of the previous chat (below) was cleared from the screen right after it was written; the user has not read it.'
+    + ' Begin your reply with that answer verbatim, whole and unchanged, under one line saying it is the previous chat\'s last answer. Then: '
+    + (ASKS.test(unseen) ? 'it asks the user (its **Senden:** / **Your part:** block): wait for those answers, and do nothing else.'
+      : 'Go on with the open work in the handoff state, first item first.');
+  if (state && items(state, /^Open work/).some(item => !/^- none\s*$/i.test(item))) return 'Go on with the open work in the handoff state, first item first; the user requests below are context.';
+  return 'Check whether the last user request was fulfilled.';
+}
+// ADR-0440: the decisions and open work of the handoff before that the new block does not repeat word for
+// word go on under their own heading (the live chain lost "next ring: …" when the last chat wrote a block).
+// An item is a top-level bullet with its indented lines; the list stops at CARRY_CHARS, newest first, so a
+// chain does not grow.
+function items(block: string, heading: RegExp) {
+  const found: string[] = [];
+  for (const section of block.split(/^## /m)) {
+    if (!heading.test(section.split('\n')[0])) continue;
+    for (const line of section.split('\n').slice(1)) {
+      if (/^- /.test(line)) found.push(line);
+      else if (/^\s+\S/.test(line) && found.length) found[found.length - 1] += '\n' + line;
+    }
+  }
+  return found;
+}
+const itemKey = (text: string) => text.replace(/^- (?:open|decision): /, '- ').replace(/\s+/g, ' ').trim().toLowerCase();
+function carry(previous: string, state: string) {
+  const known = new Set(items(state, /./).map(itemKey));
+  const tagged = [...items(previous, /^Open work/).map(item => item.replace(/^- /, '- open: ')),
+    ...items(previous, /^Decisions/).map(item => item.replace(/^- /, '- decision: ')), ...items(previous, /^Carried from/)];
+  const kept: string[] = [];
+  let size = 0;
+  for (const item of tagged) {
+    const at = itemKey(item);
+    if (known.has(at) || kept.some(other => itemKey(other) === at) || /^- (?:open|decision): none\s*$/i.test(item)) continue;
+    if (size + item.length > CARRY_CHARS) break;
+    kept.push(item); size += item.length + 1;
+  }
+  return kept.length ? ['### Carried from the handoff before (check against the work; drop what is done)', ...kept] : [];
+}
 // task null: a chat without an open task (revision 3); the document carries the requests verbatim,
 // the last answers and git only. finished: the task this chat completed, named for reference.
 export function handoffDocument(input: {task: Bag | null; archive: string; transcript?: string; workspace: string;
   prompt?: string; finished?: Bag | null; commit?: CommitResult;
   // ADR-0434: the block the old chat wrote; previous: the block of the handoff this chat came from.
-  state?: string | null; previous?: string | null}) {
+  state?: string | null; previous?: string | null;
+  // ADR-0440: unseen: the turn-end answer the desktop clear removed before the user read it; earlier: the
+  // requests of the chats before this one.
+  unseen?: string | null; earlier?: string[]}) {
   const {task} = input;
   const {users, answers} = conversation(input.transcript);
-  const kept = keepRequests(users);
+  const kept = keepRequests(users.filter(text => !isMarker(text)));
+  const before = keepRequests(input.earlier ?? [], EARLIER_CHARS);
+  const unseen = input.unseen?.trim() || null;
   const files = changed(input.workspace, task?.base_commit);
   const pending = input.prompt ? ['', '## Pending user request', clip(input.prompt, 4000)] : [];
   const commit = input.commit?.state === 'committed' ? [`- handoff commit: ${input.commit.head} (${input.commit.branch ?? 'no branch'})`]
     : input.commit?.state === 'failed' ? ['- handoff commit failed: ' + input.commit.error] : [];
   const git = where(input.workspace);
   const used = servers(input.transcript);
-  const state = input.state ? ['', STATE_HEADING + ' (written by the previous chat)', input.state.replace(/^## /gm, '### ')]
+  const carried = input.state && input.previous ? carry(input.previous, input.state) : [];
+  const state = input.state ? ['', STATE_HEADING + ' (written by the previous chat)', input.state.replace(/^## /gm, '### '), ...carried]
     : input.previous ? ['', STATE_HEADING + ' (from the handoff before; the previous chat wrote none)', input.previous.replace(/^## /gm, '### ')] : [];
+  const shown = unseen ? ['', '## Last answer of the previous chat (the user has not read it; repeat it verbatim first)', clip(unseen, UNSEEN_CHARS)] : [];
   const environment = ['', '## Where the work is', '- folder: ' + input.workspace, ...(git.branch ? ['- branch: ' + git.branch] : []),
     ...(git.commits.length ? ['- last commits: ' + git.commits.join(' | ')] : []), ...(used.length ? ['- MCP servers used: ' + used.join(', ')] : [])];
   const tree = ['', '## Files', ...commit, ...(files.status.length ? files.status.map(line => '- ' + line) : ['- working tree clean'])];
-  const requests = ['', '## User requests (verbatim)',
+  const requests = [...(before.length ? ['', '## Requests from earlier chats (verbatim; still apply)', ...before.map(([number, text]) => `### ${number}\n${text}`)] : []),
+    '', '## User requests (verbatim)',
     ...(kept.length ? kept.map(([number, text]) => `### ${number}\n${text}`) : ['- no transcript'])];
-  const last = answers.length ? ['', '## Last answers', ...answers.slice(-2).map(text => clip(text, 2500))] : [];
+  const seen = answers.filter(text => !unseen || text.trim() !== unseen);
+  const last = seen.length ? ['', '## Last answers', ...seen.slice(-2).map(text => clip(text, 2500))] : [];
   // Tool outputs live only in the transcript: a decision read from a file deleted later was lost on
   // every handoff of the live run (ADR-0367 r11). The path costs a line; the successor searches it on need.
   const earlier = input.transcript && existsSync(input.transcript) ? ['', '## Earlier chat',
@@ -278,11 +340,11 @@ export function handoffDocument(input: {task: Bag | null; archive: string; trans
     const done = input.finished;
     return clip(redact([
       '# Handoff: previous chat', '',
-      'No open task' + (done ? `; finished task: ${done.short || done.id} — ${done.title}` : '') + '.',
+      // ADR-0440: only the task store is empty; the open work is in the handoff state.
+      'No task in the task store' + (done ? `; finished task: ${done.short || done.id} — ${done.title}` : '') + '.',
       'This document replaces the previous chat; the user requests below are verbatim and still apply.', '',
-      '## First move', input.prompt ? 'Answer the pending request; earlier requests are context.'
-        : 'Check whether the last user request was fulfilled.',
-      ...pending, ...state, ...environment, ...earlier, ...tree, ...requests, ...last,
+      '## First move', firstMove(input.prompt, unseen, input.state ?? input.previous),
+      ...pending, ...shown, ...state, ...environment, ...earlier, ...tree, ...requests, ...last,
     ].join('\n')), DOCUMENT_CHARS);
   }
   const criteria = (task.criteria as string[]).map((criterion, index) => (index + 1) + '. ' + criterion);
@@ -293,7 +355,7 @@ export function handoffDocument(input: {task: Bag | null; archive: string; trans
     `Task: ${task.id} · status ${task.status}/${task.phase} · archive: ${input.archive}`,
     'This document replaces the previous chat; the user requests below are verbatim and still apply.', '',
     '## First move', task.status === 'open' ? 'Complete the criteria in order: ' + (task.criteria as string[]).join(' | ') : 'Task closed; answer the pending request.',
-    ...pending, ...state, ...environment, ...earlier,
+    ...pending, ...shown, ...state, ...environment, ...earlier,
     '', '## Criteria', ...criteria,
     ...(summary.length ? ['', '## Summary', ...summary] : []),
     ...(task.checkpoint ? ['', '## Checkpoint', String(task.checkpoint)] : []),
@@ -310,7 +372,9 @@ export type HandoffRecord = {task: string; from_session: string; name: string; a
   prompt: string; old_session: 'archived' | 'resumed'; launch: 'started' | 'manual'; reason: string; context: number;
   at: string; successor?: string;
   // ADR-0374: the commit before the handoff, how the successor was opened, whether this chat was archived.
-  commit?: CommitResult; opened?: OpenState; archived?: boolean; open_error?: string; open_fix?: string};
+  commit?: CommitResult; opened?: OpenState; archived?: boolean; open_error?: string; open_fix?: string;
+  // ADR-0440: the turn-end answer the user had not seen; the successor's first prompt shows it.
+  unseen?: string};
 // Records live in the project store (`state/<platform>/<project>/handoffs`); a chat outside every
 // device.yaml project has no store, so its records go to `state/handoffs/<platform>` (revision 3).
 // A record is looked up in both; `directory` is where it was found.
@@ -329,19 +393,35 @@ export function writeRecord(record: FoundRecord, key: string) {
   const {directory, ...rest} = record;
   writeFileSync(join(directory, key + '.json'), JSON.stringify(rest, null, 2));
 }
-// The state block of the handoff this chat started from (its first request carries the key), so a
-// chain of handoffs keeps the decisions when the last chat wrote no block (ADR-0434).
-function previousState(directories: string[], transcript: string | undefined) {
+// The handoff this chat started from (its first request carries the key): its state block, so a chain of
+// handoffs keeps the decisions (ADR-0434), and its requests, earlier ones first (ADR-0440).
+function previousHandoff(directories: string[], transcript: string | undefined): {state: string | null; requests: string[]} {
   const first = conversation(transcript).users[0];
   const key = first ? MARKER.exec(first)?.[1] : undefined;
   const record = key ? readRecord(directories, key) : null;
-  let lines: string[];
-  try { lines = record && existsSync(record.document) ? readFileSync(record.document, 'utf8').split('\n') : []; } catch { return null; }
+  let text: string;
+  try { text = record && existsSync(record.document) ? readFileSync(record.document, 'utf8') : ''; } catch { return {state: null, requests: []}; }
+  const lines = text.split('\n');
   // In a document the block's parts are `###`; the next `##` section ends it.
   const start = lines.findIndex(line => line.startsWith(STATE_HEADING + ' ('));
-  if (start < 0) return null;
-  const end = lines.findIndex((line, index) => index > start && /^#{1,2} /.test(line));
-  return lines.slice(start + 1, end < 0 ? undefined : end).join('\n').replace(/^### /gm, '## ').trim() || null;
+  const end = start < 0 ? -1 : lines.findIndex((line, index) => index > start && /^#{1,2} /.test(line));
+  const state = start < 0 ? null : lines.slice(start + 1, end < 0 ? undefined : end).join('\n').replace(/^### /gm, '## ').trim() || null;
+  return {state, requests: documentRequests(text)};
+}
+// The requests a handoff document carries. Requests hold pasted markdown (`## …` lines), so a section ends
+// only at the document's own next heading, and a request at a `### <number>` line.
+const SECTIONS = ['\n## Requests from earlier chats', '\n## User requests (verbatim)', '\n## Last answers'];
+export function documentRequests(text: string) {
+  const found: string[] = [];
+  for (const heading of SECTIONS.slice(0, 2)) {
+    const at = text.indexOf(heading);
+    if (at < 0) continue;
+    const body = text.slice(text.indexOf('\n', at + 1) + 1);
+    const ends = SECTIONS.map(next => body.indexOf(next)).filter(index => index >= 0);
+    const section = ends.length ? body.slice(0, Math.min(...ends)) : body;
+    for (const part of section.split(/^### \d+\n/m).slice(1)) if (part.trim() && !isMarker(part.trim())) found.push(part.trim());
+  }
+  return found;
 }
 // The line the successor starts with; the prompt hook finds the record by its key and puts the
 // document into the successor's context, so the successor reads no file for it.
@@ -366,7 +446,9 @@ export function performHandoff(input: {store: Store | null; taskId: string | nul
   // successor go there, the project workspace only names the project.
   cwd?: string;
   // ADR-0434: the handoff state block the old chat wrote (null: it wrote none).
-  state?: string | null}) {
+  state?: string | null;
+  // ADR-0440: the turn-end answer the user had not seen (a Stop handoff without a pending request).
+  unseen?: string | null}) {
   const {store, taskId, session, decision} = input;
   const key = sessionKey(session);
   const directory = handoffDirectory(input.root, input.platform, store);
@@ -379,12 +461,14 @@ export function performHandoff(input: {store: Store | null; taskId: string | nul
   const name = nextName(input.name ?? task?.title ?? '');
   const tree = input.cwd || input.workspace;
   const commit = input.commit === false ? undefined : commitWorkspace(tree, name);
+  const previous = previousHandoff([directory, handoffDirectory(input.root, input.platform, null)], input.transcript);
+  const unseen = input.unseen?.trim() ? redact(clip(input.unseen.trim(), UNSEEN_CHARS)) : undefined;
   writeFileSync(documentPath, handoffDocument({task, archive: archive.path, transcript: input.transcript,
     workspace: input.workspace, prompt: input.pending, finished: input.finished, commit, state: input.state,
-    previous: input.state ? null : previousState([directory, handoffDirectory(input.root, input.platform, null)], input.transcript)}));
+    previous: previous.state, earlier: previous.requests, unseen}));
   const record: HandoffRecord = {task: task?.id ?? '', from_session: key, name, archive: archive.path,
     document: documentPath, prompt: '', old_session: 'archived', launch: input.headless ? 'started' : 'manual',
-    reason: decision.reason, context: decision.context, at: new Date().toISOString(), ...(commit ? {commit} : {})};
+    reason: decision.reason, context: decision.context, at: new Date().toISOString(), ...(commit ? {commit} : {}), ...(unseen ? {unseen} : {})};
   record.prompt = successorPrompt(record, key, input.pending);
   writeFileSync(join(directory, key + '.json'), JSON.stringify(record, null, 2), {flag: 'wx'});
   const turns = task && limitMode(task, 'turn_calls') === 'enforce' ? Number(task.limits?.turn_calls ?? 0) : 0;

@@ -15,12 +15,12 @@ import {DatabaseSync} from 'node:sqlite';
 import yaml from './vendor/yaml/dist/index.js';
 import {approvalWord, digest, homeRoot, identifier, limitMode, present, readText, redact, rootPath, writeText, LOCATION_FILE, PLATFORMS, Store, transaction, UNKNOWN_MODEL} from './state.mts';
 import {branchMatches, loadProfile} from './policy.mts';
-import {calibration, ceilingFor, decideHandoff, decisionWindow, noteCompactions, handoffDirectory, handoffDocument, MARKER, noteBase, performHandoff, readRecord, remainingCalls,
+import {calibration, ceilingFor, conversation, decideHandoff, decisionWindow, noteCompactions, handoffDirectory, handoffDocument, MARKER, noteBase, performHandoff, readRecord, remainingCalls,
   sessionKey, stateBlock, successorPrompt, writeRecord, type BaseSample, type Decision, type HandoffRecord, type Launch} from './handoff.mts';
 import {launchPrompt, openSuccessor, requestFile, type Open} from './successor.mts';
 import {endTurn, turnLine} from './integration.mts';
 import {awaited} from './awaited.mts';
-import {message} from './messages.mts';
+import {message, STATE_HEADING} from './messages.mts';
 import {viewableCopy, viewableMentions} from './viewable.mts';
 import {describeEnvironments, needsEnvironments} from './environments.mts';
 import {projectRules, pullInBackground} from './config-sync.mts';
@@ -1562,9 +1562,15 @@ function stopHandoff(root: string, store: Store | null, task: Bag | null, event:
     }
     return null;
   }
+  // ADR-0440: a turn-end handoff without the user's prompt or command leaves an answer the desktop clear
+  // removes seconds later (live 01.12.2026: written 10:12:28, cleared 10:12:36.8). It is this turn's text
+  // before the block, or the turn before when this turn only wrote the block (ADR-0434 K1).
+  const own = String(event.message ?? '').split(STATE_HEADING)[0].trim();
+  const unseen = asked?.prompt || asked?.reason === 'user' ? null
+    : own.length > 40 ? own : conversation(event.transcript).answers.at(-1) ?? null;
   const done = performHandoff({store, taskId: asked ? asked.task : task?.id ?? null, session: event.session, decision, workspace, transcript: event.transcript,
     name: chatTitle(event, state), headless: headless(event.platform, state.entry), launch: options.launch, root, platform: event.platform,
-    pending: asked?.prompt, state: stateBlock(event.message), ...opener(options, state, options.env ?? process.env, event.cwd)});
+    pending: asked?.prompt, state: stateBlock(event.message), unseen, ...opener(options, state, options.env ?? process.env, event.cwd)});
   // The user chose "burada devam" on this record: no new notice, no lock.
   if (!done.created && done.record.old_session === 'resumed') return null;
   state.handoff = done.key;
@@ -1680,6 +1686,8 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
       if (record && existsSync(record.document)) {
         if (!record.successor) { record.successor = sessionKey(event.session); writeRecord(record, marker[1]); }
         state.successorOf = marker[1];
+        // ADR-0440: the answer the clear removed reaches the user through the successor's first reply;
+        // a systemMessage notice is folded shut on the desktop (live 01.12.2026).
         return {context: readFileSync(record.document, 'utf8')};
       }
     }

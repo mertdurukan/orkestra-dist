@@ -105,7 +105,7 @@ export const MESSAGES: Record<string, Record<string, Text>> = {
   },
 };
 // Prompt refusals and notices the user reads; the model never sees them (ADR-0367, ADR-0377).
-export const USER_FACING = new Set(['handed_off', 'topic_taken', 'topic_similar', 'topic_overlap', 'approval_ask']);
+export const USER_FACING = new Set(['handed_off','topic_taken', 'topic_similar', 'topic_overlap', 'approval_ask']);
 export function message(language: unknown, key: string, arg = '') {
   const user = typeof language === 'string' && Object.hasOwn(MESSAGES, language) ? language : 'tr';
   return MESSAGES[USER_FACING.has(key) ? user : 'en'][key](arg);
