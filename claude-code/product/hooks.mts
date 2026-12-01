@@ -1897,8 +1897,10 @@ export function transcriptTitle(path: string | undefined): string | undefined {
 }
 // The successor's name base (ADR-0426): Claude Code sends `session_title` with UserPromptSubmit and
 // SessionStart, never with Stop, where the ceiling handoff runs (ADR-0417); live 30.11.2026 three such
-// successors were named `devir_01`. The title kept from earlier events, then the transcript's.
-const chatTitle = (event: HookEvent, state: HookState) => event.title || state.title || transcriptTitle(event.transcript);
+// successors were named `devir_01`. The transcript's last title before the one kept from earlier events:
+// live 01.12.2026 a forked side session's first prompt carried its parent's title, the app renamed it
+// in the transcript, and its handoff took the parent's name.
+const chatTitle = (event: HookEvent, state: HookState) => event.title || transcriptTitle(event.transcript) || state.title;
 // Claude Code transcript (JSONL): assistant entries carry message.usage; one message can span lines.
 export function transcriptUsage(path: string, offset: number, seen: string[]) {
   const read = appended(path, offset);
@@ -2293,6 +2295,7 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
   const holder = digest([platform, event.session]);
   // ADR-0417: this turn was wound up at the ceiling; the next turn starts unwound.
   const wound = event.phase === 'stop' && state.wrap !== undefined;
+  const wrapped = state.wrap;
   if (event.phase === 'stop') state.wrap = undefined;
   if (event.phase === 'stop') {
     const released = releaseLock(root, holder);
@@ -2375,6 +2378,9 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
   // continues once with the search rule; the turn is not over, so nothing below (integration) runs.
   if (event.phase === 'pre' && capabilitySearch(event)) state.searched = true;
   if (event.phase === 'stop' && !event.repeat && !state.searched && capabilityGap(event.message)) {
+    // The turn goes on, so a wind-up stays for its next Stop (live 01.12.2026: forgotten here, the
+    // repeated Stop handed nothing off and the user's next request was handed off unanswered).
+    state.wrap = wrapped;
     save();
     return {block: true, reason: message('en', 'search_tools_first')};
   }

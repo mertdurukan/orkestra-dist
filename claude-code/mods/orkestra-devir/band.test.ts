@@ -34,7 +34,8 @@ type World ={
   messages?: { role: 'user' | 'assistant'; text: string; toolUses: object[] }[]
   // `/clear` (ADR-0429): `clears` lets it start a new conversation (the session id becomes `s2`);
   // unset, the command is refused. `commands` collects the commands run; `sid` is the session id now.
-  clears?: boolean; commands?: string[]; sid?: string; titles?: string[]
+  // `drops`: that many clears first leave the engine's queue unrun (live 01.12.2026).
+  clears?: boolean; commands?: string[]; sid?: string; titles?: string[]; drops?: number
 }
 
 const slash = (path: string) => path.replace(/\\/g, '/')
@@ -46,6 +47,8 @@ function engine(on: any, world: World) {
   on('session.id', () => ({ value: world.sid ?? 's1' }))
   on('command.run', (_: any, e: any) => {
     world.commands?.push(e.command)
+    // A hook that throws is skipped here, so the drop's reason comes back as the answer, the session unchanged.
+    if (world.drops) { world.drops--; return { text: 'the command was removed from the queue before it ran' } }
     if (!world.clears) throw new Error('refused: /clear')
     world.sid = 's2'
     return { text: '' }
@@ -843,6 +846,20 @@ test('handoff: a turn-end handoff clears this chat, submits the handoff prompt a
   expect(world.calls).not.toContain('start_session')
 })
 
+// Live 01.12.2026: the turn end that cleared the chat for its handoff also ran the delegation; a chat
+// this one started was running, so the delegation archived the chat mid-way through the handoff's turn.
+test('handoff: the turn end that clears the chat for its handoff never archives it for its started chats', async ($, on) => {
+  const world = { ...cardWorld(), clears: true, commands: [] as string[], prompts: [] as any[], titles: [] as string[], linked: [RUNNING_CHILD] }
+  const clock = engine(on, world)
+  await $.session.start({ cwd: 'C:/w' } as any)
+  await $.turn.complete(END)
+  await clock.settle()
+  await clock.advance(0)
+  await clock.settle()
+  expect(world.prompts.map(p => p.text)).toEqual(['Devir anahtarı: k1'])
+  expect(world.calls).not.toContain('archive_session')
+})
+
 // Live 01.12.2026: the engine was started cold for the prompt the hook refused; the prompt's look
 // never took the request and nothing looked again.
 test('handoff: a fresh request no look took is taken by the timer; a stale one is left alone', async ($, on) => {
@@ -873,4 +890,63 @@ test('handoff: a refused clear falls back to the successor session', async ($, o
   expect(JSON.parse(world.files![TAKEN])).toMatchObject({ state: 'archived', clear_failed: true })
   expect(world.calls!.filter(c => c === 'start_session').length).toBe(1)
   expect(world.prompts).toEqual([])
+})
+
+test('handoff: a clear dropped unrun three times falls back to the successor session', async ($, on) => {
+  const world = { ...cardWorld(), refuse: undefined, commands: [] as string[], prompts: [] as any[], drops: 3 }
+  const clock = engine(on, world)
+  await $.session.start({ cwd: 'C:/w' } as any)
+  await $.turn.complete(END)
+  await clock.settle()
+  await clock.advance(0)
+  expect(world.commands).toEqual(['clear'])
+  expect(world.calls).not.toContain('start_session')
+  await clock.advance(30000)
+  await clock.advance(0)
+  await clock.advance(30000)
+  await clock.advance(0)
+  expect(world.commands).toEqual(['clear', 'clear', 'clear'])
+  expect(JSON.parse(world.files![TAKEN])).toMatchObject({ state: 'archived', clear_failed: true })
+  expect(world.calls!.filter(c => c === 'start_session').length).toBe(1)
+  expect(world.prompts).toEqual([])
+})
+
+// Live 01.12.2026: `/clear` left the queue unrun ("the command was removed from the queue before it
+// ran") and the mod opened a successor at once. A clear that did not run is tried again at the next look.
+test('handoff: a clear that did not run is tried again here before any successor', async ($, on) => {
+  const world = { ...cardWorld(), refuse: undefined, commands: [] as string[], prompts: [] as any[], titles: [] as string[], toasts: [] as string[], drops: 1, clears: true }
+  const clock = engine(on, world)
+  await $.session.start({ cwd: 'C:/w' } as any)
+  await $.turn.complete(END)
+  await clock.settle()
+  await clock.advance(0)
+  expect(JSON.parse(world.files![TAKEN])).toMatchObject({ state: 'clear_retry', clear_tries: 1 })
+  expect(world.calls).not.toContain('start_session')
+  await clock.advance(30000)
+  await clock.advance(0)
+  expect(world.commands).toEqual(['clear', 'clear'])
+  expect(JSON.parse(world.files![TAKEN])).toMatchObject({ state: 'cleared', cleared_session: 's2', submitted: true })
+  expect(world.prompts.map(p => p.text)).toEqual(['Devir anahtarı: k1'])
+  expect(world.calls).not.toContain('start_session')
+  expect(world.calls).not.toContain('archive_session')
+})
+
+// Live 01.12.2026: the user wrote "burada devam" in the handed-off chat; the mod still opened a
+// successor two minutes later and the same request ran in two chats. A resumed record ends the handoff.
+test('handoff: a chat the user resumed takes no further handoff step', async ($, on) => {
+  const world = { ...cardWorld(), refuse: undefined, startedId: SUCCESSOR, commands: [] as string[], prompts: [] as any[] }
+  world.files![RECORD] = JSON.stringify({ old_session: 'resumed' })
+  const clock = engine(on, world)
+  await $.session.start({ cwd: 'C:/w' } as any)
+  await $.prompt.submit({ text: 'burada devam' } as any)
+  await clock.settle()
+  await clock.advance(0)
+  await $.turn.complete(END)
+  await clock.settle()
+  await clock.advance(30000)
+  await clock.advance(0)
+  expect(world.commands).toEqual([])
+  expect(world.calls).not.toContain('start_session')
+  expect(world.calls).not.toContain('archive_session')
+  expect(JSON.parse(world.files![TAKEN]).state).toBe('resumed')
 })

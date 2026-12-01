@@ -25,6 +25,10 @@ let busy = false
 let cards = false
 // Timer retries of a refused start, 30 s apart (the band's refresh tick).
 const RETRIES = 6
+// Looks a `/clear` that did not run gets before the successor session (live 01.12.2026: the engine took it
+// out of its queue unrun, and the successor opened at once).
+const CLEAR_TRIES = 3
+const DROPPED = /removed from the queue/i
 // Looks the user did not open: the app refuses a start there (live 27.11.2026).
 const AUTOMATED = new Set(['timer', 'turn', 'task-notification', 'agent-message'])
 
@@ -32,9 +36,9 @@ function text(result: McpText) {
   return (result.content ?? []).map(part => part.text ?? '').join('\n').trim()
 }
 
-async function requestPath($: any) {
+async function requestPath($: any, session?: string) {
   const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
-  const id = String(await $.session.id()).replace(/[^\w.-]/g, '_')
+  const id = String(session ?? await $.session.id()).replace(/[^\w.-]/g, '_')
   return `${home}/.orkestra/state/launch/claude-code/${id}.json`
 }
 
@@ -63,6 +67,13 @@ async function handoff($: any, trigger: string) {
     taken = path.replace(/\.json$/, '.taken.json')
     if (!(await $.fs.exists(path))) return
     const request = JSON.parse(await $.fs.read(path)) as Request
+    // The user wrote "burada devam": the chat stays and the handoff ends here (live 01.12.2026: a
+    // successor opened two minutes after the resume and the same request ran in two chats).
+    if (await resumed($, request)) {
+      const prior = await $.fs.exists(taken) ? JSON.parse(await $.fs.read(taken)) : { ...request, prompt: undefined }
+      if (prior.state !== 'resumed') { entry = prior; await log({ state: 'resumed', resumed: new Date(await $.clock.now()).toISOString() }) }
+      return
+    }
     let attempts: object[] = []
     // A failed clear stays on the record of the start that follows it.
     let carried: object = {}
@@ -89,6 +100,12 @@ async function handoff($: any, trigger: string) {
         entry = prior
         await log({ rearchived: again + 1 })
         await archive($, request, log)
+        return
+      }
+      if (prior.state === 'clear_retry') {
+        entry = prior
+        await log({ taken: new Date(await $.clock.now()).toISOString(), state: 'clearing', trigger })
+        $.clock.after(0, () => clearHere($, request, taken, trigger))
         return
       }
       if (prior.state === 'proposed') {
@@ -178,7 +195,8 @@ async function handoff($: any, trigger: string) {
 // clock it cleared the chat, the engine's session id changed and the mod kept running), then submits
 // the handoff prompt, whose prompt hook adds the handoff document, and names the chat after the
 // successor. No model call, no card, no new session, no archive. A clear that fails or leaves the
-// conversation as it was falls back to the successor session (`handoff` retries a failed record).
+// conversation as it was falls back to the successor session (`handoff` retries a failed record); one
+// the engine dropped from its queue unrun is first tried again at the next look, CLEAR_TRIES times in all.
 async function clearHere($: any, request: Request, taken: string, trigger: string) {
   const write = async (extra: object) => {
     let now = {}
@@ -192,7 +210,12 @@ async function clearHere($: any, request: Request, taken: string, trigger: strin
     try { cleared = await $.command.run({ command: 'clear' }) } catch (error) { cleared = { thrown: message(error) } }
     const after = String(await $.session.id())
     if (after === before) {
-      await write({ state: 'failed', clear_failed: true, clear_result: JSON.stringify(cleared ?? null).slice(0, 600) })
+      let tries = 1
+      try { tries += JSON.parse(await $.fs.read(taken)).clear_tries ?? 0 } catch { /* first try */ }
+      const result = JSON.stringify(cleared ?? null).slice(0, 600)
+      // Only a clear the engine dropped unrun is tried again; a refused one would be refused again.
+      if (DROPPED.test(result) && tries < CLEAR_TRIES) { await write({ state: 'clear_retry', clear_tries: tries, clear_result: result }); return }
+      await write({ state: 'failed', clear_failed: true, clear_tries: tries, clear_result: result })
       await handoff($, trigger)
       return
     }
@@ -270,6 +293,13 @@ async function onScreen($: any) {
 async function archivedNow($: any): Promise<boolean | undefined> {
   const self = await call($, 'ccd_session_mgmt', 'get_session', { session_id: 'self' })
   try { const value = !self.isError && JSON.parse(text(self)).isArchived; return typeof value === 'boolean' ? value : undefined } catch { return undefined }
+}
+
+// Whether the user resumed the handed-off chat: the orkestra hook writes `old_session: resumed` to the record.
+async function resumed($: any, request: Request) {
+  try {
+    return !!request.record && await $.fs.exists(request.record) && JSON.parse(await $.fs.read(request.record)).old_session === 'resumed'
+  } catch { return false }
 }
 
 async function recorded($: any, request: Request): Promise<{ detached?: boolean; successor_id?: string }> {
@@ -531,7 +561,15 @@ async function linkedSessions($: any) {
 // nothing, no agent or background command, no started chat idle (archiving takes idle side sessions
 // with it) and none started with `wake_when_done` (this chat waits on its result). Two chats touching
 // the same files is left to each one: it rebases onto main and passes the tests before it pushes.
-async function delegate($: any) {
+// `session`: the engine's session id when the turn ended. A turn end that took a handoff is never
+// delegated: live 01.12.2026 the handoff cleared the chat and submitted its prompt while the delegation
+// listed the started chats, and the delegation archived the chat in the handoff's own turn.
+async function delegate($: any, session: string) {
+  if (String(await $.session.id()) !== session) return
+  try {
+    const taken = (await requestPath($, session)).replace(/\.json$/, '.taken.json')
+    if (await $.fs.exists(taken) && JSON.parse(await $.fs.read(taken)).state !== 'resumed') return
+  } catch { /* no record: no handoff */ }
   const b = await read($, band)
   if (b.handedOff || b.open || b.asking || b.agents || b.shells.length || !b.children || b.idleChildren || b.waits) return
   if (b.blocker !== 'başlattığı sohbet çalışıyor') return
@@ -604,9 +642,10 @@ export const register: Register = on => {
     if ((e as { agentId?: string }).agentId === undefined) {
       const open = awaited((e as { answer?: string }).answer ?? '')
       await update($, band, b => ({ ...b, open }))
+      const session = String(await $.session.id())
       await handoff($, 'turn')
       await refresh($)
-      await delegate($)
+      await delegate($, session)
     } else void refresh($)
     return result
   })
