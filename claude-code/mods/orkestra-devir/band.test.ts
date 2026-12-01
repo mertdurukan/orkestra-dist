@@ -843,6 +843,25 @@ test('handoff: a turn-end handoff clears this chat, submits the handoff prompt a
   expect(world.calls).not.toContain('start_session')
 })
 
+// Live 01.12.2026: the engine was started cold for the prompt the hook refused; the prompt's look
+// never took the request and nothing looked again.
+test('handoff: a fresh request no look took is taken by the timer; a stale one is left alone', async ($, on) => {
+  const world = { ...cardWorld(), clears: true, commands: [] as string[], prompts: [] as any[], titles: [] as string[] }
+  const REQUEST = 'C:/home/.orkestra/state/launch/claude-code/s1.json'
+  const request = JSON.parse(world.files![REQUEST])
+  const clock = engine(on, world)
+  await $.session.start({ cwd: 'C:/w' } as any)
+  world.files![REQUEST] = JSON.stringify({ ...request, at: new Date(clock.now() - 10 * 60000).toISOString() })
+  await clock.advance(30000)
+  expect(world.commands).toEqual([])
+  world.files![REQUEST] = JSON.stringify({ ...request, at: new Date(clock.now()).toISOString() })
+  await clock.advance(30000)
+  await clock.advance(0)
+  expect(world.commands).toEqual(['clear'])
+  expect(world.prompts.map(p => p.text)).toEqual(['Devir anahtarı: k1'])
+  expect(JSON.parse(world.files![TAKEN])).toMatchObject({ state: 'cleared', trigger: 'timer' })
+})
+
 test('handoff: a refused clear falls back to the successor session', async ($, on) => {
   const world = { ...cardWorld(), refuse: undefined, commands: [] as string[], prompts: [] as any[] }
   const clock = engine(on, world)

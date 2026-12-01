@@ -113,7 +113,9 @@ async function handoff($: any, trigger: string) {
       const { clear_failed, clear_result } = prior as { clear_failed?: boolean; clear_result?: string }
       if (clear_failed) carried = { clear_failed, clear_result }
       if (trigger === 'timer' && (prior.state === 'proposed' || attempts.length >= RETRIES)) return
-    } else if (trigger === 'timer') return
+    // A request no look took (live 01.12.2026: the engine started cold for the refused prompt) is the
+    // timer's while fresh; an older one may be a chat the user resumed with "burada devam".
+    } else if (trigger === 'timer' && !((await $.clock.now()) - Date.parse(request.at) < 120000)) return
     else {
       // ADR-0429: a fresh handoff clears this chat and goes on here with the handoff prompt. `/clear`
       // is refused inside a hook the turn waits on, so it runs from the clock, once the session is idle.

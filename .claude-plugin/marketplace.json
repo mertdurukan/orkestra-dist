@@ -7,13 +7,13 @@
     {
       "name": "orkestra",
       "source": "./claude-code",
-      "version": "1.1.0+40cb666fc541",
+      "version": "1.1.0+62dec23b5ae7",
       "description": "Orkestra yerel görev girişi ve çevrimdışı kılavuzlar"
     },
     {
       "name": "orkestra-devir",
       "source": "./claude-code/mods/orkestra-devir",
-      "version": "0.7.0+31fb4916087e",
+      "version": "0.7.0+0352d1d02315",
       "description": "Orkestra bağlam devrinde yeni oturumu açar, eski oturumu arşivler (ADR-0374), işi başlattığı sohbetlerde süren sohbeti tur sonunda arşivler (ADR-0401) ve istemin üstünde sohbetin durum bandını gösterir; bant commit edilmemiş değişikliği tek tıkla bu dalda commit'ler (git, konu satırı tek küçük model çağrısıyla)."
     }
   ]
