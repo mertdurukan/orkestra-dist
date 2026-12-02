@@ -20,6 +20,7 @@ import {calibration, ceilingFor, conversation, decideHandoff, decisionWindow, no
 import {launchPrompt, openSuccessor, requestFile, type Open} from './successor.mts';
 import {endTurn, turnLine} from './integration.mts';
 import {awaited, SENDEN} from './awaited.mts';
+import {decisionBlock, memoryFile, recall, recordDecision} from './memory.mts';
 import {message, STATE_HEADING} from './messages.mts';
 import {viewableCopy, viewableMentions} from './viewable.mts';
 import {describeEnvironments, needsEnvironments} from './environments.mts';
@@ -518,6 +519,11 @@ function shown(target: string, workspace: string) {
 const fold = (text: string) => process.platform === 'win32' ? text.toLowerCase() : text;
 // The nearest checkout holding `start` and its shared git folder: a `.git` folder is its own; a worktree's
 // `.git` file points at `<repo>/.git/worktrees/<name>`, whose `commondir` names the shared folder.
+// ADR-0447: the project memory file of the repository holding `cwd`; none outside a git checkout.
+function projectMemory(root: string, cwd: string) {
+  const found = checkout(resolve(cwd));
+  return found ? memoryFile(root, found.common) : null;
+}
 function checkout(start: string): {root: string; common: string} | null {
   for (let dir = start; ; dir = dirname(dir)) {
     const dot = join(dir, '.git');
@@ -2096,7 +2102,10 @@ type HookState = {question: boolean; approved: boolean; settings: boolean; promp
   // ADR-0426: the chat title from the last event that carried one (Stop carries none).
   title?: string;
   // ADR-0434: this chat was asked for its handoff state; the next Stop hands off with the block it wrote.
-  summary?: {reason: Decision['reason']; prompt?: string; task: string | null}};
+  summary?: {reason: Decision['reason']; prompt?: string; task: string | null};
+  // ADR-0447: the choice question the last answer ended with, recorded with the next prompt; the
+  // project memory went into this session's context (or was looked up and matched nothing).
+  asked?: string; recalled?: boolean};
 const EMPTY: HookState = {question:false, approved:false, settings:false, prompt:null, promptText:null, offset:0, seen:[], failures:{}, pending:[],
   calls:0, idle:0, turnStart:0, trees:[], reported:[]};
 const fresh = (): HookState => ({...EMPTY, seen:[], failures:{}, pending:[], trees:[], reported:[]});
@@ -2404,6 +2413,14 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
   if (event.phase === 'post' && event.name === 'Read') { save(); return {}; }
   if (event.phase === 'prompt') {
     turn(state, event.prompt ?? '', now);
+    // ADR-0447: the user's answer to the last answer's choice question goes into the project memory.
+    if (state.asked && !AUTOMATED_PROMPT.test((event.prompt ?? '').trim())) {
+      const prompt = event.prompt ?? '';
+      const file = env.ORKESTRA_MEMORY === '0' || MANUAL.test(prompt) ? null : projectMemory(root, event.cwd);
+      try { if (file) recordDecision(file, {asked: state.asked, answer: prompt, title: state.title, at: now}); }
+      catch (error) { console.error('orkestra project memory: ' + (error instanceof Error ? error.message : String(error))); }
+      state.asked = undefined;
+    }
     // Claude Code's Stop can run before the turn's last answer reaches the transcript, so the context
     // it measured is a turn old (live 27.11.2026, ADR-0374). By the next prompt the transcript is
     // whole: the context is read again there, without moving the offset Stop counts tokens from.
@@ -2453,7 +2470,15 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       const errors = state.diagnose && !state.question ? message(languageOf(root, event.cwd, env), 'silent_error_rule') : null;
       // Info question (ADR-0392): a short answer, every question turn; one line, after the other notes.
       const brief = state.question ? message(languageOf(root, event.cwd, env), 'question_rule') : null;
-      const context = [rules, opening, anchored, environments, handed?.context, notice, diagnosis, errors, brief].filter(Boolean).join('\n\n');
+      // ADR-0447: the project memory entries the chat's first prompt matches, once per session.
+      let remembered: string | null = null;
+      if (!state.recalled && env.ORKESTRA_MEMORY !== '0' && !AUTOMATED_PROMPT.test((event.prompt ?? '').trim())) {
+        state.recalled = true;
+        const file = projectMemory(root, event.cwd);
+        try { const entries = file ? recall(file, event.prompt ?? '') : null; remembered = entries ? message('en', 'project_memory', entries) : null; }
+        catch (error) { console.error('orkestra project memory: ' + (error instanceof Error ? error.message : String(error))); }
+      }
+      const context = [rules, opening, anchored, environments, remembered, handed?.context, notice, diagnosis, errors, brief].filter(Boolean).join('\n\n');
       return {...(context ? {context} : {}), ...(topic?.notice ? {notice: topic.notice} : {})};
     } finally { save(); }
   }
@@ -2470,6 +2495,8 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       if (topicConfig(root).enabled) withTopics(root, !!options.stores, topics => topics.rename(holderOf(platform, sessionKey(event.session)), label));
     }
   }
+  // ADR-0447: the answer's choice question, kept for the next prompt (the user's answer).
+  if (event.phase === 'stop' && event.message !== undefined) state.asked = decisionBlock(event.message) ?? undefined;
   // ADR-0414: a turn that leaves the user a sign-in or manual step without searching connected tools
   // continues once with the search rule; the turn is not over, so nothing below (integration) runs.
   if (event.phase === 'pre' && capabilitySearch(event)) state.searched = true;
