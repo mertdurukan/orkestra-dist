@@ -47,7 +47,7 @@ function awaited(answer: string): string | null {
   // options may name the option by number ("Önerim 1: …", "Recommendation (2): …"); live 27.11.2026 the
   // number before the colon hid it and the band said archivable. Bulleted options count once one
   // bullet marks the recommendation (live 29.11.2026: "- **Tarayıcı (önerim):** …" showed archivable).
-  const bullets = lines.filter(line => /^\s{0,1}[-*•]\s/.test(line))
+  const bullets = lines.filter(line => /^\s*[-*•]\s/.test(line))
   if (bullets.length >= 2 && bullets.some(line => RECOMMEND.test(line))) return 'karar bekliyor'
   const first = lines.findIndex(line => /^\s{0,1}1[.)]\s/.test(line))
   const options = first < 0 ? [] : lines.slice(first).filter(line => /^\s{0,1}\d+[.)]\s/.test(line))
