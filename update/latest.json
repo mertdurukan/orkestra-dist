@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "stamp": "c371213912e7",
-  "published": "2026-12-01T12:53:28Z",
+  "stamp": "de7f297e22c6",
+  "published": "2026-12-02T08:53:34Z",
   "product": {
     "awaited.mts": "e08ddabfddf45e8d74f1197dce641d3c5291c4fa19e34fd98f9ab43d0869ac73",
     "check.mts": "25bdf2b4b180b487fe0f7b4266bf097bac5a274aee227ab09436dd943bceba9c",
@@ -25,7 +25,7 @@
     "lean.mts": "1e0fc45ae21bffe05c197c9cfa1b3f1a5d6d33d3ebd22256544f7e82b515ca93",
     "location.mts": "43ba99df62bc92cec513f9fcbba125c89a1f77b7c5ed27578da86eefba4a7873",
     "mcp.mts": "7510cd37541a81d5c24678ac1ab0ef0f15a0bab49174499a529fafd7aa28f0a6",
-    "messages.mts": "2dc60eb7bbbca290077e8ec7c36384732ce590dae5b8bfcc3f09994f4b276def",
+    "messages.mts": "a0666d8b3574e39afa19f6aaabd4d1b3385e18504e2581300e8b13c2952606b6",
     "migrate.mts": "9c608792c2eacbe56dd381601d0c5d0c3439b1cf2f246192454a35b37610d360",
     "model-guard.mts": "96a345e9826ddf0afd0d5890bc68842b773feb9494fcd37fa8e68180bbaf9566",
     "models.json": "79100e53a00633d861783af044b25671aa7e1f90ee51dfad86d505aeabc1eba4",
@@ -123,14 +123,13 @@
   },
   "packages": {
     "claude-code": {
-      ".claude-plugin/marketplace.json": "7209886165512c2e97c08ff680cf0809966190d992215a408b36ae7453dbb8c9",
-      ".claude-plugin/plugin.json": "a93dd42969c53ba3424ec76f83fa1b5bcfe6833d4c75b322cb0b31f2593b8810",
+      ".claude-plugin/marketplace.json": "d8be8484ef4d27b27cd657978d6ed9c91e5fbacf7269a3a6bdd278d1917e02e6",
+      ".claude-plugin/plugin.json": "dbf2894e83d58d86ec87013682872ad27bee3ac513be854ffd840b59e2f24a52",
       "commands/handoff.md": "ab844df2a47cd50e9ccda9dd060a3654ee21a101ff69a8fef0b287e80452d4cb",
       "commands/neredeyiz.md": "8bae8a1186aa75c7b77220ae35a104ac72eb3c99958a89f73a5a6ffb36769b6e",
       "commands/saglik.md": "bb754037de69f5abd0f1b66e9e985b5a9eed914bc6198830e4f4f5d0fb662203",
       "commands/takeover.md": "ab844df2a47cd50e9ccda9dd060a3654ee21a101ff69a8fef0b287e80452d4cb",
       "docs/ayarlar.md": "61fbaf28af479de180484056c29b790dab8e034642a5fae61702fb0ee5939896",
-      "docs/istenen-durum.md": "c2aeee793324d5b59d709b073194bf869ca40a56af30ee0171689e26dded79f9",
       "docs/kurulum.md": "83a78be59ae84a5d25ed49ad5e66423b28f2608eeffd8178f6f1c796e2c73c31",
       "docs/tasima.md": "83fd4a8800b825544fe63da7be347ef36649967ab1c1e55d6fe194807e294253",
       "entry.mjs": "df56fe45cc9097eb45e44af0b2b7823d82a1e554f5f741677a1c7ba2669f36df",
@@ -153,7 +152,6 @@
     "cursor": {
       ".cursor-plugin/plugin.json": "7131ee1249122a0a2f818192939ce8dfd8e15d401dbf70aae8a85d9b9843a2ca",
       "docs/ayarlar.md": "61fbaf28af479de180484056c29b790dab8e034642a5fae61702fb0ee5939896",
-      "docs/istenen-durum.md": "c2aeee793324d5b59d709b073194bf869ca40a56af30ee0171689e26dded79f9",
       "docs/kurulum.md": "9684081898d904d64a316831f1eb9c70967b3aec434a72c34317ec87031fe16f",
       "docs/tasima.md": "83fd4a8800b825544fe63da7be347ef36649967ab1c1e55d6fe194807e294253",
       "entry.mjs": "df56fe45cc9097eb45e44af0b2b7823d82a1e554f5f741677a1c7ba2669f36df",
@@ -172,7 +170,6 @@
     "antigravity": {
       ".antigravity-plugin/plugin.json": "7131ee1249122a0a2f818192939ce8dfd8e15d401dbf70aae8a85d9b9843a2ca",
       "docs/ayarlar.md": "61fbaf28af479de180484056c29b790dab8e034642a5fae61702fb0ee5939896",
-      "docs/istenen-durum.md": "c2aeee793324d5b59d709b073194bf869ca40a56af30ee0171689e26dded79f9",
       "docs/kurulum.md": "1c3e64a36963daac1bf94807a90b973b94d0717b10752c7cd33ed0f66efd70c9",
       "docs/tasima.md": "83fd4a8800b825544fe63da7be347ef36649967ab1c1e55d6fe194807e294253",
       "entry.mjs": "df56fe45cc9097eb45e44af0b2b7823d82a1e554f5f741677a1c7ba2669f36df",
@@ -188,7 +185,7 @@
       "selection.mjs": "607cd11f4fec803dab9bea5f97006529746d7aef30a4c88c906b14ddd9f2c94f"
     }
   },
-  "commit": "972b5194cce743bc8b6ffad02719cf26777d2e64",
+  "commit": "aff405ef34e2b48a8506af7b0bacac3c0ba45024",
   "source": "claude-code",
-  "signature": "F4D1OptFE68+WOu2wdD0I9gaYADKDIRNqkGRL9JkzoXmLG/NH952g7eH+iMWIY3h788N2IY7BuTqWZ0U+PnKDA=="
+  "signature": "2BdWTaCF5eV/K0cmiw/qLnCzBZmgN3YTtmAuhFROrFipj4I6tFGWIi1DFOP0Z9AUjeKkWR+HoXoOjm1YDJTdCA=="
 }
