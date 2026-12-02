@@ -183,11 +183,13 @@ const clean = (text: string) => text.replace(/<system-reminder>[\s\S]*?<\/system
 // User requests verbatim (the goal, constraints and decisions live there) and the last answers.
 // An answer is the last text of a turn (ADR-0440): a mid-turn line ("Now I write the README") took one of
 // the two answer slots in the live chain while the answer the user was owed was cut.
+// ADR-0446: asked[i] is the `Senden:` / `Your part:` block the answer before users[i] ended with, the
+// question that request answers ("Önerinle devam et." alone names no option); null when it had none.
 export function conversation(transcript: string | undefined) {
-  const users: string[] = [], answers: string[] = [];
-  if (!transcript || !existsSync(transcript)) return {users, answers};
-  let turn: string | null = null;
-  const close = () => { if (turn) answers.push(turn); turn = null; };
+  const users: string[] = [], answers: string[] = [], asked: (string | null)[] = [];
+  if (!transcript || !existsSync(transcript)) return {users, answers, asked};
+  let turn: string | null = null, last: string | null = null;
+  const close = () => { if (turn) answers.push(turn); last = turn; turn = null; };
   for (const line of readFileSync(transcript, 'utf8').split('\n')) {
     if (!line.trim()) continue;
     let entry: Bag;
@@ -196,7 +198,7 @@ export function conversation(transcript: string | undefined) {
     const role = entry?.type ?? entry?.role;
     const text = clean(textOf(entry?.message?.content ?? entry?.content));
     if (!text || text.startsWith('<command-') || text.startsWith('<local-command')) continue;
-    if (role === 'user') { close(); users.push(text); }
+    if (role === 'user') { close(); users.push(text); asked.push(askedBlock(last)); last = null; }
     else if (role === 'assistant') {
       // The handoff state block goes in its own section (ADR-0434), not again among the answers.
       const answer = text.split(STATE_HEADING)[0].trim();
@@ -204,7 +206,12 @@ export function conversation(transcript: string | undefined) {
     }
   }
   close();
-  return {users, answers};
+  return {users, answers, asked};
+}
+export const ASKED_CHARS = 1500, ASKED_BUDGET = 6000;
+function askedBlock(answer: string | null) {
+  const at = answer ? answer.search(/^.*\*\*(?:Senden|Your part):\*\*/m) : -1;
+  return at < 0 ? null : clip(answer!.slice(at).trim(), ASKED_CHARS);
 }
 // ADR-0434: the handoff state block of a text, from its heading on; null when it has none.
 export const STATE_CHARS = 8000;
@@ -313,8 +320,17 @@ export function handoffDocument(input: {task: Bag | null; archive: string; trans
   // requests of the chats before this one.
   unseen?: string | null; earlier?: string[]}) {
   const {task} = input;
-  const {users, answers} = conversation(input.transcript);
-  const kept = keepRequests(users.filter(text => !isMarker(text)));
+  const {users, answers, asked} = conversation(input.transcript);
+  // ADR-0446: a request that answers a `Senden:` block carries that block, quoted above its own words; the
+  // quotes share ASKED_BUDGET, newest first, outside the requests' own budget.
+  const own = users.map((text, index) => ({text, asked: asked[index]})).filter(item => !isMarker(item.text));
+  let room = ASKED_BUDGET;
+  const kept = keepRequests(own.map(item => item.text)).reverse().map(([number, text]): [number, string] => {
+    const block = own[number - 1].asked;
+    if (!block || block.length > room) return [number, text];
+    room -= block.length;
+    return [number, block.split('\n').map(line => '> ' + line).join('\n') + '\n\n' + text];
+  }).reverse();
   const before = keepRequests(input.earlier ?? [], EARLIER_CHARS);
   const unseen = input.unseen?.trim() || null;
   const files = changed(input.workspace, task?.base_commit);
