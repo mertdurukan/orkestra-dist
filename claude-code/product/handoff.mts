@@ -139,7 +139,7 @@ export function remainingCalls(task: {criteria: string[]; status?: string}, perC
 }
 
 // user: the user asked for the handoff (`takeover` / `handoff`, ADR-0387); the cost rule did not decide.
-export type Decision = {choice: 'continue' | 'handoff'; reason: 'done' | 'floor' | 'ceiling' | 'cost' | 'cheaper' | 'unpriced' | 'user';
+export type Decision = {choice: 'continue' | 'handoff'; reason: 'done' | 'floor' | 'ceiling' | 'cost' | 'cheaper' | 'unpriced' | 'user' | 'warm';
   context: number; ceiling: number; remaining: number; continue_units: number; handoff_units: number; cold: boolean};
 // Continue: N calls over context C (the first one writes C to the cache again when it went cold).
 // Handoff: the successor writes its base B once and reads it on the other calls.
@@ -151,7 +151,7 @@ export type Decision = {choice: 'continue' | 'handoff'; reason: 'done' | 'floor'
 // summary (ADR-0434): the old chat writes the handoff state first, one more call that reads C from the cache.
 export function decideHandoff(input: {context: number; window: number; remaining: number | null; cold?: boolean;
   base?: number; shared?: number; ceiling?: number; floor?: number; margin?: number; min_calls?: number; write?: number | null;
-  summary?: boolean}): Decision {
+  summary?: boolean; interactive?: boolean}): Decision {
   const C = input.context, N = input.remaining ?? (input.min_calls ?? DEFAULTS.min_calls);
   const cold = !!input.cold, B = input.base ?? DEFAULTS.base, W = input.write ?? null;
   // The system prefix stays cached across sessions of one setup: a first call writes only the rest.
@@ -163,6 +163,10 @@ export function decideHandoff(input: {context: number; window: number; remaining
     ({choice, reason, context: C, ceiling, remaining: N, continue_units: continueUnits, handoff_units: handoffUnits, cold});
   if (!(N > 0) || !Number.isFinite(C)) return result('continue', 'done');
   if (C >= ceiling) return result('handoff', 'ceiling');
+  // ADR-0445: an interactive chat whose cache is warm hands off only at the ceiling. Every handoff loses what
+  // the document does not carry (replay of 13 real handoffs: 23-24 losses whichever document), and the
+  // ceiling one is the one that gets the chat's own state block.
+  if (input.interactive && !cold) return result('continue', 'warm');
   // A cold cache makes the next call rewrite all of C, so the floor halves there.
   const floor = (input.floor ?? DEFAULTS.floor) / (cold ? 2 : 1);
   if (C < Math.min(floor, ceiling)) return result('continue', 'floor');

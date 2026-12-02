@@ -1545,6 +1545,7 @@ function stopHandoff(root: string, store: Store | null, task: Bag | null, event:
   // the cache again on every turn (C10 r8, handoff-dose-claude-resume.json), so its next call is cold.
   const decided = decideHandoff({context: state.context ?? 0, window: decisionWindow(root, event.platform, state.window ?? windowFor(null)),
     cold: headless(event.platform, state.entry), write: priced(root, event.platform, state), summary: summary && !asked && !stateBlock(event.message),
+    interactive: summary && !headless(event.platform, state.entry),
     remaining: task ? remainingCalls(task as any, values.calls_per_criterion, values.min_calls) : null, ...values});
   const decision: Decision = asked ? {...decided, choice: 'handoff', reason: asked.reason} : decided;
   if (!asked && decision.choice === 'handoff' && summary && !stateBlock(event.message)) {
@@ -1723,7 +1724,7 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
     const values = calibration(store, root, platform);
     if (!active || remainingCalls(active, values.calls_per_criterion) === 0) {
       const decision = decideHandoff({context: state.context, window: decisionWindow(root, platform, state.window ?? windowFor(null)), remaining: null,
-        cold, write: priced(root, platform, state), summary, ...values});
+        cold, write: priced(root, platform, state), summary, interactive: summary, ...values});
       if (decision.choice !== 'handoff') return null;
       if (summary) return ask(decision.reason, null, prompt);
       const finished = active?.status === 'open' ? active : null;
