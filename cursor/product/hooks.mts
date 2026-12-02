@@ -2495,9 +2495,12 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       if (!tree || state.trees.includes(tree)) return;
       state.trees = [...state.trees, tree].slice(-MAX_TREES); state.idle = 0;
     };
+    // Progress feeds only the idle-call gate of an open task with limits; the fingerprint costs three git
+    // calls (~0.27 s per command in a repository), so a success without such a task skips it.
+    const watching = !!(store && task && task.status === 'open' && task.limits);
     // One place records a finished shell command: loop fingerprint and progress.
     const finished = (command: string, exitCode: number) => {
-      const tree = treeFingerprint(workspace);
+      const tree = exitCode !== 0 || watching ? treeFingerprint(workspace) : null;
       progressed(tree);
       // A failure stays recorded per tree until the command passes, so A → B → A cannot replay it.
       if (exitCode === 0) {
@@ -2615,7 +2618,7 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       return code ? {context: message(languageOf(root, event.cwd, env), 'shell_code', code)} : {};
     }
     if ((event.phase === 'post' || event.phase === 'failed') && (event.tool === 'write' || event.tool === 'delete')) {
-      progressed(treeFingerprint(workspace));
+      if (watching) progressed(treeFingerprint(workspace));
       return {};
     }
     // Context measurement at turn end (ADR-0367); also without a store or a task, so the quality
