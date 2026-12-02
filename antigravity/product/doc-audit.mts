@@ -21,3 +21,15 @@ export function closedItems(root: string): Finding[] {
   }
   return findings;
 }
+
+// Gaps a change opens (ADR-0443): from ADR-0443 on, every ADR has a `**Açtığı boşluklar:**` line naming what
+// the change newly breaks, leaves uncovered or assumes, each closed or put to the user, or saying none and why.
+// 87aac61 and de4c258 fixed gaps that the previous change had opened and only the user had noticed.
+export const GAPS_FROM = 443;
+
+export function missingGaps(root: string): string[] {
+  const dir = join(root, 'docs', 'adr');
+  return readdirSync(dir).filter(n => /^ADR-\d+.*\.md$/.test(n) && Number(n.slice(4, 8)) >= GAPS_FROM).sort()
+    .filter(n => !/^\*\*Açtığı boşluklar:\*\*(?:[ \t]+\S.*|[ \t]*\n+[ \t]*- \S.*)$/m.test(readFileSync(join(dir, n), 'utf8')))
+    .map(n => n.match(/^ADR-\d+/)![0]);
+}
