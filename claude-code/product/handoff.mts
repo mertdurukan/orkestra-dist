@@ -180,6 +180,7 @@ const clip = (text: string, max: number) => text.length > max ? text.slice(0, ma
 const textOf = (content: unknown): string => typeof content === 'string' ? content
   : Array.isArray(content) ? content.filter((part: Bag) => part?.type === 'text' && typeof part.text === 'string').map((part: Bag) => part.text).join('\n') : '';
 const clean = (text: string) => text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim();
+const AUTOMATED = /^<(?:task-notification|agent-message)\b/;
 // User requests verbatim (the goal, constraints and decisions live there) and the last answers.
 // An answer is the last text of a turn (ADR-0440): a mid-turn line ("Now I write the README") took one of
 // the two answer slots in the live chain while the answer the user was owed was cut.
@@ -198,7 +199,8 @@ export function conversation(transcript: string | undefined) {
     const role = entry?.type ?? entry?.role;
     const text = clean(textOf(entry?.message?.content ?? entry?.content));
     if (!text || text.startsWith('<command-') || text.startsWith('<local-command')) continue;
-    if (role === 'user') { close(); users.push(text); asked.push(askedBlock(last)); last = null; }
+    // A background task's notification opens a turn but is no request (K-27: 11 of 32 KB of a live document).
+    if (role === 'user') { close(); if (AUTOMATED.test(text)) continue; users.push(text); asked.push(askedBlock(last)); last = null; }
     else if (role === 'assistant') {
       // The handoff state block goes in its own section (ADR-0434), not again among the answers.
       const answer = text.split(STATE_HEADING)[0].trim();
@@ -472,7 +474,7 @@ export function writeRecord(record: FoundRecord, key: string) {
 // handoffs keeps the decisions (ADR-0434), and its requests, earlier ones first (ADR-0440).
 function previousHandoff(directories: string[], transcript: string | undefined): {state: string | null; requests: string[]; agents: string[]} {
   const first = conversation(transcript).users[0];
-  const key = first ? MARKER.exec(first)?.[1] : undefined;
+  const key = successorKey(first);
   const record = key ? readRecord(directories, key) : null;
   let text: string;
   try { text = record && existsSync(record.document) ? readFileSync(record.document, 'utf8') : ''; } catch { return {state: null, requests: [], agents: []}; }
@@ -498,13 +500,18 @@ export function documentRequests(text: string) {
     const body = text.slice(text.indexOf('\n', at + 1) + 1);
     const ends = SECTIONS.map(next => body.indexOf(next)).filter(index => index >= 0);
     const section = ends.length ? body.slice(0, Math.min(...ends)) : body;
-    for (const part of section.split(/^### \d+\n/m).slice(1)) if (part.trim() && !isMarker(part.trim())) found.push(part.trim());
+    for (const part of section.split(/^### \d+\n/m).slice(1)) if (part.trim() && !isMarker(part.trim()) && !AUTOMATED.test(part.trim())) found.push(part.trim());
   }
   return found;
 }
 // The line the successor starts with; the prompt hook finds the record by its key and puts the
 // document into the successor's context, so the successor reads no file for it.
 export const MARKER = /Devir anahtarı: ([0-9a-f]{16})/;
+// The key a successor's prompt opens with (K-27): the marker line first, after the desktop plugin's one-line
+// preface at most. A prompt that only quotes a marker (a ledger line, a brief) takes over no handoff:
+// a session briefed with a quoted K-1 answer got the 32 KB document of another repository's chain (03.12.2026).
+const SUCCESSOR = /^(?:[^\n]*\bsent a message:[ \t]*\r?\n)?Devir anahtarı: ([0-9a-f]{16})/;
+export const successorKey = (prompt: string | undefined) => prompt ? SUCCESSOR.exec(clean(prompt))?.[1] : undefined;
 export function successorPrompt(record: Pick<HandoffRecord, 'task' | 'document'>, key: string, pending?: string) {
   return `Devir anahtarı: ${key}\n` + (record.task ? `Görev ${record.task} önceki sohbetten devralındı` : 'Önceki sohbet devralındı')
     + `; belge: ${record.document}`

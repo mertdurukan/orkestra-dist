@@ -16,11 +16,12 @@ import yaml from './vendor/yaml/dist/index.js';
 import {approvalWord, digest, homeRoot, identifier, limitMode, present, readText, redact, rootPath, writeText, LOCATION_FILE, PLATFORMS, Store, transaction, UNKNOWN_MODEL} from './state.mts';
 import {branchMatches, findProject, loadProfile} from './policy.mts';
 export {findProject};
-import {calibration, ceilingFor, conversation, decideHandoff, decisionWindow, noteCompactions, handoffDirectory, handoffDocument, MARKER, noteBase, performHandoff, readRecord, remainingCalls,
+import {calibration, ceilingFor, conversation, decideHandoff, decisionWindow, noteCompactions, handoffDirectory, handoffDocument, MARKER, noteBase, successorKey, performHandoff, readRecord, remainingCalls,
   sessionKey, stateBlock, successorPrompt, writeRecord, type BaseSample, type Decision, type HandoffRecord, type Launch} from './handoff.mts';
 import {launchPrompt, openSuccessor, requestFile, type Open} from './successor.mts';
 import {endTurn, turnLine} from './integration.mts';
 import {awaited, SENDEN} from './awaited.mts';
+import {agentInputRefusal} from './agent-inputs.mts';
 import {checkout, decisionBlock, ledgers, projectMemory, recall, recordDecision} from './memory.mts';
 import {message, STATE_HEADING} from './messages.mts';
 import {viewableCopy, viewableMentions} from './viewable.mts';
@@ -1900,7 +1901,7 @@ const recordDirectories = (root: string, platform: string, store: Store | null) 
 function promptHandoff(platform: string, root: string, env: Bag, event: HookEvent, state: HookState, now: number, options: Options): Outcome | null {
   const found = findProject(root, event.cwd, env);
   const stored = !!found && existsSync(join(root, 'state', platform, found.project, 'task-v1.sqlite3'));
-  if (!stored && !state.handoff && !state.context && !MARKER.test(event.prompt ?? '') && !MANUAL.test(event.prompt ?? '')) return null;
+  if (!stored && !state.handoff && !state.context && !successorKey(event.prompt) && !MANUAL.test(event.prompt ?? '')) return null;
   const prompt = event.prompt ?? '';
   const store = stored ? new Store(root, platform, found!.project) : null;
   const directories = recordDirectories(root, platform, store);
@@ -1934,12 +1935,12 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
       state.handoff = undefined;
       return null;
     }
-    const marker = MARKER.exec(prompt);
-    if (marker && marker[1] !== sessionKey(event.session)) {
-      const record = readRecord(directories, marker[1]);
+    const marker = successorKey(prompt);
+    if (marker && marker !== sessionKey(event.session)) {
+      const record = readRecord(directories, marker);
       if (record && existsSync(record.document)) {
-        if (!record.successor) { record.successor = sessionKey(event.session); writeRecord(record, marker[1]); }
-        state.successorOf = marker[1];
+        if (!record.successor) { record.successor = sessionKey(event.session); writeRecord(record, marker); }
+        state.successorOf = marker;
         // ADR-0440: the answer the clear removed reaches the user through the successor's first reply;
         // a systemMessage notice is folded shut on the desktop (live 01.12.2026).
         return {context: readFileSync(record.document, 'utf8')};
@@ -2706,7 +2707,8 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
     turn(state, event.prompt ?? '', now);
     if (state.background?.length) state.background = state.background.filter(item => item.until > now && !(event.prompt ?? '').includes(item.id));
     // ADR-0447, ADR-0448: the user's answer to the last answer's choice question goes into the topic's decision ledger.
-    if (state.asked && !automated(event.prompt ?? '')) {
+    // A successor's handoff prompt answers no choice (K-27: it was recorded as K-1 and recalled with the document).
+    if (state.asked && !automated(event.prompt ?? '') && !successorKey(event.prompt)) {
       const prompt = event.prompt ?? '';
       const file = env.ORKESTRA_MEMORY === '0' || MANUAL.test(prompt) ? null : projectMemory(root, event.cwd);
       try { if (file) recordDecision(file, {asked: state.asked, answer: prompt, title: state.title, at: now, folder: checkout(resolve(event.cwd)) ? undefined : resolve(event.cwd)}); }
@@ -2766,7 +2768,8 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       const brief = state.question ? message(languageOf(root, event.cwd, env), 'question_rule') : null;
       // ADR-0447, ADR-0448: the ledger entries the chat's first prompt matches, once per session.
       let remembered: string | null = null;
-      if (!state.recalled && env.ORKESTRA_MEMORY !== '0' && !automated(event.prompt ?? '')) {
+      // A successor's handoff prompt carries no words to match; the user's next prompt recalls (K-27).
+      if (!state.recalled && env.ORKESTRA_MEMORY !== '0' && !automated(event.prompt ?? '') && !successorKey(event.prompt)) {
         state.recalled = true;
         try { const entries = recall(ledgers(root, event.cwd), event.prompt ?? ''); remembered = entries ? message('en', 'project_memory', entries) : null; }
         catch (error) { console.error('orkestra project memory: ' + (error instanceof Error ? error.message : String(error))); }
@@ -2919,6 +2922,11 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
         if (store && task) store.event(task.id, violation.gate, {tool: event.name, targets: targets.slice(0, 8),
           ...(targets.length > 8 ? {targets_more: targets.length - 8} : {}), reason: violation.reason,
           scope: task.scope ?? [], ...(event.command ? {command: clip(redact(event.command.trim()), 240)} : {})});
+      }
+      // Work package gate (ADR-0470): an Agent call that names a large source of the project's profile carries a narrow package.
+      if (platform === 'claude-code' && !context.model && (event.name === 'Agent' || event.name === 'Task')) {
+        const refused = agentInputRefusal(event.args, profile.policy, event.cwd, root, now);
+        if (refused) return {decision:'deny', reason:message('en', 'agent_inputs', refused)};
       }
       const outcome = gate(event, context);
       const overlap = outcome.decision !== 'deny' ? writeOverlap(root, platform, event, state, profile.policy?.language, store, task, now, options) : null;

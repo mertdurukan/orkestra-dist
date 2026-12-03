@@ -23,6 +23,8 @@ const ENTRY = /\n(?=## |K-\d+ · )/;
 const ID = /^(?:## )?K-(\d+) · /gm;
 const FOLDER = /^Klasör: (.+)$/m;
 const REPLACED = / · geçersiz \(K-\d+\)/;
+// An entry an older hook recorded from a successor's handoff prompt (K-27): no decision, never recalled.
+const HANDED = /\*\*Cevap:\*\* (?:[^\n]*\bsent a message: )?Devir anahtarı: [0-9a-f]{16}/;
 const clip = (text: string, max: number) => text.length > max ? text.slice(0, max) + ' […]' : text;
 const key = (path: string) => path.toLowerCase().replaceAll('\\', '/');
 const slug = (name: string) => name.replace(/[^\p{L}\p{N}._-]+/gu, '-').slice(0, 40) || 'konu';
@@ -127,7 +129,7 @@ export function recall(files: string | string[], prompt: string, budget = RECALL
   let order = 0;
   const entries = [files].flat().filter(file => existsSync(file)).flatMap(file => readFileSync(file, 'utf8').split(ENTRY).slice(1).map(text => {
     const shared = new Set(stems(text).filter(stem => wanted.has(stem))).size;
-    return {text: text.trim(), index: order++, shared, live: !REPLACED.test(text.split('\n')[0])};
+    return {text: text.trim(), index: order++, shared, live: !REPLACED.test(text.split('\n')[0]) && !HANDED.test(text)};
   })).filter(item => item.live && item.shared >= 2 && item.shared / wanted.size >= 1 / 3)
     .sort((a, b) => b.shared - a.shared || b.index - a.index);
   const chosen: typeof entries = [];
