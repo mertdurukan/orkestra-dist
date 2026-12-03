@@ -445,9 +445,31 @@ const CREDENTIAL_SHOW = /\bcredential\W{1,4}show\b/i;
 const CREDENTIAL_STORE = /\.orkestra[\\/]+credentials(?![\w.-])|\bGet-StoredCredential\b/i;
 // A Credential Manager read is code that loads the API (`grep CredReadW policy.mts` is data).
 const CREDENTIAL_API = (command: string) => /\bCredRead[AW]?\b/i.test(command) && /\b(?:Add-Type|DllImport|ctypes|windll|ffi)\b/i.test(command);
+// File names are no values: a line whose every mention of the store is a listing and whose other commands
+// only print or count passes (ADR-0456; `ls`, `Get-ChildItem`, `Test-Path` refused 5 times, 01–02.12.2026).
+// A heredoc body or inline code on the line, a reader of the listed names (`| Get-Content`, `| xargs cat`,
+// `do cat "$f"`) and a dynamic program keep it refused.
+const NAMES = /^(?:ls|dir|get-childitem|gci|test-path)$/;
+const PRINTS = /^(?:echo|printf|write-output|write-host|orkestra|head|tail|sort|uniq|wc|measure-object|select-object|sort-object|format-table|format-list|out-string|for|done)$/;
+function namesOnly(command: string) {
+  const bodies: string[] = [];
+  withoutBodies(command, bodies);
+  const {runs, code} = invoked(command);
+  if (code.length || bodies.some(body => CREDENTIAL_STORE.test(body))) return false;
+  return runs.every(words => {
+    const program = words[0].dynamic ? '' : words[0].text.toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '');
+    if (NAMES.test(program)) return true;
+    // A substitution's text is checked as its own run.
+    const text = words.map(w => w.text).join(' ').replace(/\$\((?:[^()]|\([^()]*\))*\)|`[^`]*`/g, '');
+    if (CREDENTIAL_STORE.test(text) || !PRINTS.test(program) && !/^\.\w+$/.test(program)) return false;
+    if (program === 'orkestra') return words.slice(1, 3).every(w => !w.dynamic) && (words[1]?.text !== 'credential' || words[2]?.text === 'list');
+    // `head` with a file argument reads that file; only stdin (the listing) is safe.
+    return !/^(?:head|tail|sort|uniq|wc)$/.test(program) || words.slice(1).every(w => !w.dynamic && /^(?:-|\d+$)/.test(w.text));
+  });
+}
 export function credentialRead(event: HookEvent) {
   if (event.tool === 'shell' && event.command)
-    return CREDENTIAL_STORE.test(event.command) || CREDENTIAL_API(event.command)
+    return CREDENTIAL_STORE.test(event.command) && !namesOnly(event.command) || CREDENTIAL_API(event.command)
       || CREDENTIAL_SHOW.test(event.command) && cliCommand(event.command, /^credential$/i, CREDENTIAL_SHOW);
   const folder = join(homedir(), '.orkestra', 'credentials');
   const path = pick(event.args, ['file_path', 'notebook_path', 'path', 'Path', 'target_file', 'TargetFile', 'AbsolutePath']);
@@ -469,23 +491,29 @@ const SHELL_WRITE = /(?:^|[^<>=!-])>{1,2}(?!=)|\b(?:set-content|add-content|out-
 // A target named by a variable is read through the line's own literal assignments (`W=/x`, `$f="$s\a"`,
 // `p='a.md'`); only a target that still cannot be placed falls back to the line naming those files
 // (`W=/x; rm $W/a; grep x device.yaml` was refused, 27.11.2026).
+// The fallback reads what the line runs: its commands and code, not a quoted heredoc body it writes out
+// (`cat > "$TEMP/x.mts" <<'EOF'` naming `.orkestra/config` was refused, ADR-0456). A copy of the files
+// under a scratch folder is no configuration.
 function configWrite(command: string, cwd: string, root: string | undefined) {
   if (!root) return CONFIG_FILE.test(command) && SHELL_WRITE.test(command);
   const candidate = shellTargets(command, cwd);
   if (!candidate) return false;
   const paths = guarded(root);
-  const hits = (target: string) => paths.some(path => within(path, target)) || /^(?:orchestrator|device)\.yaml$/i.test(basename(target));
+  const hits = (target: string) => paths.some(path => within(path, target))
+    || /^(?:orchestrator|device)\.yaml$/i.test(basename(target)) && !scratch(target);
   if (candidate.targets.some(hits)) return true;
+  const {runs, code} = invoked(command);
+  const named = CONFIG_FILE.test([withoutBodies(command), ...code, ...runs.map(words => words.map(w => w.text).join(' '))].join('\n'));
   // `%LOCALAPPDATA%` (cmd) is a literal to the reader, so its target lands in the wrong folder.
-  if (CONFIG_FILE.test(command) && candidate.targets.some(target => /%\w+%/.test(target))) return true;
+  if (named && candidate.targets.some(target => /%\w+%/.test(target))) return true;
   const values = bindings(command);
   return candidate.open.some(({text, directory}) => {
     let path = text === null ? null : expand(text, values);
-    if (path === null) return CONFIG_FILE.test(command);
-    if (CONFIG_FILE.test(path)) return true;
+    if (path === null) return named;
     path = drivePath(path.replace(/^~(?=[\\/]|$)/, () => homedir()));
-    if (!isAbsolute(path) && directory === null) return CONFIG_FILE.test(command);
-    return hits(resolve(directory ?? cwd, path));
+    if (!isAbsolute(path) && directory === null) return CONFIG_FILE.test(path) || named;
+    const target = resolve(directory ?? cwd, path);
+    return hits(target) || CONFIG_FILE.test(path) && !scratch(target);
   });
 }
 // Literal assignments on a command line, shell (`W=/x`, `export W="x"`), PowerShell (`$f = "x"`) and
@@ -1175,8 +1203,12 @@ export function shellTargets(command: string, cwd: string, start: string | null 
       const at = flag ? words.findIndex((item, index) => index > 0 && !item.dynamic && flag.test(item.text)) : -1;
       const templates = /^(?:node|bun|deno)$/.test(program);
       if (at > 0) {
+        // Code whose only shell expansions sit inside its string literals (`open('$f')`) is read; a path holding one stays a
+        // dynamic word the configuration gate reads through the line's bindings (ADR-0456). A command
+        // substitution or a backtick leaves the code unknown.
         const code = words[at + 1];
-        if (!code || code.dynamic) place(null); else codeWrites(code.text, templates, own, nest);
+        if (!code || code.dynamic && (/\$\(/.test(code.text) || command.includes('`') || literals(code.text, templates).text.includes('$'))) place(null);
+        else codeWrites(code.text, templates, code.dynamic ? item => own(item?.text.includes('$') ? {...item, dynamic: true} : item) : own, nest);
       } else if (fromStdin()) for (const body of bodies) codeWrites(body, templates, own, nest);
       for (const item of writerTargets(words) ?? []) (author(words) ? own : place)(item);
     } else {
