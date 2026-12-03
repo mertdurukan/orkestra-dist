@@ -28,6 +28,7 @@ import {projectRules, pullInBackground} from './config-sync.mts';
 import {MIN_STEMS, repositoryFile, repositoryOf, stems, topicConfig, topicKeys, TOUCH_MS, withTopics} from './topics.mts';
 import {cacheLifetime, noteUnpriced, profileFor, windowFor, writeUnits} from './models.mts';
 import {modelRefusal, syncClaudeSettings} from './model-guard.mts';
+import {commandKey, LONG_MS, predicted, recordDuration} from './background.mts';
 
 type Bag = Record<string, any>;
 export type Phase = 'pre'|'post'|'failed'|'prompt'|'stop'|'compact'|'start'|'other';
@@ -38,6 +39,8 @@ export type HookEvent = {
   model?: string; step?: number; message?: string;
   // Claude Code PostToolUse: a shell command's standard output (ADR-0409).
   output?: string;
+  // Claude Code: the tool call's id; a shell command sent to the background gets a task id (ADR-0464).
+  toolUseId?: string; backgroundId?: string;
   // Claude Code: the calling agent's effort level and, inside a subagent, its id (ADR-0403).
   effort?: string; agent?: string;
   // Cursor (live capture 2026-11-26, ADR-0367 revision 6): preCompact carries the exact context
@@ -46,7 +49,8 @@ export type HookEvent = {
   tokens?: number; window?: number; usage?: {input: number; read: number; write: number; output: number};
 };
 // notice: a line for the user only (Claude Code `systemMessage`); it adds nothing to the model's context.
-export type Outcome = {decision?: 'allow'|'deny'|'ask'; block?: boolean; reason?: string; context?: string; notice?: string};
+// input: the tool's arguments replaced before it runs (Claude Code `updatedInput`, ADR-0464).
+export type Outcome = {decision?: 'allow'|'deny'|'ask'; block?: boolean; reason?: string; context?: string; notice?: string; input?: Bag};
 
 const PHASES: Record<string, Phase> = {
   PreToolUse:'pre', PostToolUse:'post', PostToolUseFailure:'failed', UserPromptSubmit:'prompt', Stop:'stop',
@@ -91,9 +95,12 @@ export function normalize(platform: string, event: string, raw: Bag): HookEvent 
   let prompt: string | undefined, repeat = false, ratio: number | undefined, title: string | undefined;
   let model: string | undefined, step: number | undefined, message: unknown, effort: string | undefined, agent: string | undefined;
   let tokens: number | undefined, window: number | undefined, usage: HookEvent['usage'], output: string | undefined;
+  let toolUseId: string | undefined, backgroundId: string | undefined;
   if (platform === 'claude-code') {
     name = String(raw.tool_name ?? ''); args = parseArgs(raw.tool_input);
     if (typeof raw.tool_response?.stdout === 'string') output = raw.tool_response.stdout;
+    if (typeof raw.tool_use_id === 'string') toolUseId = raw.tool_use_id;
+    if (typeof raw.tool_response?.backgroundTaskId === 'string') backgroundId = raw.tool_response.backgroundTaskId;
     cwd = raw.cwd; session = raw.session_id; transcript = raw.transcript_path; prompt = raw.prompt;
     repeat = !!raw.stop_hook_active; message = raw.last_assistant_message; title = raw.session_title; model = raw.model?.id ?? raw.model;
     const level = raw.effort?.level ?? raw.effort;
@@ -127,6 +134,7 @@ export function normalize(platform: string, event: string, raw: Bag): HookEvent 
     cwd: typeof cwd === 'string' && cwd ? cwd : process.cwd(), session: String(session ?? 'unknown'),
     transcript, prompt, repeat, ratio, title, message: typeof message === 'string' ? message : undefined, model: typeof model === 'string' && model ? model : undefined, step,
     ...(effort ? {effort} : {}), ...(agent ? {agent} : {}), ...(output ? {output} : {}),
+    ...(toolUseId ? {toolUseId} : {}), ...(backgroundId ? {backgroundId} : {}),
     ...(tokens !== undefined ? {tokens} : {}), ...(window !== undefined ? {window} : {}), ...(usage ? {usage} : {}),
     // Antigravity sends an empty `error` for a command that ran and exited non-zero, so its success is
     // unknown here; `antigravityExit` reads the code from the transcript step.
@@ -2126,6 +2134,33 @@ export function lockedBy(root: string, tree: string, holder: string, now = Date.
   return withLocks(root, db => liveIn(db, lockKey(tree), holder, now), null as string | null, now);
 }
 
+// ---- long commands in the background (ADR-0464) ---------------------------------------------------
+// A Claude Code shell call starts its clock here; one whose run here took LONG_MS or more (median of the
+// last runs) goes to the background with a note. The main chat only: a subagent is itself the parallel work.
+function backgrounded(root: string, project: string, event: HookEvent, state: HookState, now: number): Outcome | null {
+  if (event.platform !== 'claude-code' || event.tool !== 'shell' || !event.command || !event.toolUseId) return null;
+  state.shellAt = Object.fromEntries([...Object.entries(state.shellAt ?? {}), [event.toolUseId, now]].slice(-20));
+  if (event.agent || event.args?.run_in_background === true || !/^(?:Bash|PowerShell)$/.test(event.name)) return null;
+  const expected = predicted(root, commandKey(project, event.command));
+  if (expected === null || expected < LONG_MS) return null;
+  return {input: {...event.args, run_in_background: true}, context: message('en', 'background', String(Math.round(expected / 1000)))};
+}
+// The call ended: a foreground run records its time; a background start holds the turn-end integration
+// until the task is reported finished (its id in a task notification) or three expected runs passed.
+function shellEnded(root: string, project: string, event: HookEvent, state: HookState, now: number) {
+  if (!event.toolUseId || !event.command) return;
+  const started = state.shellAt?.[event.toolUseId];
+  if (started === undefined) return;
+  delete state.shellAt![event.toolUseId];
+  const key = commandKey(project, event.command);
+  if (event.backgroundId) {
+    const hold = Math.max(3 * (predicted(root, key) ?? 0), 10 * 60_000);
+    state.background = [...(state.background ?? []).filter(item => item.until > now), {id: event.backgroundId, until: now + hold}].slice(-10);
+  } else if (event.args?.run_in_background !== true) {
+    recordDuration(root, key, now - started);
+  }
+}
+
 // ---- turn-end integration (ADR-0380) -----------------------------------------------------------
 // The profile's `integration` runs at the end of every turn of a registered project: commit on the
 // session's branch, then a local merge into the default branch. Stage 1 (analysis) writes no commit,
@@ -2133,6 +2168,8 @@ export function lockedBy(root: string, tree: string, holder: string, now = Date.
 function integrateTurn(root: string, found: {project: string} | null, holder: string, event: HookEvent, task: Bag | null,
   state: HookState, store: Store | null, now: number): Outcome | null {
   if (!found || state.handoff || task?.phase === 'analysis') return null;
+  // ADR-0464: a background command (a test, a build) is still running; its result decides the work.
+  if (state.background?.some(item => item.until > now)) return null;
   let policy: Bag;
   try { policy = loadProfile(root, found.project).policy; } catch { return null; }
   const settings = policy.integration ?? {};
@@ -2344,7 +2381,10 @@ type HookState = {question: boolean; approved: boolean; settings: boolean; promp
   // ADR-0463: Cursor's prompt hook cannot add context, so the notes wait for the turn's first postToolUse.
   // The session's notes (rules, task, scope, environments, memory, handoff) wait until delivered; the
   // turn's notes (tree change, diagnosis, question) last one turn.
-  carry?: string; carryTurn?: string};
+  carry?: string; carryTurn?: string;
+  // ADR-0464: start of each running shell call; background tasks not yet reported finished, each with
+  // a time after which it no longer holds the turn-end integration.
+  shellAt?: Record<string, number>; background?: {id: string; until: number}[]};
 const EMPTY: HookState = {question:false, approved:false, settings:false, prompt:null, promptText:null, offset:0, seen:[], failures:{}, pending:[],
   calls:0, idle:0, turnStart:0, trees:[], reported:[]};
 const fresh = (): HookState => ({...EMPTY, seen:[], failures:{}, pending:[], trees:[], reported:[]});
@@ -2384,6 +2424,10 @@ export function render(platform: string, event: string, outcome: Outcome): strin
     if (phase === 'pre' && outcome.decision === 'ask')
       return JSON.stringify({hookSpecificOutput:{hookEventName:'PreToolUse', permissionDecision:'ask',
         permissionDecisionReason:outcome.reason}});
+    // ADR-0464: no permission decision, so the call still meets the user's permission rules.
+    if (phase === 'pre' && (outcome.input || outcome.context))
+      return JSON.stringify({...(outcome.notice ? {systemMessage:outcome.notice} : {}), hookSpecificOutput:{hookEventName:'PreToolUse',
+        ...(outcome.input ? {updatedInput:outcome.input} : {}), ...(outcome.context ? {additionalContext:outcome.context} : {})}});
     if (phase === 'stop' && outcome.block) return JSON.stringify({decision:'block', reason:outcome.reason});
     if (phase === 'prompt' && outcome.block) return JSON.stringify({decision:'block', reason:outcome.reason});
     if (phase === 'prompt' && outcome.context)
@@ -2665,6 +2709,7 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
   if (event.phase === 'post' && event.name === 'Read') { save(); return {}; }
   if (event.phase === 'prompt') {
     turn(state, event.prompt ?? '', now);
+    if (state.background?.length) state.background = state.background.filter(item => item.until > now && !(event.prompt ?? '').includes(item.id));
     // ADR-0447, ADR-0448: the user's answer to the last answer's choice question goes into the topic's decision ledger.
     if (state.asked && !AUTOMATED_PROMPT.test((event.prompt ?? '').trim())) {
       const prompt = event.prompt ?? '';
@@ -2889,7 +2934,8 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
         if (!context.lockedBy) state.locked = true;
       }
       const final = context.lockedBy ? gate(event, context) : outcome;
-      return overlap && final.decision !== 'deny' ? {...final, notice: overlap} : final;
+      const moved = final.decision !== 'deny' && final.decision !== 'ask' ? backgrounded(root, project, event, state, now) : null;
+      return {...final, ...(overlap && final.decision !== 'deny' ? {notice: overlap} : {}), ...(moved ?? {})};
     }
     if ((event.phase === 'post' || event.phase === 'failed') && event.tool === 'shell' && event.command) {
       const command = event.command.trim();
@@ -2900,6 +2946,7 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
           state.pending = [...(state.pending ?? []), {command, step: event.step, transcript: event.transcript}];
       }
       if (event.exitCode !== undefined) finished(command, event.exitCode);
+      shellEnded(root, project, event, state, now);
       // Shell-authored code (ADR-0423): a note after the write instead of a refusal before it.
       const code = event.phase === 'post' ? shellCode(command, event.cwd) : null;
       return code ? {context: message(languageOf(root, event.cwd, env), 'shell_code', code)} : {};
