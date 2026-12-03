@@ -194,6 +194,11 @@ for (const surface of ['terminal', 'desktop'] as const) {
     const [outer] = await on_.ui.findAll({ type: 'Box' })
     expect(outer.props.width).toBe('100%')
     expect(outer.props.justifyContent).toBe('space-between')
+    // The archive button stands right of the weekly use, never pushing it to the left.
+    const right = outer.children[1]
+    const order = right.children.map((c: any) => c.type === 'Button' ? c.type : c.children.join(''))
+    expect(order).toEqual(['Haftalık %14', ' ', 'Button'])
+    expect((await on_.ui.findAll({ type: 'Button' })).map((b: any) => b.key)).toEqual(['archive'])
     await on_.ui.unmount()
   })
 

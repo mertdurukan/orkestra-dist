@@ -794,16 +794,21 @@ export const register: Register = on => {
     // The weekly use stands last, at the band's right end.
     const week = b.weekly == null ? null : h(Text, { dimColor: true }, `Haftalık %${Math.round(b.weekly)}`)
     if (!parts.length && !buttons.length && !week) return next(e)
+    // With the weekly use shown, the archive button leaves the state line and stands with the other
+    // buttons on the right of it, so the weekly use never moves to the left.
+    if (week && archivable) buttons.unshift(parts.pop())
     const row: unknown[] = []
     parts.forEach((part, i) => {
-      const isButton = archivable && i === parts.length - 1
+      const isButton = !week && archivable && i === parts.length - 1
       if (i && !isButton) row.push(sep())
       row.push(part)
     })
-    buttons.forEach(button => { row.push(h(Text, {}, ' '), button) })
+    if (!week) buttons.forEach(button => { row.push(h(Text, {}, ' '), button) })
     const line = h(Box, { flexDirection: 'row' }, ...row)
-    // The band spans the width so the weekly use sits flush against its right edge.
-    const view = week ? h(Box, { flexDirection: 'row', width: '100%', justifyContent: 'space-between' }, line, week) : line
+    if (!week) return line as ReturnType<typeof next> extends Promise<infer R> ? R : never
+    // The band spans the width: the state on the left, the weekly use and then the buttons flush right.
+    const right = h(Box, { flexDirection: 'row' }, week, ...buttons.flatMap(button => [h(Text, {}, ' '), button]))
+    const view = h(Box, { flexDirection: 'row', width: '100%', justifyContent: 'space-between' }, line, right)
     return view as ReturnType<typeof next> extends Promise<infer R> ? R : never
   })
 }
