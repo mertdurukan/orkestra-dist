@@ -14,7 +14,8 @@ import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import yaml from './vendor/yaml/dist/index.js';
 import {approvalWord, digest, homeRoot, identifier, limitMode, present, readText, redact, rootPath, writeText, LOCATION_FILE, PLATFORMS, Store, transaction, UNKNOWN_MODEL} from './state.mts';
-import {branchMatches, loadProfile} from './policy.mts';
+import {branchMatches, findProject, loadProfile} from './policy.mts';
+export {findProject};
 import {calibration, ceilingFor, conversation, decideHandoff, decisionWindow, noteCompactions, handoffDirectory, handoffDocument, MARKER, noteBase, performHandoff, readRecord, remainingCalls,
   sessionKey, stateBlock, successorPrompt, writeRecord, type BaseSample, type Decision, type HandoffRecord, type Launch} from './handoff.mts';
 import {launchPrompt, openSuccessor, requestFile, type Open} from './successor.mts';
@@ -478,6 +479,7 @@ function opaqueCli(command: string, family?: RegExp) {
 }
 export const settingsCommand = (command: string) => cliCommand(command, SETTINGS_WORD, SETTINGS_TEXT, true) || opaqueCli(command);
 export const verdictCommand = (command: string) => cliCommand(command, VERDICT_WORD, VERDICT_TEXT);
+export const approveCommand = (command: string) => cliCommand(command, /^approve$/i, /\b(?:cli\.mts|launcher\.mjs|orkestra)\b[\s\S]*\bapprove\b/i);
 // Credential values stay out of the model's context (ADR-0439): `credential show`, the plain-text credential
 // folder and a direct Credential Manager read are refused; the agent uses a credential by its connection name.
 const CREDENTIAL_SHOW = /\bcredential\W{1,4}show\b/i;
@@ -1675,7 +1677,7 @@ export type Context = {profile: Bag; task: Bag | null; workspace: string; root?:
 // While a task is paused only reads and the V11 CLI's own status commands run; resume needs the user's word.
 // Anchored and without shell metacharacters, so a compound command cannot ride on it. Recording a
 // finding is no work either (ADR-0365 S3).
-const PAUSED_CLI = /^\s*(?:node\s+\S*cli\.mts|orkestra)\s+(status|metrics|cancel|resume|finding)\b[^;&|`<>\r\n]*$/i;
+const PAUSED_CLI =/^\s*(?:node\s+\S*cli\.mts|orkestra)\s+(status|metrics|cancel|resume|finding)\b[^;&|`<>\r\n]*$/i;
 export function gate(event: HookEvent, context: Context): Outcome {
   return dialect(event.name, () => decide(event, context));
 }
@@ -1696,6 +1698,8 @@ function decide(event: HookEvent, context: Context): Outcome {
   // Settings: the settings command needs the user's request in this turn; the agent never edits the
   // configuration or task state files directly (views there are generated, read-only copies).
   if (event.tool === 'shell' && event.command && verdictCommand(event.command)) return deny('gate_verdict');
+  // Plan approval (ADR-0467): stage 2 opens only in a turn where the user said an approval word.
+  if (event.tool === 'shell' && event.command && approveCommand(event.command) && !context.approved) return deny('analysis');
   if (credentialRead(event)) return deny('credential');
   if (event.tool === 'shell' && event.command && settingsCommand(event.command)) {
     if (!context.settings) return deny('settings');
@@ -2315,27 +2319,11 @@ export function antigravityUsage(path: string, offset: number, seen: string[]) {
 }
 
 // ---- context ---------------------------------------------------------------------------------
-// Project: the device.yaml workspace that contains the working directory, else ORKESTRA_PROJECT.
-// The parsed file is kept while its text is unchanged (read only, never handed out).
-const DEVICE: {source: string | null; value: unknown} = {source: null, value: null};
 // The output language (`language`, tr|en) for a message outside a tool event: the matching project's,
 // else the global `defaults` (the built-in `default` profile, as for a tool event outside any project).
 function languageOf(root: string, cwd: string, env: Bag) {
   try { return loadProfile(root, findProject(root, cwd, env)?.project ?? 'default').policy?.language; }
   catch { return undefined; }
-}
-export function findProject(root: string, cwd: string, env: Bag = process.env) {
-  const file = join(root, 'config', 'device.yaml');
-  if (present(file)) {
-    const source = readText(file);
-    if (DEVICE.source !== source) { DEVICE.source = source; DEVICE.value = yaml.parse(source); }
-    const projects = (DEVICE.value as Bag)?.projects ?? {};
-    const matches = Object.entries(projects as Bag)
-      .filter(([, value]) => typeof value?.workspace === 'string' && within(value.workspace, cwd))
-      .sort((a, b) => b[1].workspace.length - a[1].workspace.length);
-    if (matches.length) return {project: identifier(matches[0][0]), workspace: matches[0][1].workspace as string};
-  }
-  return env.ORKESTRA_PROJECT ? {project: identifier(env.ORKESTRA_PROJECT), workspace: cwd} : null;
 }
 type Failure = {command: string; exit: number};
 // A command whose exit code the platform had not written yet (Antigravity writes the transcript step

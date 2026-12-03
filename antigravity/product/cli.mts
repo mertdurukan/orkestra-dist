@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
 import { rootPath, Store, PLATFORMS } from './state.mts';
-import { configCommand, loadProfile, setSetting } from './policy.mts';
+import { configCommand, findProject, loadProfile, setSetting } from './policy.mts';
 import { chooseContinuation, repairOutput } from './workflow.mts';
 import { doctor } from './doctor.mts';
 import { health, report } from './health.mts';
@@ -149,7 +149,11 @@ async function command(argv: string[], root: string) {
     if (subject) throw new Error('excess arguments');
     return {sql: CATALOG_SQL};
   }
-  const {platform, project, model, surface, title, criterion} = values;
+  const {model, surface, title, criterion} = values;
+  // ADR-0467: a task command run from the agent's shell (the `orkestra` user command) names neither: the
+  // project is the workspace's, as the hooks resolve it; Claude Code marks its shell with CLAUDECODE=1.
+  const project = values.project ?? findProject(root, process.cwd())?.project;
+  const platform = values.platform ?? (process.env.CLAUDECODE === '1' ? 'claude-code' : undefined);
   if (!platform || !project || !Object.hasOwn(PLATFORMS, platform)) throw new Error('explicit platform and project required');
   if (!['cli', 'ide'].includes(surface)) throw new Error('invalid surface');
   if (command === 'profile') return loadProfile(root, project);

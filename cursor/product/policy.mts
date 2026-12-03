@@ -8,6 +8,28 @@ import { digest, identifier, present, readText } from './state.mts';
 import { renameWithRetry } from './fsutil.mts';
 import { validateEnvironments } from './environments.mts';
 
+// Project: the device.yaml workspace that contains the working directory, else ORKESTRA_PROJECT.
+// The hooks and the task commands (ADR-0467) resolve it the same way. The parsed file is kept while its
+// text is unchanged (read only, never handed out).
+const DEVICE: {source: string | null; value: unknown} = {source: null, value: null};
+const inside = (parent: string, child: string) => {
+  const difference = relative(resolve(parent).toLowerCase(), resolve(child).toLowerCase());
+  return difference === '' || (!difference.startsWith('..') && !isAbsolute(difference));
+};
+export function findProject(root: string, cwd: string, env: Record<string, any> = process.env) {
+  const file = join(root, 'config', 'device.yaml');
+  if (present(file)) {
+    const source = readText(file);
+    if (DEVICE.source !== source) { DEVICE.source = source; DEVICE.value = yaml.parse(source); }
+    const projects = (DEVICE.value as Record<string, any>)?.projects ?? {};
+    const matches = Object.entries(projects as Record<string, any>)
+      .filter(([, value]) => typeof value?.workspace === 'string' && inside(value.workspace, cwd))
+      .sort((a, b) => b[1].workspace.length - a[1].workspace.length);
+    if (matches.length) return {project: identifier(matches[0][0]), workspace: matches[0][1].workspace as string};
+  }
+  return env.ORKESTRA_PROJECT ? {project: identifier(env.ORKESTRA_PROJECT), workspace: cwd} : null;
+}
+
 export const ACTIONS: Record<string, string[]> = {
   github: ['read','push','pr_create','pr_edit','pr_comment','pr_close','pr_merge'],
   jira: ['read','issue_create','issue_edit','issue_transition','issue_comment'],
