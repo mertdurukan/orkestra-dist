@@ -2340,7 +2340,11 @@ type HookState = {question: boolean; approved: boolean; settings: boolean; promp
   summary?: {reason: Decision['reason']; prompt?: string; task: string | null};
   // ADR-0447: the choice question the last answer ended with, recorded with the next prompt; the
   // project memory went into this session's context (or was looked up and matched nothing).
-  asked?: string; recalled?: boolean};
+  asked?: string; recalled?: boolean;
+  // ADR-0463: Cursor's prompt hook cannot add context, so the notes wait for the turn's first postToolUse.
+  // The session's notes (rules, task, scope, environments, memory, handoff) wait until delivered; the
+  // turn's notes (tree change, diagnosis, question) last one turn.
+  carry?: string; carryTurn?: string};
 const EMPTY: HookState = {question:false, approved:false, settings:false, prompt:null, promptText:null, offset:0, seen:[], failures:{}, pending:[],
   calls:0, idle:0, turnStart:0, trees:[], reported:[]};
 const fresh = (): HookState => ({...EMPTY, seen:[], failures:{}, pending:[], trees:[], reported:[]});
@@ -2396,7 +2400,7 @@ export function render(platform: string, event: string, outcome: Outcome): strin
     if (phase === 'pre')
       return JSON.stringify(refused ? {permission:'deny', user_message:outcome.reason, agent_message:outcome.reason} : {permission:'allow'});
     if (phase === 'prompt') return JSON.stringify(outcome.block ? {continue:false, user_message:outcome.reason} : {continue:true});
-    if (phase === 'start' && outcome.context) return JSON.stringify({additional_context:outcome.context});
+    if ((phase === 'start' || phase === 'post') && outcome.context) return JSON.stringify({additional_context:outcome.context});
     if (phase === 'stop' && outcome.block) return JSON.stringify({followup_message:outcome.reason});
     return '{}';
   }
@@ -2537,6 +2541,7 @@ function handleCall(platform: string, eventName: string, raw: Bag, options: Opti
   // The sync repository (ADR-0397) is pulled when a session starts, so its first prompt reads fresh rules.
   if (PHASES[eventName] === 'start' && raw.source !== 'compact') pullInBackground(options.root ?? rootPath(), options.now);
   let outcome = handleEvent(platform, eventName, raw, options);
+  if (platform === 'cursor' && PHASES[eventName] === 'post') outcome = withCarry(platform, eventName, raw, options, outcome);
   const wound = outcome.block || outcome.decision === 'deny' ? null : windUp(platform, eventName, raw, options);
   if (wound) outcome = {...outcome, context: outcome.context ? outcome.context + '\n\n' + wound : wound};
   // A compaction summary drops what the first prompt put in: the rules (ADR-0383), the chat scope
@@ -2552,6 +2557,15 @@ function handleCall(platform: string, eventName: string, raw: Bag, options: Opti
     if (context) return {...outcome, context};
   }
   return withViewable(platform, eventName, raw, options, outcome);
+}
+// ADR-0463: the notes Cursor's prompt hook could not add go in after the turn's first tool call.
+function withCarry(platform: string, eventName: string, raw: Bag, options: Options, outcome: Outcome): Outcome {
+  const file = stateFile(options.root ?? rootPath(), normalize(platform, eventName, raw)), state = readState(file);
+  const carried = [state.carry, state.carryTurn].filter(Boolean).join('\n\n');
+  if (!carried) return outcome;
+  state.carry = state.carryTurn = undefined;
+  writeText(file, JSON.stringify(state));
+  return {...outcome, context: outcome.context ? carried + '\n\n' + outcome.context : carried};
 }
 // ADR-0409: an Orkestra document the agent read, a command printed or the prompt named gets a copy the
 // desktop file pane opens; the model is told the copy's path only when one was made.
@@ -2675,22 +2689,22 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       if (state.summary) return handed ?? {};
       const topic = promptTopic(platform, root, env, event, state, now, options);
       if (topic?.block) return topic;
-      // Claude Code's SessionStart runs in the background (ADR-0373): the open task reaches the
-      // context with the session's first prompt instead, once.
-      const opening = platform === 'claude-code' && !state.opened ? openTaskContext(root, platform, event, env, options) : null;
-      if (platform === 'claude-code') state.opened = true;
+      // Claude Code's SessionStart runs in the background (ADR-0373), Cursor and Antigravity register none
+      // (ADR-0463): the open task reaches the context with the session's first prompt instead, once.
+      const opening = !state.opened ? openTaskContext(root, platform, event, env, options) : null;
+      state.opened = true;
       // Working rules (ADR-0383) go in once per session; Cursor reads them from the package's rules/.
       // Project rules (ADR-0397) follow them, matched by the folder's origin remote; the sync repository
       // is pulled in the background first (at most every 10 minutes), for the next session to read.
       if (!state.ruled) pullInBackground(root, now);
-      const rules = platform !== 'cursor' && !state.ruled
-        ? [behaviorRules(env, languageOf(root, event.cwd, env)), projectRules(root, event.cwd, env)].filter(Boolean).join('\n\n') || null : null;
-      if (platform !== 'cursor') state.ruled = true;
+      const rules = !state.ruled
+        ? [platform === 'cursor' ? null : behaviorRules(env, languageOf(root, event.cwd, env)), projectRules(root, event.cwd, env)].filter(Boolean).join('\n\n') || null : null;
+      state.ruled = true;
       // Chat scope anchor (ADR-0395): the first meaningful prompt, once; an open task or a handoff
-      // document already carries the scope. Cursor's prompt hook cannot add context.
+      // document already carries the scope.
       // An empty anchor marks a chat whose scope came from its task.
       if (opening) state.anchor ??= '';
-      const scope = platform !== 'cursor' && state.anchor === undefined && !state.successorOf && !handed?.context
+      const scope = state.anchor === undefined && !state.successorOf && !handed?.context
         ? anchorOf(event.prompt ?? '', env) : null;
       if (scope) state.anchor = scope;
       const anchored = scope ? message(languageOf(root, event.cwd, env), 'chat_scope') : null;
@@ -2716,6 +2730,11 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
         state.recalled = true;
         try { const entries = recall(ledgers(root, event.cwd), event.prompt ?? ''); remembered = entries ? message('en', 'project_memory', entries) : null; }
         catch (error) { console.error('orkestra project memory: ' + (error instanceof Error ? error.message : String(error))); }
+      }
+      if (platform === 'cursor') {
+        state.carry = [state.carry, rules, opening, anchored, environments, remembered, handed?.context].filter(Boolean).join('\n\n') || undefined;
+        state.carryTurn = [notice, diagnosis, errors, brief].filter(Boolean).join('\n\n') || undefined;
+        return topic?.notice ? {notice: topic.notice} : {};
       }
       const context = [rules, opening, anchored, environments, remembered, handed?.context, notice, diagnosis, errors, brief].filter(Boolean).join('\n\n');
       return {...(context ? {context} : {}), ...(topic?.notice ? {notice: topic.notice} : {})};

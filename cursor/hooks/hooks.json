@@ -19,8 +19,7 @@
     ],
     "postToolUse": [
       {
-        "command": "node ./entry.mjs hooks.mts cursor postToolUse",
-        "matcher": "Shell"
+        "command": "node ./entry.mjs hooks.mts cursor postToolUse"
       }
     ],
     "postToolUseFailure": [
