@@ -200,11 +200,12 @@ const DATA_PROGRAMS = new Set(['echo','printf','cat','head','tail','wc','grep','
 const MOVES = new Set(['cd','pushd','popd','set-location','sl','chdir']);
 const REMOVERS = new Set(['rm','remove-item','rmdir','rd','del','ri']);
 const GIT_DATA = new Set(['commit','tag','notes','log','show','grep','status','diff']);
-function scratchOnly(words: Word[], cwd: string, moved: boolean) {
+function scratchOnly(words: Word[], cwd: string, moved: boolean, bound: Map<string, string>) {
   const targets = words.slice(1).filter(word => word.dynamic || !word.text.startsWith('-'));
   return targets.length > 0 && targets.every(word => {
-    if (word.dynamic) return false;
-    const path = drivePath(word.text.replace(/^~(?=[\\/]|$)/, () => homedir()));
+    const value = word.dynamic ? /^\$(\w+)((?:[\\/][^$`]*)?)$/.exec(word.text) : null;
+    if (word.dynamic && !(value && bound.has(value[1]))) return false;
+    const path = drivePath((value ? bound.get(value[1]) + value[2] : word.text).replace(/^~(?=[\\/]|$)/, () => homedir()));
     if (!isAbsolute(path) && moved) return false;
     return scratch(resolve(cwd, path));
   });
@@ -215,11 +216,36 @@ function scratch(target: string) {
   const tree = workTree(target);
   return tree ? SCRATCH.test(relative(tree, target)) : SCRATCH.test(target) || within(tmpdir(), target);
 }
+// One literal word: `"..."` or `'...'` without expansion, or a bare word without quotes, escapes or operators.
+const LITERAL = String.raw`(?:"((?:[^"$\x60\\]|\\(?![\\"$\x60\n]))*)"|'([^']*)'|([^\s"'$\x60;&|<>(){}\\]+))`;
+// Names the line binds at its start to a literal (`S="/tmp/x"; rm -rf "$S"`), before anything runs, and
+// never binds or reads into again: their value is known (ADR-0454; 17 scratch removes refused, 27.11–03.12.2026).
+// Stricter than `bindings`: a removal must not read a value bound later or only inside a subshell.
+function literalBindings(command: string) {
+  const bound = new Map<string, string>(), text = withoutBodies(command);
+  const head = new RegExp(String.raw`^\s*([A-Za-z_]\w*)=${LITERAL}\s*(?:;|&&|\n)`);
+  for (let at = 0, match; (match = head.exec(text.slice(at))); at += match[0].length) {
+    const name = match[1], other = (pattern: string) => (text.match(new RegExp(pattern, 'g')) ?? []).length;
+    if (other(String.raw`(?:^|[\s;&|(])${name}\+?=`) === 1 && !other(String.raw`(?:^|[\s;&|(])${name}(?=$|[\s;&|)])`)
+      && !other(String.raw`\$\{${name}[^}]*=`)) bound.set(name, match[2] ?? match[3] ?? match[4]);
+  }
+  return bound;
+}
+// A literal absolute `cd` that opens a chain of `&&` only moves every command after it: a failed `cd`
+// stops the chain, while `;`, `||`, a line break or `&` would run the rest in the old folder (ADR-0454).
+function chainStart(command: string) {
+  const text = withoutBodies(command);
+  const match = new RegExp(String.raw`^\s*(?:cd|pushd|chdir)\s+${LITERAL}\s*&&`).exec(text);
+  if (!match || /;|\|\||\n|(?:^|[^&>])&(?![&>])/.test(text.slice(match[0].length))) return null;
+  const path = drivePath((match[1] ?? match[2] ?? match[3]).replace(/^~(?=[\\/]|$)/, () => homedir()));
+  return isAbsolute(path) ? resolve(path) : null;
+}
 export function shellDeletion(command: string | undefined, cwd: string) {
   if (!command) return false;
   const {runs, code} = invoked(command);
   if (code.some(deletion)) return true;
-  let moved = false, opaque = false;
+  const bound = literalBindings(command), start = chainStart(command);
+  let moved = false, opaque = false, started = false;
   for (const words of runs) {
     const text = words.map(word => word.text).join(' ');
     const program = words[0].dynamic ? '' : words[0].text.toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '');
@@ -229,8 +255,12 @@ export function shellDeletion(command: string | undefined, cwd: string) {
       continue;
     }
     if (DATA_PROGRAMS.has(program)) continue;
-    if (MOVES.has(program)) { moved = true; continue; }
-    if (REMOVERS.has(program) && scratchOnly(words, cwd, moved)) continue;
+    if (MOVES.has(program)) {
+      const target = words.length === 2 && !words[1].dynamic ? resolve(drivePath(words[1].text.replace(/^~(?=[\\/]|$)/, () => homedir()))) : null;
+      if (start && !started && !moved && target === start) { started = true; cwd = start; } else moved = true;
+      continue;
+    }
+    if (REMOVERS.has(program) && scratchOnly(words, cwd, moved, bound)) continue;
     if (deletion(text)) return true;
     opaque = true;
   }
@@ -244,8 +274,9 @@ const FORCE_WORD = /^(?:--force(?:-with-lease(?:=.*)?|-if-includes)?|-[a-zA-Z]*f
 export function forcePush(command: string | undefined) {
   if (!command) return false;
   const {runs, code} = invoked(command);
+  // Global options before the subcommand (`git -C $r push`) are no push options (ADR-0454; 6 refused).
   return runs.some(words => gitSubcommand(words) === 'push'
-      ? words.some(word => word.dynamic || FORCE_WORD.test(word.text))
+      ? words.slice(gitIndex(words)! + 1).some(word => word.dynamic || FORCE_WORD.test(word.text))
       : !!words[0]?.dynamic && FORCE_TEXT.test(words.map(w => w.text).join(' ')))
     || code.some(text => FORCE_TEXT.test(text));
 }
@@ -543,15 +574,23 @@ type Word = {text: string; dynamic: boolean};
 type Segment = {words: Word[]; redirects: (Word | null)[]; group?: '(' | ')'};
 const NULL_DEVICE = /^(?:\/dev\/null|nul|\$null)$/i;
 // Heredoc bodies and PowerShell here-strings are data for the command, not commands.
-// `bodies` collects them for a program that reads its code from stdin (`python - <<EOF`).
-function withoutBodies(command: string, bodies?: string[]) {
-  const text = command.replace(/@(['"])\r?\n[\s\S]*?\r?\n\1@/g, "''");
+// `bodies` collects them for a program that reads its code from stdin (`python - <<EOF`); `expanding`
+// collects those the shell still expands (`<<EOF` unquoted, `@"..."@`), whose substitutions run (ADR-0454).
+function withoutBodies(command: string, bodies?: string[], expanding?: string[]) {
+  const text = command.replace(/@(['"])\r?\n([\s\S]*?)\r?\n\1@/g, (_, quote: string, body: string) => {
+    if (quote === '"') expanding?.push(body);
+    return "''";
+  });
   const lines = text.split(/\r?\n/), kept: string[] = [];
-  let pending: {word: string; dash: boolean}[] = [], body: string[] = [];
+  let pending: {word: string; dash: boolean; quoted: boolean}[] = [], body: string[] = [];
   for (const line of lines) {
     if (pending.length) {
       const head = pending[0];
-      if ((head.dash ? line.trim() : line) === head.word) { pending.shift(); bodies?.push(body.join('\n')); body = []; }
+      if ((head.dash ? line.trim() : line) === head.word) {
+        pending.shift(); bodies?.push(body.join('\n'));
+        if (!head.quoted) expanding?.push(body.join('\n'));
+        body = [];
+      }
       else body.push(line);
       continue;
     }
@@ -564,7 +603,7 @@ function withoutBodies(command: string, bodies?: string[]) {
       if (char === "'" || char === '"') { quote = char; continue; }
       if (char !== '<' || line[index + 1] !== '<' || line[index - 1] === '<' || line[index + 2] === '<') continue;
       const match = /^<<(-?)\s*(['"]?)([A-Za-z_][\w-]*)\2/.exec(line.slice(index));
-      if (match) { pending.push({word: match[3], dash: match[1] === '-'}); index += match[0].length - 1; }
+      if (match) { pending.push({word: match[3], dash: match[1] === '-', quoted: !!match[2]}); index += match[0].length - 1; }
     }
   }
   return kept.join('\n');
@@ -1167,8 +1206,9 @@ function invoked(command: string, depth = 0): {runs: Word[][]; code: string[]} {
   const runs: Word[][] = [], code: string[] = [];
   if (depth > MAX_DEPTH) return {runs, code: [command]};
   const merge = (inner: {runs: Word[][]; code: string[]}) => { runs.push(...inner.runs); code.push(...inner.code); };
-  for (const inner of substitutions(command)) merge(invoked(inner, depth + 1));
-  const bodies: string[] = [], text = withoutBodies(command, bodies);
+  // A quoted heredoc body is text: a backticked command in a note it writes runs nothing (ADR-0454).
+  const bodies: string[] = [], expanding: string[] = [], text = withoutBodies(command, bodies, expanding);
+  for (const inner of substitutions([text, ...expanding].join('\n'))) merge(invoked(inner, depth + 1));
   for (const segment of segments(text)) {
     if (segment.group) continue;
     let words = segment.words;
@@ -2444,11 +2484,13 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       const changed = changedTrees(root, holder, state.watched ?? []);
       if (changed.length) state.watched = state.watched!.filter(tree => !changed.some(line => line.startsWith(tree + ' (')));
       const notice = changed.length ? message(languageOf(root, event.cwd, env), 'tree_changed', changed.join(', ')) : null;
-      // Root cause first (ADR-0381): the rule reaches the model with the fault report, once per such turn.
-      const diagnosis = state.diagnose ? message(languageOf(root, event.cwd, env), 'diagnosis_rule') : null;
+      // Root cause first (ADR-0381): the rule reaches the model with the fault report, once per such turn;
+      // a background task's notification keeps the turn's state but is no new report (ADR-0454).
+      const fault = state.diagnose && !AUTOMATED_PROMPT.test((event.prompt ?? '').trim());
+      const diagnosis = fault ? message(languageOf(root, event.cwd, env), 'diagnosis_rule') : null;
       // No silent errors (ADR-0384): beside it, in the same fault-report turns; a question turn writes
       // no code (write lock), so the rule would only cost tokens there (ADR-0392).
-      const errors = state.diagnose && !state.question ? message(languageOf(root, event.cwd, env), 'silent_error_rule') : null;
+      const errors = fault && !state.question ? message(languageOf(root, event.cwd, env), 'silent_error_rule') : null;
       // Info question (ADR-0392): a short answer, every question turn; one line, after the other notes.
       const brief = state.question ? message(languageOf(root, event.cwd, env), 'question_rule') : null;
       // ADR-0447, ADR-0448: the ledger entries the chat's first prompt matches, once per session.
