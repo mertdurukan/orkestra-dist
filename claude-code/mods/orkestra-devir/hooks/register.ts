@@ -595,6 +595,10 @@ async function delegate($: any, session: string) {
 // a turn end is never lost behind the prompt's refresh.
 let refreshing = false
 let queued: [boolean, boolean] | null = null
+// The seven-day window across all models; null off a subscription, where the engine gives no windows.
+const weekly = (limits: { kind: string; percentUsed: number }[] | undefined) =>
+  limits?.find(l => l.kind === 'seven_day')?.percentUsed ?? null
+
 async function refresh($: any, working = false, withLinked = true): Promise<void> {
   if (refreshing) { queued = [working, withLinked || (queued?.[1] ?? false)]; return }
   refreshing = true
@@ -610,7 +614,7 @@ async function refresh($: any, working = false, withLinked = true): Promise<void
     // Only the fields read here are written, onto the band as it is now: live 01.12.2026 a band read
     // before the awaits above was written back whole, dropping a background command started meanwhile.
     await update($, band, b => {
-      const next: Band = { ...b, ...linked, context: usage.context.percent ?? null, agents, handedOff }
+      const next: Band = { ...b, ...linked, context: usage.context.percent ?? null, weekly: weekly(usage.rateLimits), agents, handedOff }
       // Waiting on started chats ends when none of them is left, running or idle.
       if (withLinked && 'children' in linked && !next.children && !next.idleChildren) next.waits = false
       return next
@@ -679,6 +683,7 @@ export const register: Register = on => {
   on('session.measure', async ($, e, next) => {
     const result = await next(e)
     if (e.changed.includes('context')) await update($, band, b => ({ ...b, context: e.context.percent ?? b.context }))
+    if (e.changed.includes('rateLimits')) await update($, band, b => ({ ...b, weekly: weekly(e.rateLimits) ?? b.weekly }))
     return result
   })
   // A background command is followed from its start to its notification or a TaskStop.
@@ -786,7 +791,9 @@ export const register: Register = on => {
         },
       }))
     }
-    if (!parts.length && !buttons.length) return next(e)
+    // The weekly use stands last, at the band's right end.
+    const week = b.weekly == null ? null : h(Text, { dimColor: true }, `Haftalık %${Math.round(b.weekly)}`)
+    if (!parts.length && !buttons.length && !week) return next(e)
     const row: unknown[] = []
     parts.forEach((part, i) => {
       const isButton = archivable && i === parts.length - 1
@@ -794,6 +801,7 @@ export const register: Register = on => {
       row.push(part)
     })
     buttons.forEach(button => { row.push(h(Text, {}, ' '), button) })
+    if (week) row.push(...(row.length ? [sep()] : []), week)
     return h(Box, { flexDirection: 'row' }, ...row) as ReturnType<typeof next> extends Promise<infer R> ? R : never
   })
 }

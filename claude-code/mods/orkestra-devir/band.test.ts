@@ -19,6 +19,8 @@ type World ={
   files?: Record<string, string>; refuse?: string; dismiss?: string
   // The context fill the band shows, in percent (42 when unset).
   percent?: number
+  // The seven-day window's use, in percent (unset: off a subscription, no windows).
+  weekly?: number
   // The model's own start_session calls: the initiation each reached the app with; `refuseStart`
   // answers a direct start with an error.
   starts?: string[]; refuseStart?: string
@@ -44,7 +46,7 @@ const slash = (path: string) => path.replace(/\\/g, '/')
 
 function engine(on: any, world: World) {
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
-  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200000, tokens: 84000, percent: world.percent ?? 42 }, rateLimits: [] } }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200000, tokens: 84000, percent: world.percent ?? 42 }, rateLimits: world.weekly === undefined ? [] : [{ kind: 'five_hour', percentUsed: 3 }, { kind: 'seven_day', percentUsed: world.weekly }] } }))
   on('session.turns', () => ({ value: 3 }))
   on('session.id', () => ({ value: world.sid ?? 's1' }))
   on('command.run', (_: any, e: any) => {
@@ -171,6 +173,24 @@ for (const surface of ['terminal', 'desktop'] as const) {
       expect(context.props.color).toBe(color)
       await ui.unmount()
     }
+  })
+
+  test(`${surface}: the weekly use stands last, only on a subscription`, async ($, on) => {
+    const world: World = {}
+    const clock = engine(on, world)
+    await $.turn.complete(END)
+    await clock.settle()
+    const off = await texts($, surface)
+    expect(off.line).not.toContain('Haftalık')
+    await off.ui.unmount()
+
+    world.weekly = 14.4
+    await $.turn.complete(END)
+    await clock.settle()
+    const on_ = await texts($, surface)
+    expect(on_.line).toContain('Bağlam %42')
+    expect(on_.line.trimEnd().endsWith('Haftalık %14')).toBe(true)
+    await on_.ui.unmount()
   })
 
   test(`${surface}: a turn in progress shows working`, async ($, on) => {

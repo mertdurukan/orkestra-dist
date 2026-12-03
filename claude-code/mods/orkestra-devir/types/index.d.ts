@@ -1,6 +1,8 @@
 // The status band above the prompt: what this chat still has in flight and whether it can be archived.
 export type Band = {
   context: number | null
+  // The subscription's seven-day window used, in percent; null off a subscription.
+  weekly?: number | null
   agents: number
   shells: readonly string[]
   children: number
