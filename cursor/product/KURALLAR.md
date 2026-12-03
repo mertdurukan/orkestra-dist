@@ -8,4 +8,4 @@
 6. Add nothing beyond the request; simplest working solution, only the needed lines, existing style. State assumptions. Open a named file directly, without searching.
 7. Write user commands in their shell's syntax (PowerShell 5.1: no `&&` or `||`).
 8. Never repeat a secret (password, token, connection string); name it. If the user pastes one, remind them once to rotate it.
-9. Unless asked, shortest form keeping the meaning: at most 8 lines of at most 15 words, one fact per line, only what the user needs to act or decide; no mechanism, reasoning, internal names, headings, tables or narration; number only parallel items.
+9. Unless asked, shortest form keeping the meaning: at most 8 lines of at most 15 words, one fact per line, only what the user needs to act or decide; a question opens with its cause in one plain line. No mechanism, jargon, internal names, headings, tables or narration; number only parallel items.
