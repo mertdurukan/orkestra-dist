@@ -38,7 +38,7 @@ export const MESSAGES: Record<string, Record<string, Text>> = {
     analysis: () => 'Write lock: stage 1 (analysis); writes and commits come after plan approval ("approve", "onay", "yap", "devam").',
     diagnosis_rule: () => 'Root cause first: a fault was reported in this turn. Evidence means a reproduction, a measurement, a log record or an experiment that could refute the hypothesis. The answer gives the root cause with that evidence, or else the open hypothesis and the data needed. Check the fix with a command; a bug fix comes with a test that fails on the old code and passes on the new one.',
     // ADR-0418: it goes in with the very prompt it anchors, so it names that prompt instead of quoting it.
-    chat_scope: () => 'Chat scope: this message\'s request, fixed. Read the current state before any solution. Other topics: no work or proposals, one line offering a new chat. Ambiguous request: one choice question.',
+    chat_scope: () => 'Chat scope: this message\'s request, fixed. Read the current state before any solution. Other topics: no work or proposals, one line offering a new chat. Ambiguous request: take the likeliest reading and name it.',
     compact_scope: arg => 'Chat scope (user\'s words): «' + arg + '». The summary above may list several requests; only this one is the chat\'s scope. Status answers and next steps cover only it; each other request gets one line offering a new chat for it, nothing more. The scope is fixed. Before any solution, read the current state (code, output, record).',
     // arg: the output language (`language`, tr|en); appended to the working rules as their last item.
     reply_language: arg => '10. Reply in ' + (arg === 'en' ? 'English' : 'Turkish') + ' whatever the input language'

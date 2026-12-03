@@ -1,7 +1,7 @@
 // Decision ledger (ADR-0447, ADR-0448): the decisions taken in a topic's chats, kept for its later chats.
 // A topic is a folder: a git repository (its worktrees share one ledger), a folder outside git, or a
 // topic folder inside a repository named with `--topic` (a design that is not a code project).
-// Two writers. The hook records a `Senden:` / `Your part:` block with lettered options (KURALLAR.md 5)
+// Two writers. The hook records a `Senden:` / `Your part:` block with lettered options (rare since ADR-0450: choices are the model's)
 // and the user's next prompt, both verbatim (no model call, the choice is not interpreted). The model
 // records a free-text decision or one that replaces an earlier one with `orkestra decision add`: its
 // words, its reason, the replaced entry, which is then marked and no longer recalled.
