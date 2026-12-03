@@ -14,6 +14,9 @@ export type Band = {
   // What the last answer leaves to the user (its `Açık: …` last line, or steps, an approval or a
   // question in its closing paragraphs); null when it leaves nothing.
   open: string | null
+  // `open` as it stood when the user's last prompt came; a question that prompt may not have answered
+  // keeps the chat from being archived for its started chats (ADR-0453).
+  prior?: string | null
   // A question tool is waiting on the user's answer.
   asking: boolean
   // The band's "Commit'le" press is running (git and one model call).

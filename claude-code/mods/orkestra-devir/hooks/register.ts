@@ -321,7 +321,7 @@ async function recorded($: any, request: Request): Promise<{ detached?: boolean;
 // a decision. Orange: nothing runs but something is left open, and why. Green: archivable. No model call: every figure is the engine's, git's or the
 // desktop app's own, read on events (turn end, a measurement, a background start or end) and every 30 s.
 const band = atom({ plugin: 'orkestra-devir', key: 'band' } as const, {
-  context: null, agents: 0, shells: [], children: 0, blocker: undefined, handedOff: false, open: null, asking: false,
+  context: null, agents: 0, shells: [], children: 0, blocker: undefined, handedOff: false, open: null, prior: null, asking: false,
 } as Band)
 
 type Linked = { sessionId: string; isRunning?: boolean; isArchived?: boolean; startedBy?: string }
@@ -578,7 +578,7 @@ async function delegate($: any, session: string) {
     if (await $.fs.exists(taken) && JSON.parse(await $.fs.read(taken)).state !== 'resumed') return
   } catch { /* no record: no handoff */ }
   const b = await read($, band)
-  if (b.handedOff || b.open || b.asking || b.agents || b.shells.length || !b.children || b.idleChildren || b.waits) return
+  if (b.handedOff || b.open || b.prior || b.asking || b.agents || b.shells.length || !b.children || b.idleChildren || b.waits) return
   if (b.blocker !== 'başlattığı sohbet çalışıyor') return
   if ((await blocker($, { ...b, children: 0 }, false)) !== null) return
   const done = await call($, 'ccd_session_mgmt', 'archive_session', {
@@ -709,7 +709,8 @@ export const register: Register = on => {
       await update($, band, b => ({ ...b, shells: b.shells.filter(id => !body.includes(id)) }))
     } else {
       cards = false
-      await update($, band, b => ({ ...b, open: null }))
+      // What the last answer left open stays until the turn this prompt opens ends (ADR-0453).
+      await update($, band, b => ({ ...b, open: null, prior: b.open }))
     }
     await handoff($, event.origin?.kind ?? 'prompt')
     void refresh($, true, false)

@@ -597,6 +597,24 @@ for (const [why, world, end] of kept) {
   })
 }
 
+// Live 03.12.2026 (ADR-0453): the user's next prompt cleared the open A/B/C question it did not
+// answer, and the delegation archived the chat at the end of that turn.
+test('delegated: a question left by the answer before the user prompt keeps the chat one more turn', async ($, on) => {
+  const world: World = { calls: [], linked: [RUNNING_CHILD] }
+  const clock = engine(on, world)
+  await $.turn.complete({ answer: 'Tamam.\n\nAçık: A, B ya da C', reason: 'answer' } as any)
+  await clock.settle()
+  await $.prompt.submit({ text: 'başka bir soru' } as any)
+  await $.turn.complete(END)
+  await clock.settle()
+  expect(world.calls).not.toContain('archive_session')
+
+  await $.prompt.submit({ text: 'A' } as any)
+  await $.turn.complete(END)
+  await clock.settle()
+  expect(world.calls).toContain('archive_session')
+})
+
 test('delegated: a chat started with wake_when_done keeps this one until none is left', async ($, on) => {
   const world: World = { calls: [], linked: [RUNNING_CHILD] }
   const clock = engine(on, world)
