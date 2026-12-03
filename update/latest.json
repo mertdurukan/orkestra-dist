@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "stamp": "5df396dfbc15",
-  "published": "2026-12-03T07:22:27Z",
+  "stamp": "10ca33bf399a",
+  "published": "2026-12-03T08:05:05Z",
   "product": {
     "awaited.mts": "e0240afacf544ef7aa46f3ccfee8e6c279e85203f26fd960db3d0dd12d6e6116",
     "check.mts": "25bdf2b4b180b487fe0f7b4266bf097bac5a274aee227ab09436dd943bceba9c",
@@ -32,6 +32,7 @@
     "models.json": "79100e53a00633d861783af044b25671aa7e1f90ee51dfad86d505aeabc1eba4",
     "models.mts": "9914bd44d8b2082a6bedb11489853f260eec793966bc4c44256f290aac73e7ed",
     "package.json": "5d9b192e5d7b19470eb0ca48c357e749f6d62b7309ddd91472cc05a02513982f",
+    "platform-uyum.mts": "0d472d4a87763f0e9f7e6cbc75f06a45e96b93daca4bb379075c203765e15b97",
     "policy.mts": "df2c69cabc221591386ab0101b254e69b8e4cf96ed0d53b3f861f2da0a348928",
     "postgresql.mts": "06767ee1bf804cf9becf83f45a20a333077ccb6775567d13ae08cd41fe629aaa",
     "prompt-audit.mts": "841673917bd7a7b6157cb24010e8c3e3d10e48d51c3f4f2a86ea9af64f1ce4ca",
@@ -124,8 +125,8 @@
   },
   "packages": {
     "claude-code": {
-      ".claude-plugin/marketplace.json": "271d226b7f29dd570b5f1217c9544d31883663846a36d9a1bc7599481ced59e9",
-      ".claude-plugin/plugin.json": "8fbfef181be415871047981a61c3c941f0d7b92b72abe196894f8447d42a9073",
+      ".claude-plugin/marketplace.json": "a55c766578439d05f70bb7fe3a6fc063f80f84705dce82dc6357157c7ebe5450",
+      ".claude-plugin/plugin.json": "b0ccffb27ccfe056a4ba644948b1770a9c79ecaf9f7356b586f55661cdb4627f",
       "commands/handoff.md": "ab844df2a47cd50e9ccda9dd060a3654ee21a101ff69a8fef0b287e80452d4cb",
       "commands/neredeyiz.md": "8bae8a1186aa75c7b77220ae35a104ac72eb3c99958a89f73a5a6ffb36769b6e",
       "commands/saglik.md": "bb754037de69f5abd0f1b66e9e985b5a9eed914bc6198830e4f4f5d0fb662203",
@@ -186,7 +187,7 @@
       "selection.mjs": "607cd11f4fec803dab9bea5f97006529746d7aef30a4c88c906b14ddd9f2c94f"
     }
   },
-  "commit": "830ef2f71c40499e8518fef154944cdefd3bd675",
+  "commit": "6e3c293532bf967168a00d67a4bf8c85cbadd862",
   "source": "claude-code",
-  "signature": "+Z/odSd8U7JOkRp+7BsTPFIp47anVSh9O+a+ZqaytHbhdNnayvZDHSKHYoYp11rk4LobMNHitcQJ0OxRfKNSCw=="
+  "signature": "BCY4pO327a+HWIgdXk1TUP6LgX3NS/hEzNqwgNrfXu0P+aPdyygw5nO/N9PUQnMgKQNrFCR/6uy3ZyQ1Dp2LDw=="
 }
