@@ -2533,7 +2533,7 @@ function openStore(root: string, platform: string, project: string, stores?: Map
   if (!cached) { cached = new Store(root, platform, project); stores.set(database, cached); }
   return cached;
 }
-const taskContext = (task: Bag) => message(task.language, 'context', JSON.stringify({title:task.title, scope:task.scope ?? [], criteria:task.criteria}));
+const taskContext = (task: Bag) => message(task.language, 'context', JSON.stringify({title:task.title, scope:task.scope ?? [], criteria:task.criteria, brief:task.brief}));
 // Working rules (ADR-0383): one short file next to the product, read once per process.
 // ORKESTRA_RULES=0 leaves them out (native comparison runs).
 const RULES_FILE = join(dirname(fileURLToPath(import.meta.url)), 'KURALLAR.md');
@@ -3037,6 +3037,17 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
   }
 }
 
+// The `orkestra` terminal command (ADR-0412): only from an installed package (entry.mjs names it) and
+// only in the user's own home folder; doctor reports a missing or stale one.
+async function userCommand() {
+  const packageRoot = process.env.ORKESTRA_PACKAGE_ROOT, home = process.env.USERPROFILE || process.env.HOME;
+  if (!packageRoot || !home || process.env.ORKESTRA_COMMAND === 'off') return;
+  try {
+    const {commandFolder, ensureCommand} = await import('./location.mts');
+    const folder = commandFolder(home);
+    if (within(home, folder)) ensureCommand(packageRoot, {folder});
+  } catch (error) { console.error('orkestra user command: ' + (error instanceof Error ? error.message : 'failed')); }
+}
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [platform, eventName] = process.argv.slice(2);
   const chunks: Buffer[] = [];
@@ -3057,16 +3068,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
         if (home && within(home, folder)) ensureShortcut(rootPath(), {folder});
       } catch { /* a missing desktop never blocks a session */ }
     }
-    // The `orkestra` terminal command (ADR-0412): only from an installed package (entry.mjs names it) and
-    // only in the user's own home folder; doctor reports a missing or stale one.
-    const packageRoot = process.env.ORKESTRA_PACKAGE_ROOT, home = process.env.USERPROFILE || process.env.HOME;
-    if (packageRoot && home && process.env.ORKESTRA_COMMAND !== 'off') {
-      try {
-        const {commandFolder, ensureCommand} = await import('./location.mts');
-        const folder = commandFolder(home);
-        if (within(home, folder)) ensureCommand(packageRoot, {folder});
-      } catch (error) { console.error('orkestra user command: ' + (error instanceof Error ? error.message : 'failed')); }
-    }
+    await userCommand();
     // Model defaults (ADR-0403): the `defaults` profile's Claude Code models go into the user settings,
     // for the next session; only with the user's own configuration folder (tests redirect it).
     try {
@@ -3075,6 +3077,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       if (claudeDir && home && within(home, claudeDir)) syncClaudeSettings(rootPath(), claudeDir, true);
     } catch (error) { console.error('orkestra model defaults: ' + (error instanceof Error ? error.message : 'failed')); }
   }
+  // ADR-0469: the Cursor plugin has no session start hook; its prompt hook writes the command instead
+  // (an unchanged file is only compared), so `/planla` can open the task from the agent's shell.
+  if (platform === 'cursor' && eventName === 'beforeSubmitPrompt') await userCommand();
   // SessionStart has no gate; it records the session model (a prompt that opens the task needs it,
   // ADR-0366) and puts an open task into the context.
   try {

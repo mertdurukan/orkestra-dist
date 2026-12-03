@@ -30,12 +30,12 @@ export const USAGE: Record<string, string> = {
   'settings-export': 'settings-export [PATH]', 'settings-import': 'settings-import PATH [--apply]',
   'settings-set': 'settings-set PROJECT.FIELD VALUE', 'settings-location': 'settings-location FOLDER [--apply]',
   'settings-ui': 'settings-ui [--shortcut]', profile: 'profile',
-  start: 'start --title TEXT --criterion TEXT [--criterion TEXT ...] [--scope GLOB]',
+  start: 'start --title TEXT --criterion TEXT [--criterion TEXT ...] [--scope GLOB] [--brief TEXT]',
   status: 'status TASK', checkpoint: 'checkpoint TASK --note TEXT',
   summary: 'summary TASK --field istek|teshis|sonuc|kalan --note TEXT [--field F --note TEXT ...]',
   close: 'close TASK', handoff: 'handoff TASK', archive: 'archive TASK [--note TEXT]',
   pause: 'pause TASK', resume: 'resume TASK', cancel: 'cancel TASK',
-  replan: 'replan TASK --criterion TEXT [--criterion TEXT ...] [--scope GLOB] [--quote TEXT]', approve: 'approve TASK --note onay',
+  replan: 'replan TASK --criterion TEXT [--criterion TEXT ...] [--scope GLOB] [--brief TEXT] [--quote TEXT]', approve: 'approve TASK --note onay',
   continuation: 'continuation --options JSON --ratio R', metrics: 'metrics [--gate scope_shell|scope_tool]',
   finding: 'finding add TASK --title TEXT --note TEXT',
   'gate-verdict': 'gate-verdict --gate scope_shell|scope_tool --seq N --verdict ok|false [--note TEXT]',
@@ -77,7 +77,7 @@ async function command(argv: string[], root: string) {
     repair: { type: 'boolean' }, all: { type: 'boolean' }, from: { type: 'string' }, quote: { type: 'string' }, gate: { type: 'string' },
     seq: { type: 'string' }, verdict: { type: 'string' }, shortcut: { type: 'boolean' },
     sql: { type: 'boolean' }, work: { type: 'string' }, reference: { type: 'string' },
-    reason: { type: 'string' }, supersedes: { type: 'string' }, topic: { type: 'string' },
+    reason: { type: 'string' }, supersedes: { type: 'string' }, topic: { type: 'string' }, brief: { type: 'string' },
   } });
   const [command, subject, stage, ...extra] = positionals;
   if (values.help) return HELP;
@@ -160,7 +160,7 @@ async function command(argv: string[], root: string) {
   const store = new Store(root, platform, project);
   try {
     if (command === 'start') return store.start({ title, criteria: criterion, model, surface,
-      profile: loadProfile(root, project), scope: values.scope });
+      profile: loadProfile(root, project), scope: values.scope, brief: values.brief });
     if (command === 'metrics') return values.gate === undefined ? store.metrics() : store.scopeReview(values.gate);
     // A person's verdict on a shadow record (ADR-0365 S7); the agent's shell is refused this command.
     if (command === 'gate-verdict') return store.gateVerdict(values.gate ?? '', Number(values.seq), values.verdict ?? '', values.note?.at(-1));

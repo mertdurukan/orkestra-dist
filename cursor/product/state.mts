@@ -140,7 +140,16 @@ export type Task = {
   parent?: string; base_commit?: string | null;
   // Loop budget snapshot of the profile (ADR-0358); absent on tasks started before it: no limits.
   limits?: Bag | null; paused_reason?: string; revision_rejections?: number; token_base?: number;
+  // ADR-0469: the agreed scope brief (problem, current state, out of scope, risks, assumptions); it goes
+  // back into the context with the task after a compaction.
+  brief?: string;
 };
+export const BRIEF_CHARS = 4000;
+export function briefText(value: unknown) {
+  const text = nonempty(value).trim();
+  if (text.length > BRIEF_CHARS) throw new Error('brief must be at most ' + BRIEF_CHARS + ' characters');
+  return text;
+}
 // A budget gate outside the task's `limits.enforce` list is in shadow: crossing it only records an event.
 export function limitMode(task: {limits?: Bag | null}, gate: string): 'enforce'|'shadow' {
   return Array.isArray(task.limits?.enforce) && task.limits!.enforce.includes(gate) ? 'enforce' : 'shadow';
@@ -273,11 +282,12 @@ export class Store {
     const mode = profile.policy.mode ?? 'control';
     if (!MODES.includes(mode)) throw new Error('invalid mode');
     const title = nonempty(input.title), criteria = input.criteria.map(nonempty);
+    const brief = input.brief === undefined ? undefined : briefText(input.brief);
     const task: Task = {id:randomUUID().replaceAll('-',''), short:'', platform:this.platform, project:this.project,
       mode, phase:mode==='monitor' ? 'execution' : 'analysis',
       summary:{istek:[title,...criteria].join(' | '),teshis:'',sonuc:'',kalan:''},
       standards:profile.policy.standards ?? {}, started_at:Date.now(), tokens:null, rejections:0,
-      model, models:[model], surface, title, criteria, status:'open', scope:scopeEntries(input.scope), scope_strict:true,
+      model, models:[model], surface, title, criteria, ...(brief ? {brief} : {}), status:'open', scope:scopeEntries(input.scope), scope_strict:true,
       language:profile.policy.language ?? 'tr', limits:profile.policy.limits ?? null, revision_rejections:0,
       checkpoint:null, revision:profile.revision, plan_revision:1,
       device_revision:digest(profile.device), workspace:profile.device.workspace,
@@ -391,6 +401,7 @@ export class Store {
           if (!value.criterion?.length || this.pending(id)) throw new Error('new criteria and resolved external operations required');
           task.criteria=value.criterion.map(nonempty); task.plan_revision++;
           if (value.scope !== undefined) task.scope=scopeEntries(value.scope);
+          if (value.brief !== undefined) task.brief=briefText(value.brief);
           task.rejections=(task.rejections??0)+1;task.revision_rejections=0;break;
         case 'checkpoint': task.checkpoint=nonempty(value.note);break;
         case 'close':

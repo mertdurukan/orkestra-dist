@@ -82,7 +82,7 @@ export const MESSAGES: Record<string, Record<string, Text>> = {
     gate_verdict: () => 'Gate verdict: a person judges whether a shadow record is a false reject; the agent does not run this command.',
     environments: arg => 'Environment contract (ADR-0396): a change is tried in "work", must be correct against "reference" (read-only) and lands in "deploy". Before database work, compare the two schemas: run the `env-check --sql` query read-only on work and reference, save each result as a JSON file, run `env-check TASK --work FILE --reference FILE`; on drift, write the code against the reference schema and report the drift to the user.\n' + arg,
     environments_missing: arg => 'No environment contract (' + arg + ', ADR-0396): before database or deploy work, ask the user which environment is for trying changes (work), which is the source of truth (reference) and which is the target (deploy); the user records it with settings-set ' + arg + '.environments.ROLE.FIELD VALUE.',
-    context: arg => { const c = JSON.parse(arg); return 'Open task: ' + c.title + '\nWrite area: ' + (c.scope.join(', ') || 'unrestricted') + '\nCriteria: ' + c.criteria.join(' | '); },
+    context: arg => { const c = JSON.parse(arg); return 'Open task: ' + c.title + '\nWrite area: ' + (c.scope.join(', ') || 'unrestricted') + '\nCriteria: ' + c.criteria.join(' | ') + (c.brief ? '\nBrief: ' + c.brief : ''); },
     handed_off: arg => { const c = JSON.parse(arg); const k = Math.round(c.context / 1000) + 'k tokens';
       const commit = c.commit?.state === 'committed' ? ' Uncommitted changes were committed (' + c.commit.head + ').'
         : c.commit?.state === 'failed' ? ' Commit failed (' + c.commit.error + '); so this chat was not archived.' : '';

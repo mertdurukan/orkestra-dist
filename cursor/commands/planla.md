@@ -32,13 +32,13 @@ Each section short; none left empty (write "yok" when there is nothing):
 - **Çıktılar:** files to create or change, and what is delivered (commit, document, message).
 - **Doğrulama:** the tests and checks run before calling it done.
 Then record the brief as a task in the same reply, so it survives compaction and writes stay locked until approval:
-`orkestra start --model <your exact model id> --title "<Amaç>" --criterion "<each Kabul ölçütü, one flag each>" --criterion "Out of scope: <Kapsam dışı items>" --scope <each workspace-relative file or folder under Çıktılar, one flag each>`
-In Cursor add `--platform cursor`. If `orkestra` is not found or the call fails, say so in one line and keep the brief in chat.
+`orkestra start --model <your exact model id> --title "<Amaç>" --criterion "<each Kabul ölçütü, one flag each>" --scope <each workspace-relative file or folder under Çıktılar, one flag each> --brief "<the other sections, one line each: Problem, Mevcut durum, Kapsam dışı, Kısıtlar, Varsayımlar, Riskler, Bağımlılıklar, Doğrulama; at most 4000 characters>"`
+In Cursor add `--platform cursor`. `orkestra` not on PATH: run `~/.local/bin/orkestra` (Windows: `%USERPROFILE%\.local\bin\orkestra.cmd`). If the call still fails, say so in one line and keep the brief in chat.
 End with one line: building starts when the user says "onay".
 
 ## 4. Build within the brief
 - After the user's "onay": `orkestra approve <task id> --note onay`. Only a turn where the user approved may run it.
 - Work only on Kapsam içi and touch only the files under Çıktılar; writes outside the task scope are refused.
 - Something outside the brief turns up (a bug, a cleanup, an idea): do not do it; record it with `orkestra finding add <task id> --title "<...>" --note "<...>"` and list it at the end under **Kapsam dışı bulgular**, one line each.
-- Finishing needs a scope change (a missed file, a wrong assumption): stop, give the cause in one line and the changed brief lines, and wait for approval; then `orkestra replan <task id> --criterion ... --scope ... --quote "<at least three words copied from the user's approval>"`.
+- Finishing needs a scope change (a missed file, a wrong assumption): stop, give the cause in one line and the changed brief lines, and wait for approval; then `orkestra replan <task id> --criterion ... --scope ... --brief ... --quote "<at least three words copied from the user's approval>"`.
 - Done: check every Kabul ölçütü with its command, report geçti or geçmedi per item, then `orkestra close <task id>`.
