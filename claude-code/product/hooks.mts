@@ -20,7 +20,7 @@ import {calibration, ceilingFor, conversation, decideHandoff, decisionWindow, no
 import {launchPrompt, openSuccessor, requestFile, type Open} from './successor.mts';
 import {endTurn, turnLine} from './integration.mts';
 import {awaited, SENDEN} from './awaited.mts';
-import {decisionBlock, memoryFile, recall, recordDecision} from './memory.mts';
+import {checkout, decisionBlock, ledgers, projectMemory, recall, recordDecision} from './memory.mts';
 import {message, STATE_HEADING} from './messages.mts';
 import {viewableCopy, viewableMentions} from './viewable.mts';
 import {describeEnvironments, needsEnvironments} from './environments.mts';
@@ -517,28 +517,6 @@ function shown(target: string, workspace: string) {
 }
 // Windows file names ignore letter case, so placement does too there (`SRC\a.ts` is inside `src`).
 const fold = (text: string) => process.platform === 'win32' ? text.toLowerCase() : text;
-// The nearest checkout holding `start` and its shared git folder: a `.git` folder is its own; a worktree's
-// `.git` file points at `<repo>/.git/worktrees/<name>`, whose `commondir` names the shared folder.
-// ADR-0447: the project memory file of the repository holding `cwd`; none outside a git checkout.
-function projectMemory(root: string, cwd: string) {
-  const found = checkout(resolve(cwd));
-  return found ? memoryFile(root, found.common) : null;
-}
-function checkout(start: string): {root: string; common: string} | null {
-  for (let dir = start; ; dir = dirname(dir)) {
-    const dot = join(dir, '.git');
-    try {
-      if (statSync(dot).isDirectory()) return {root: dir, common: resolve(dot)};
-      const gitdir = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dot, 'utf8'))?.[1];
-      if (!gitdir) return null;
-      const own = resolve(dir, gitdir);
-      let common = own;
-      try { common = resolve(own, readFileSync(join(own, 'commondir'), 'utf8').trim()); } catch { /* no commondir: a plain gitdir */ }
-      return {root: dir, common};
-    } catch { /* no .git here */ }
-    if (dirname(dir) === dir) return null;
-  }
-}
 // The folder scope entries are relative to: the workspace, or a git worktree of the workspace's own
 // repository that holds the target (Claude desktop runs sessions in `<workspace>/.claude/worktrees/<name>`,
 // where `src/ok.txt` became `.claude/worktrees/<name>/src/ok.txt` and was refused, 27.11.2026).
@@ -2413,11 +2391,11 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
   if (event.phase === 'post' && event.name === 'Read') { save(); return {}; }
   if (event.phase === 'prompt') {
     turn(state, event.prompt ?? '', now);
-    // ADR-0447: the user's answer to the last answer's choice question goes into the project memory.
+    // ADR-0447, ADR-0448: the user's answer to the last answer's choice question goes into the topic's decision ledger.
     if (state.asked && !AUTOMATED_PROMPT.test((event.prompt ?? '').trim())) {
       const prompt = event.prompt ?? '';
       const file = env.ORKESTRA_MEMORY === '0' || MANUAL.test(prompt) ? null : projectMemory(root, event.cwd);
-      try { if (file) recordDecision(file, {asked: state.asked, answer: prompt, title: state.title, at: now}); }
+      try { if (file) recordDecision(file, {asked: state.asked, answer: prompt, title: state.title, at: now, folder: checkout(resolve(event.cwd)) ? undefined : resolve(event.cwd)}); }
       catch (error) { console.error('orkestra project memory: ' + (error instanceof Error ? error.message : String(error))); }
       state.asked = undefined;
     }
@@ -2470,12 +2448,11 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       const errors = state.diagnose && !state.question ? message(languageOf(root, event.cwd, env), 'silent_error_rule') : null;
       // Info question (ADR-0392): a short answer, every question turn; one line, after the other notes.
       const brief = state.question ? message(languageOf(root, event.cwd, env), 'question_rule') : null;
-      // ADR-0447: the project memory entries the chat's first prompt matches, once per session.
+      // ADR-0447, ADR-0448: the ledger entries the chat's first prompt matches, once per session.
       let remembered: string | null = null;
       if (!state.recalled && env.ORKESTRA_MEMORY !== '0' && !AUTOMATED_PROMPT.test((event.prompt ?? '').trim())) {
         state.recalled = true;
-        const file = projectMemory(root, event.cwd);
-        try { const entries = file ? recall(file, event.prompt ?? '') : null; remembered = entries ? message('en', 'project_memory', entries) : null; }
+        try { const entries = recall(ledgers(root, event.cwd), event.prompt ?? ''); remembered = entries ? message('en', 'project_memory', entries) : null; }
         catch (error) { console.error('orkestra project memory: ' + (error instanceof Error ? error.message : String(error))); }
       }
       const context = [rules, opening, anchored, environments, remembered, handed?.context, notice, diagnosis, errors, brief].filter(Boolean).join('\n\n');
