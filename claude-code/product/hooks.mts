@@ -428,16 +428,47 @@ const VERDICT_WORD = /^gate-verdict$/i;
 const VERDICT_TEXT = /\bgate-verdict\b(?![.\w-])/i;
 // `orkestra` is the product's bin (ADR-0382).
 const CLI_NAME = /^(?:cli\.mts|launcher\.mjs|orkestra(?:\.(?:cmd|ps1|exe|mjs))?)$/i;
+// Interpreter code that starts no process, loads no module at run time and evaluates no text cannot run the
+// CLI: `credential show` or `settings-set` in its string literals is data it writes (`python - <<'EOF'`
+// editing cli.mts was refused twice as a credential read, ADR-0461). Triple-quoted strings are cut first,
+// so a quote inside one cannot end it early.
+// A name built from strings reaches a runner too (`getattr(os, 'sys'+'tem')`, `process.getBuiltinModule(...)`,
+// `(()=>{}).constructor`), so reflection, module tables and any Python import outside SAFE_MODULES count;
+// so does a pipe open (`open(F, "|cmd")`).
+const RUNNER = /\b(?:subprocess|child_process|execa|pty|commands|system|popen|\w*spawn\w*|\w*exec\w*|eval|compile|Function|require|__import__|importlib|runpy|Deno|Bun|shell_exec|passthru|proc_open|pcntl_\w+|qx|Process|Start-Process|Invoke-Expression|iex|Invoke-Command|startfile|getattr|setattr|__builtins__|builtins|globals|locals|vars|__dict__|__class__|__subclasses__|breakpoint|modules|constructor|globalThis|module|Reflect|Kernel|send|public_send|Open3|ctypes)\b|\bglobal\s*[.[]|\bprocess\s*(?:\[|\.\s*(?!(?:argv|env|stdout|stderr|exit|exitCode|cwd|platform)\b)\w)|%x|\bimport\s*\(|\bimport\b[^\n;]*\bfrom\s*\x01|^\s*import\s*\x01|[`$]/m;
+const SAFE_MODULES = /^(?:re|json|sys|pathlib|textwrap|difflib|collections|itertools|functools|datetime|time|math|string|glob|fnmatch|codecs|io|unicodedata|hashlib|base64|typing|dataclasses|enum|statistics|random|copy|pprint|csv)$/;
+const inert = (code: string) => {
+  const text = literals(code.replace(/("""|''')[\s\S]*?\1/g, "''"), false).text;
+  if (RUNNER.test(text) || /\bopen\b/.test(code) && /["']\s*\||\|\s*["']/.test(code)) return false;
+  for (const match of text.matchAll(/(?:^|[;\n])\s*(?:from\s+([\w.]+)\s+import\b|import\s+([\w.]+(?:\s*,\s*[\w.]+)*))/g))
+    if ((match[1] ?? match[2]).split(',').some(name => !SAFE_MODULES.test(name.trim().split('.')[0]))) return false;
+  return true;
+};
 function cliCommand(command: string, word: RegExp, text: RegExp, mcp = false) {
-  const {runs, code} = invoked(command);
+  const {runs, code, programs} = invoked(command);
   return runs.some(words => {
     if (words[0]?.dynamic) return text.test(words.map(w => w.text).join(' '));
     const at = words.findIndex((item, index) => !item.dynamic && (word.test(item.text)
       || mcp && /^mcp$/i.test(item.text) && /^(?:enable|disable)$/i.test(words[index + 1]?.text ?? '')));
     return at > 0 && words.slice(0, at).some(item => item.dynamic || CLI_NAME.test(item.text.replace(/^.*[\\/]/, '')));
-  }) || code.some(item => text.test(item));
+  }) || code.some(item => text.test(item) && !(programs.includes(item) && inert(item)));
 }
-export const settingsCommand = (command: string) => cliCommand(command, SETTINGS_WORD, SETTINGS_TEXT, true);
+// A run of the CLI whose subcommand is a variable may be any command (`orkestra $x`); with `family`, also one
+// whose action after that subcommand is (`orkestra credential $y`). Both passed every gate (ADR-0461).
+function opaqueCli(command: string, family?: RegExp) {
+  return invoked(command).runs.some(words => {
+    const cli = words.findIndex(item => !item.dynamic && CLI_NAME.test(item.text.replace(/^.*[\\/]/, '')));
+    if (cli < 0 || words.slice(0, cli).some((item, index) => item.dynamic
+      || (index ? !item.text.startsWith('-') : !/^(?:node|bun|deno)$/.test(item.text.toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, ''))))) return false;
+    const sub: Word[] = [];
+    for (let index = cli + 1; index < words.length; index++) {
+      if (!words[index].dynamic && /^--(?:project|platform|surface|root)$/.test(words[index].text)) index++;
+      else if (words[index].dynamic || !words[index].text.startsWith('-')) sub.push(words[index]);
+    }
+    return !!sub[0]?.dynamic || !!family && family.test(sub[0]?.text ?? '') && !!sub[1]?.dynamic;
+  });
+}
+export const settingsCommand = (command: string) => cliCommand(command, SETTINGS_WORD, SETTINGS_TEXT, true) || opaqueCli(command);
 export const verdictCommand = (command: string) => cliCommand(command, VERDICT_WORD, VERDICT_TEXT);
 // Credential values stay out of the model's context (ADR-0439): `credential show`, the plain-text credential
 // folder and a direct Credential Manager read are refused; the agent uses a credential by its connection name.
@@ -451,11 +482,46 @@ const CREDENTIAL_API = (command: string) => /\bCredRead[AW]?\b/i.test(command) &
 // `do cat "$f"`) and a dynamic program keep it refused.
 const NAMES = /^(?:ls|dir|get-childitem|gci|test-path)$/;
 const PRINTS = /^(?:echo|printf|write-output|write-host|orkestra|head|tail|sort|uniq|wc|measure-object|select-object|sort-object|format-table|format-list|out-string|for|done)$/;
+// A statement that never names the store reads none of it when no statement naming it hands anything on:
+// no loop, assignment, redirection or tee (`gci store | select Name; Select-String -Path db.py` was refused,
+// ADR-0461). A file the listing writes and a later call reads stays possible, as across two calls.
+const HANDS_ON = /(?:^|[\s;(])\$?[A-Za-z_][\w:]*\s*\+?=(?!=)|[<>]|\b(?:tee|tee-object|out-file|set-variable|set-content|add-content|export-\w+)\b|-(?:OutVariable|ov|PipelineVariable|pv)\b/i;
+const LOOPS = /(?:^|[\s;&|(])(?:for|foreach|while|until|do|done|select|function|xargs)(?=[\s;(]|$)/i;
+const DISCARD = /\d?>(?:&\d|\s*(?:\/dev\/null|\$null|nul)\b)/gi;
+// A ForEach-Object block that only reshapes the item's name (`{ $_.FullName.Replace($root, '') }`) prints a name.
+const NAME_BLOCK = /(?:\bForEach-Object|%)\s*\{\s*\$_\.(?:Name|FullName|BaseName|Extension|PSChildName)(?:\.(?:Replace|Substring|TrimStart|TrimEnd|Trim|ToLower|ToUpper)\([^()]*\))*\s*\}/gi;
+// Statements: split at `;`, `&&`, `||`, `&` and line breaks outside quotes and brackets.
+function statements(text: string) {
+  const parts: string[] = [];
+  let quote = '', depth = 0, start = 0;
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index];
+    if (quote) { if (char === quote) quote = ''; else if (char === '`' || char === '\\' && quote === '"') index++; continue; }
+    if (char === "'" || char === '"') quote = char;
+    else if ('([{'.includes(char)) depth++;
+    else if (')]}'.includes(char)) depth = Math.max(0, depth - 1);
+    else if (!depth && (char === ';' || char === '\n' || char === '|' && text[index + 1] === '|'
+      || char === '&' && text[index - 1] !== '>' && text[index + 1] !== '>')) {
+      parts.push(text.slice(start, index));
+      if (text[index + 1] === char) index++;
+      start = index + 1;
+    }
+  }
+  parts.push(text.slice(start));
+  return parts.map(part => part.trim()).filter(Boolean);
+}
 function namesOnly(command: string) {
-  const bodies: string[] = [];
-  withoutBodies(command, bodies);
+  const bodies: string[] = [], text = withoutBodies(command, bodies).replace(NAME_BLOCK, 'Select-Object');
+  if (bodies.some(body => CREDENTIAL_STORE.test(body))) return false;
+  const naming = statements(text).filter(part => CREDENTIAL_STORE.test(part));
+  // The store named only in text the reading dropped (a PowerShell here-string `@'...'@` piped into python).
+  if (!naming.length) return false;
+  if (LOOPS.test(text) || naming.some(part => HANDS_ON.test(part.replace(DISCARD, '')))) return listing(command.replace(NAME_BLOCK, 'Select-Object'));
+  return naming.every(listing);
+}
+function listing(command: string) {
   const {runs, code} = invoked(command);
-  if (code.length || bodies.some(body => CREDENTIAL_STORE.test(body))) return false;
+  if (code.length) return false;
   return runs.every(words => {
     const program = words[0].dynamic ? '' : words[0].text.toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '');
     if (NAMES.test(program)) return true;
@@ -470,7 +536,8 @@ function namesOnly(command: string) {
 export function credentialRead(event: HookEvent) {
   if (event.tool === 'shell' && event.command)
     return CREDENTIAL_STORE.test(event.command) && !namesOnly(event.command) || CREDENTIAL_API(event.command)
-      || CREDENTIAL_SHOW.test(event.command) && cliCommand(event.command, /^credential$/i, CREDENTIAL_SHOW);
+      || CREDENTIAL_SHOW.test(event.command) && cliCommand(event.command, /^credential$/i, CREDENTIAL_SHOW)
+      || opaqueCli(event.command, /^credential$/i);
   const folder = join(homedir(), '.orkestra', 'credentials');
   const path = pick(event.args, ['file_path', 'notebook_path', 'path', 'Path', 'target_file', 'TargetFile', 'AbsolutePath']);
   return typeof path === 'string' && (CREDENTIAL_STORE.test(path) || within(folder, resolve(event.cwd, path)));
@@ -508,6 +575,8 @@ function configWrite(command: string, cwd: string, root: string | undefined) {
   if (named && candidate.targets.some(target => /%\w+%/.test(target))) return true;
   const values = bindings(command);
   return candidate.open.some(({text, directory}) => {
+    // A bare name the line never assigns is a code variable (`def w(p): open(p, 'w')`), no file named `p`.
+    if (text !== null && /^[A-Za-z_]\w*$/.test(text) && !values.has(text.toLowerCase())) return named;
     let path = text === null ? null : expand(text, values);
     if (path === null) return named;
     path = drivePath(path.replace(/^~(?=[\\/]|$)/, () => homedir()));
@@ -523,13 +592,16 @@ function bindings(command: string) {
   const values = new Map<string, string | null>();
   for (const match of command.matchAll(/\b(?:for(?:each)?\s*\(?\s*\$?|as\s+|read\s+(?:-\w+\s+)*)([A-Za-z_]\w*)/gi))
     values.set(match[1].toLowerCase(), null);
-  const pattern = /(?:^|[\s;&|(])\$?([A-Za-z_]\w*)(\s*)([+\-*/.|&?:]?)=(?![=~])(\s*)/g;
+  const pattern = /(?:^|[\s;&|(])\$?(env:)?([A-Za-z_]\w*)(\s*)([+\-*/.|&?:]?)=(?![=~])(\s*)/gi;
   for (let match; (match = pattern.exec(command));) {
     const rest = command.slice(pattern.lastIndex);
     const quoted = /^(?:"([^"]*)"|'([^']*)')(?=[\s;&|),]|$)/.exec(rest);
-    const bare = !match[2] && !match[4] ? /^[^\s;&|'"`()]+(?=[\s;&|)]|$)/.exec(rest) : null;
-    const value = match[3] ? null : quoted ? quoted[1] ?? quoted[2] : bare ? bare[0] : null;
-    const name = match[1].toLowerCase();
+    const bare = !match[3] && !match[5] ? /^[^\s;&|'"`()]+(?=[\s;&|)]|$)/.exec(rest) : null;
+    // An unquoted index or attribute is code, no path: `p=sys.argv[1]` was the path `sys.argv[1]`, so
+    // `python -c "p=sys.argv[1];open(p,'w')" ~/.orkestra/config/device.yaml` passed (ADR-0461).
+    const code = bare && /[[\]]|^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$/.test(bare[0]);
+    const value = match[4] || code ? null : quoted ? quoted[1] ?? quoted[2] : bare ? bare[0] : null;
+    const name = (match[1] ?? '').toLowerCase() + match[2].toLowerCase();
     values.set(name, values.has(name) && values.get(name) !== value ? null : value);
   }
   return values;
@@ -540,8 +612,14 @@ function expand(text: string, values: Map<string, string | null>, depth = 0): st
   const bare = /^[A-Za-z_]\w*$/.test(text) ? values.get(text.toLowerCase()) : undefined;
   if (bare !== undefined) return bare === null ? null : expand(bare, values, depth + 1);
   let unknown = false;
-  const out = text.replace(/\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)(?!:)/g, (_, braced, plain) => {
-    const value = values.get((braced ?? plain).toLowerCase());
+  // A date stamp whose format holds no separator stays inside its file name (`"$p.bak_$(Get-Date -Format yyyyMMdd)"`).
+  const out = text.replace(/\$\((?:Get-Date\s+-Format|date\s+\+)\s*(['"]?)[\w.:%-]*\1\s*\)/gi, '0')
+    .replace(/\$\{([A-Za-z_]\w*)\}|\$(env:)?([A-Za-z_]\w*)(?!:)/gi, (_, braced, env, plain) => {
+    const name = (braced ?? plain).toLowerCase(), key = env ? 'env:' + name : name;
+    // The temp and home folders the shell gives every command, unless the line assigns the name
+    // (`cat > "$TEMP/x.mts"` was refused, ADR-0461).
+    const value = values.has(key) ? values.get(key)
+      : /^(?:temp|tmp|tmpdir)$/.test(name) ? tmpdir() : /^(?:home|userprofile)$/.test(name) ? homedir() : undefined;
     const inner = value == null ? null : expand(value, values, depth + 1);
     if (inner === null) unknown = true;
     return inner ?? '';
@@ -599,13 +677,16 @@ function placed(target: string, scope: string[], workspace: string) {
 // folder then current (null when unknown).
 type Candidate = {targets: string[]; unresolved: boolean; open: {text: string | null; directory: string | null}[]};
 type Word = {text: string; dynamic: boolean};
-type Segment = {words: Word[]; redirects: (Word | null)[]; group?: '(' | ')'};
+// `piped`: the command's stdin is a pipe or an input redirection, not a heredoc.
+type Segment = {words: Word[]; redirects: (Word | null)[]; group?: '(' | ')'; piped?: boolean};
 const NULL_DEVICE = /^(?:\/dev\/null|nul|\$null)$/i;
 // Heredoc bodies and PowerShell here-strings are data for the command, not commands.
 // `bodies` collects them for a program that reads its code from stdin (`python - <<EOF`); `expanding`
 // collects those the shell still expands (`<<EOF` unquoted, `@"..."@`), whose substitutions run (ADR-0454).
 function withoutBodies(command: string, bodies?: string[], expanding?: string[]) {
+  // A here-string reaches a program through a pipe (`$py = @'...'@; $py | python -`), so it is a body too.
   const text = command.replace(/@(['"])\r?\n([\s\S]*?)\r?\n\1@/g, (_, quote: string, body: string) => {
+    bodies?.push(body);
     if (quote === '"') expanding?.push(body);
     return "''";
   });
@@ -699,7 +780,11 @@ function segments(text: string): Segment[] {
     if (char === '\\' && text[index + 1] === '\n') { index++; continue; }
     if (char === '\\' && (text[index + 1] === ' ' || text[index + 1] === '\t')) { append(text[++index]); continue; }
     if (/\s/.test(char) && char !== '\n') { finish(); continue; }
-    if (char === '\n' || char === ';' || char === '|' || char === '{' || char === '}') { split(); continue; }
+    if (char === '\n' || char === ';' || char === '|' || char === '{' || char === '}') {
+      split();
+      if (char === '|' && text[index + 1] !== '|' && text[index - 1] !== '|') segment.piped = true;
+      continue;
+    }
     // A subshell: a marker segment opens and closes it, so its `cd` does not leak out.
     if (char === '(' || char === ')') { split(); result.push({words: [], redirects: [], group: char}); continue; }
     if (char === '&') {
@@ -722,7 +807,10 @@ function segments(text: string): Segment[] {
     }
     if (char === '<') {
       finish();
-      while (text[index + 1] === '<') index++;
+      let count = 1;
+      while (text[index + 1] === '<') { index++; count++; }
+      // `< file` and a here-string `<<< "$code"` feed stdin; `<<` is a heredoc, `<(...)` an argument.
+      if (count === 3 || count === 1 && text[index + 1] !== '(') segment.piped = true;
       input = true; continue;
     }
     append(char);
@@ -988,6 +1076,15 @@ function nestedCommand(words: Word[]): string | null | undefined {
   return undefined;
 }
 // Bodies of `$(...)` and backtick substitutions (outside single quotes): commands that run too.
+// Claude Code's PowerShell tool runs PowerShell, where a backtick escapes the next character and never runs
+// a command: `"a`n" + $h + "`n"` read as bash held the command `n" + $h + "` (ADR-0461). Other shell tools
+// keep the bash reading. Set for one hook call by `dialect`.
+let powershell = false;
+function dialect<T>(tool: unknown, run: () => T): T {
+  const before = powershell;
+  powershell = /^powershell$/i.test(String(tool ?? ''));
+  try { return run(); } finally { powershell = before; }
+}
 function substitutions(command: string) {
   const found: string[] = [];
   for (let index = 0; index < command.length; index++) {
@@ -998,7 +1095,7 @@ function substitutions(command: string) {
       for (; at < command.length; at++) { if (command[at] === '(') depth++; else if (command[at] === ')' && --depth === 0) break; }
       found.push(command.slice(index + 2, at)); index = at; continue;
     }
-    if (char === '`') {
+    if (char === '`' && !powershell) {
       const end = command.indexOf('`', index + 1), line = command.indexOf('\n', index + 1);
       if (end > index + 1 && (line < 0 || end < line) && !/^["'nrt0abfv]$/.test(command.slice(index + 1, end))) {
         found.push(command.slice(index + 1, end)); index = end;
@@ -1064,20 +1161,60 @@ const API: [RegExp, Api][] = [
 const METHOD: [RegExp, Api][] = [[/^(?:Save|SaveAs|CopyTo|MoveTo)$/, [0]], [/^(?:Delete|CreateText|AppendText)$/, 'self'],
   [/^(?:write_text|write_bytes|touch|mkdir|unlink|rmdir|symlink_to|hardlink_to)$/, 'self']];
 const PATH_RECEIVER = /\bPath\s*\(\s*\x01(\d+)\x01\s*\)\s*\.\s*$/;
-function codeWrites(code: string, templates: boolean, place: (item: Word | null) => void, run: (command: string) => void) {
+// `argv`: the words after the code on the command line (`python - a.md <<EOF`, `node -e "..." a.md`), which
+// `sys.argv[1]` / `process.argv[1]` name; a test file passed so was refused as configuration (ADR-0461).
+function codeWrites(code: string, templates: boolean, place: (item: Word | null) => void, run: (command: string) => void, argv?: Word[]) {
   const {text, found} = literals(code, templates);
   const literal = (arg: string | undefined) => {
     const match = /^(?:\w+\s*=\s*)?\x01(\d+)\x01$/.exec(arg ?? '');
     return match ? found[Number(match[1])] : null;
   };
+  // undefined: no argv expression; null: one the line does not supply.
+  const fromArgv = (expression: string) => {
+    const index = /^(?:sys|process)\.argv\s*\[\s*(\d+)\s*\]$/.exec(expression.trim())?.[1];
+    return index === undefined || !argv ? undefined : argv[Number(index) - 1] ?? null;
+  };
   // A path given as a plain variable (`open(p, 'w')`, `WriteAllText($f, ...)`) stays a dynamic word with
-  // its name, so the configuration gate can read the line's assignment of it.
+  // its name, so the configuration gate can read the line's assignment of it; a name the code assigns once
+  // from argv is that argument.
   const target = (arg: string | undefined) => {
+    const direct = fromArgv(arg ?? '');
+    if (direct !== undefined) return direct;
     const name = /^(?:\w+\s*=\s*)?(\$?[A-Za-z_]\w*)$/.exec(arg?.trim() ?? '')?.[1];
+    if (name && argv) {
+      const assigned = [...text.matchAll(new RegExp(`(?<![\\w$.])${name.replace(/\$/g, '\\$')}\\s*=(?!=)\\s*([^;\\n]*)`, 'g'))];
+      const value = assigned.length === 1 ? fromArgv(assigned[0][1]) : undefined;
+      if (value !== undefined) return value;
+    }
     return literal(arg) ?? (name ? {text: name, dynamic: true} : null);
   };
+  // A function's parameter (`def edit(p, pairs): open(p, 'w')`) holds what its calls pass: literal
+  // arguments at every direct call are the paths written (a test file was refused as configuration because
+  // the replaced text named `.orkestra/state`). A name two functions take, a call passing anything else, or
+  // no direct call keeps the name.
+  const params = new Map<string, {fn: string; index: number} | null>();
+  for (const match of text.matchAll(/\b(?:def|function)\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)|\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:\(([^)]*)\)|([A-Za-z_$][\w$]*))\s*=>/g))
+    (match[2] ?? match[4] ?? match[5]).split(',').forEach((item, index) => {
+      const name = /^\s*([A-Za-z_$][\w$]*)/.exec(item)?.[1];
+      if (name) params.set(name, params.has(name) ? null : {fn: match[1] ?? match[3], index});
+    });
+  // A loop name over an argv slice (`for p in sys.argv[1:]:`) is each of those words; a name the code
+  // also assigns or loops over twice keeps the name.
+  const loops = new Map<string, Word[] | null>();
+  if (argv) for (const match of text.matchAll(/\bfor\s+([A-Za-z_]\w*)\s+in\s+sys\.argv\s*\[\s*(\d+)\s*:\s*\]\s*:/g))
+    loops.set(match[1], loops.has(match[1]) || new RegExp(`(?<![\\w.])${match[1]}\\s*=(?!=)`).test(text) ? null : argv.slice(Math.max(0, Number(match[2]) - 1)));
+  const put = (arg: string | undefined) => {
+    const each = loops.get(/^\s*([A-Za-z_]\w*)\s*$/.exec(arg ?? '')?.[1] ?? '');
+    if (each) { for (const item of each) place(item); return; }
+    const word = target(arg), param = word?.dynamic ? params.get(word.text) : undefined;
+    const calls = param ? [...text.matchAll(new RegExp(`(?<![\\w$.])${param.fn.replace(/\$/g, '\\$')}\\s*\\(`, 'g'))]
+      .filter(call => !/\b(?:def|function)\s+$/.test(text.slice(0, call.index))) : [];
+    const values = calls.map(call => literal(callArgs(text, call.index + call[0].length - 1)[param!.index]));
+    if (!calls.length || values.some(value => !value)) place(word);
+    else for (const value of values) place(value);
+  };
   const words = (arg: string | undefined) => {
-    const list = /^\[([^\]]*)\]$/.exec(arg ?? '')?.[1].split(',').map(item => literal(item.trim()));
+    const list =/^\[([^\]]*)\]$/.exec(arg ?? '')?.[1].split(',').map(item => literal(item.trim()));
     return list && list.length && list.every(item => item && !item.dynamic) ? list.map(item => "'" + item!.text.replaceAll("'", "'\\''") + "'") : null;
   };
   for (const match of text.matchAll(/(\[[\w.]+\]::\w+|[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\(/g)) {
@@ -1104,15 +1241,15 @@ function codeWrites(code: string, templates: boolean, place: (item: Word | null)
     if (api === 'open') {
       // Python/Ruby/Node `open(path, mode)`, Perl `open(FH, '>', path)` and `open(FH, '>path')`.
       const mode = literal(args.find((arg, index) => index === 1 || /^mode\s*=/.test(arg)) && (args.find(arg => /^mode\s*=/.test(arg)) ?? args[1]));
-      if (args.length >= 3 && mode && /^\+?[<>]/.test(mode.text)) { if (/[>+]/.test(mode.text)) place(target(args[2])); continue; }
+      if (args.length >= 3 && mode && /^\+?[<>]/.test(mode.text)) { if (/[>+]/.test(mode.text)) put(args[2]); continue; }
       const inline = mode && /^\s*(\+?>{1,2}|\+<)\s*(.+)$/.exec(mode.text);
       if (inline) { place({text: inline[2], dynamic: mode!.dynamic}); continue; }
       if (args.length < 2 && !args.some(arg => /^mode\s*=/.test(arg))) continue;
       if (!mode || mode.dynamic) { place(null); continue; }
-      if (/[wax+]/.test(mode.text)) place(target(args[0]));
+      if (/[wax+]/.test(mode.text)) put(args[0]);
       continue;
     }
-    for (const index of api) place(target(args[index]));
+    for (const index of api) put(args[index]);
   }
 }
 // Interpreters and the switch that hands them inline code; a shell or interpreter without a program
@@ -1147,7 +1284,9 @@ export function shellTargets(command: string, cwd: string, start: string | null 
     authored.push(item.dynamic || (!isAbsolute(text) && directory === null) ? item.text : resolve(directory ?? cwd, text));
   };
   // A script the shell runs or sources is read like the command line; one that cannot be read is unresolved.
-  const script = (file: Word | undefined) => {
+  // A PowerShell script's named parameters hold the caller's arguments: `& s.ps1 -path "$d\o.yaml"` writes
+  // there, not to the default its `param()` names (the scratch copy was refused as configuration, ADR-0461).
+  const script = (file: Word | undefined, args: Word[] = []) => {
     if (!file || file.dynamic || directory === null && !isAbsolute(drivePath(file.text))) { place(null); return; }
     let text: string;
     try {
@@ -1155,7 +1294,26 @@ export function shellTargets(command: string, cwd: string, start: string | null 
       if (statSync(path).size > MAX_SCRIPT) { place(null); return; }
       text = readFileSync(path, 'utf8');
     } catch { place(null); return; }
-    nest(text);
+    const given = new Map<string, string>();
+    if (/\.ps1$/i.test(file.text)) {
+      for (let index = 0; index + 1 < args.length; index++)
+        if (!args[index].dynamic && /^-[A-Za-z_]\w*$/.test(args[index].text) && !/^-/.test(args[index + 1].text))
+          given.set(args[index].text.slice(1).toLowerCase(), args[++index].text);
+      // A parameter the caller leaves out holds its default: `$path = (Join-Path $env:USERPROFILE '.orkestra\config\x.yaml')`.
+      for (const match of text.matchAll(/\$([A-Za-z_]\w*)\s*=\s*\(?\s*Join-Path\s+(\$[\w:]+|'[^']*'|"[^"$]*")\s+('[^']*'|"[^"$]*")/gi))
+        if (!given.has(match[1].toLowerCase())) given.set(match[1].toLowerCase(), match[2].replace(/^['"]|['"]$/g, '') + '\\' + match[3].slice(1, -1));
+    }
+    if (!given.size || depth >= MAX_DEPTH) { nest(text); return; }
+    const inner = shellTargets(text, cwd, directory, depth + 1, authored);
+    if (!inner) return;
+    const values = bindings(text);
+    for (const [name, value] of given) values.set(name, value);
+    // Names the script binds are replaced; any other stays for the caller's line to resolve.
+    const bind = (item: string, round = 0): string => round > 4 ? item : item.replace(/\$\{?([A-Za-z_]\w*)\}?/g, (whole, name: string) => {
+      const value = values.get(name.toLowerCase());
+      return typeof value === 'string' ? bind(value, round + 1) : whole;
+    });
+    merge({...inner, open: inner.open.map(item => ({...item, text: item.text === null ? null : bind(item.text)}))});
   };
   const moved = (words: Word[]) => {
     const {named, positional} = powershellArgs(words.filter(item => !/^\/d$/i.test(item.text)));
@@ -1198,14 +1356,14 @@ export function shellTargets(command: string, cwd: string, start: string | null 
     const start = commandStart(segment.words), words = start.fed ? segment.words : start.words, head = words[0]?.text.toLowerCase();
     const program = head?.replace(/^.*[\\/]/, '').replace(/\.exe$/, '') ?? '';
     // Only switches after the program: it reads its program from stdin.
-    const fromStdin = () => words.slice(1).every(item => !item.dynamic && item.text.startsWith('-'));
+    const fromStdin = () => readsStdin(words);
     if (head === 'cd' || head === 'chdir' || head === 'set-location' || head === 'sl') directory = moved(words.slice(1));
     else if (head === 'pushd' || head === 'push-location') {
       if (words.length > 1) { stack.push(directory); directory = moved(words.slice(1)); }
       else if (stack.length) { const top = stack.pop()!; stack.push(directory); directory = top; }
     } else if (head === 'popd' || head === 'pop-location') { if (stack.length) directory = stack.pop()!; }
     else if (head === 'source' || head === '.') script(words[1]);
-    else if (head && /\.(?:sh|ps1)$/.test(head) && !words[0].dynamic) script(words[0]);
+    else if (head && /\.(?:sh|ps1)$/.test(head) && !words[0].dynamic) script(words[0], words.slice(1));
     else if (INTERPRETER.test(program)) {
       const flag = ({python: /^-c$/, py: /^-c$/, pypy: /^-c$/, node: /^(?:-e|-p|--eval|--print)$/, bun: /^(?:-e|-p|--eval|--print)$/,
         deno: /^eval$/, ruby: /^-e$/, perl: /^-[A-Za-z]*[eE]$/, php: /^-r$/} as Record<string, RegExp>)[program.replace(/[\d.]+$/, '')];
@@ -1217,8 +1375,15 @@ export function shellTargets(command: string, cwd: string, start: string | null 
         // substitution or a backtick leaves the code unknown.
         const code = words[at + 1];
         if (!code || code.dynamic && (/\$\(/.test(code.text) || command.includes('`') || literals(code.text, templates).text.includes('$'))) place(null);
-        else codeWrites(code.text, templates, code.dynamic ? item => own(item?.text.includes('$') ? {...item, dynamic: true} : item) : own, nest);
-      } else if (fromStdin()) for (const body of bodies) codeWrites(body, templates, own, nest);
+        else codeWrites(code.text, templates, code.dynamic ? item => own(item?.text.includes('$') ? {...item, dynamic: true} : item) : own, nest, words.slice(at + 2));
+      } else if (fromStdin()) {
+        // Code from a pipe or file with no body on the line to read cannot be placed (`echo "..." | python -`).
+        if (segment.piped && !bodies.length) place(null);
+        // Python's `sys.argv[1]` is the first word after `-`; Node's stdin argv is left unread.
+        const dash = words.findIndex((item, index) => index > 0 && !item.dynamic && item.text === '-');
+        const argv = templates ? undefined : dash > 0 ? words.slice(dash + 1) : [];
+        for (const body of bodies) codeWrites(body, templates, own, nest, argv);
+      }
       for (const item of writerTargets(words) ?? []) (author(words) ? own : place)(item);
     } else {
       const nested = nestedCommand(words);
@@ -1229,7 +1394,10 @@ export function shellTargets(command: string, cwd: string, start: string | null 
           ? words[words.findIndex(item => /^-f(?:ile)?$/i.test(item.text)) + 1]
           : words.slice(1).find(item => item.dynamic || !item.text.startsWith('-'));
         if (file && file !== words[0]) script(file);
-        else if (fromStdin()) for (const body of bodies) nest(body);
+        else if (fromStdin()) {
+          if (segment.piped && !bodies.length) place(null);
+          for (const body of bodies) nest(body);
+        }
       }
       else if (head === 'git' && /^(?:apply|am)$/i.test(words[1]?.text ?? '')) applied(words.slice(2));
       else for (const item of writerTargets(words) ?? []) (author(words) ? own : place)(item);
@@ -1238,15 +1406,24 @@ export function shellTargets(command: string, cwd: string, start: string | null 
   }
   return write ? {targets: [...new Set(targets)], unresolved, open} : null;
 }
+// A shell or interpreter reads its program from stdin when no program argument follows its switches, or
+// when that argument is `-` (`python - <path> <<EOF` hands the body its arguments; the body went unread).
+function readsStdin(words: Word[]) {
+  const first = words.slice(1).find(item => item.dynamic || !item.text.startsWith('-') || item.text === '-');
+  return !first || !first.dynamic && first.text === '-';
+}
 // Commands a shell line runs, as word lists: separators, wrappers (`sudo`, `env`, `VAR=x`), nested
 // shells (`bash -c`, `pwsh -Command`, `cmd /c`), substitutions and heredoc bodies a shell reads. The
 // arguments of any other program are data. Inline interpreter code, an encoded PowerShell command and
 // text past the nesting limit cannot be split into commands; they come back whole in `code` and the
 // caller reads them conservatively.
-function invoked(command: string, depth = 0): {runs: Word[][]; code: string[]} {
-  const runs: Word[][] = [], code: string[] = [];
-  if (depth > MAX_DEPTH) return {runs, code: [command]};
-  const merge = (inner: {runs: Word[][]; code: string[]}) => { runs.push(...inner.runs); code.push(...inner.code); };
+// `programs`: the part of `code` an interpreter runs (`python -c`, `node -e`, `python - <<EOF`).
+function invoked(command: string, depth = 0): {runs: Word[][]; code: string[]; programs: string[]} {
+  const runs: Word[][] = [], code: string[] = [], programs: string[] = [];
+  if (depth > MAX_DEPTH) return {runs, code: [command], programs};
+  const merge = (inner: {runs: Word[][]; code: string[]; programs: string[]}) => {
+    runs.push(...inner.runs); code.push(...inner.code); programs.push(...inner.programs);
+  };
   // A quoted heredoc body is text: a backticked command in a note it writes runs nothing (ADR-0454).
   const bodies: string[] = [], expanding: string[] = [], text = withoutBodies(command, bodies, expanding);
   for (const inner of substitutions([text, ...expanding].join('\n'))) merge(invoked(inner, depth + 1));
@@ -1266,16 +1443,19 @@ function invoked(command: string, depth = 0): {runs: Word[][]; code: string[]} {
     }
     if (nested !== undefined) { merge(invoked(nested, depth + 1)); continue; }
     const program = words[0].text.toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '');
-    const fromStdin = words.slice(1).every(item => !item.dynamic && item.text.startsWith('-'));
+    const fromStdin = readsStdin(words);
+    // A program fed through a pipe or a file with no body on the line is unknown: the line is its code.
+    const unread = fromStdin && segment.piped && !bodies.length && (SHELLS.test(program) || INTERPRETER.test(program));
+    if (unread) code.push(text);
     if (SHELLS.test(program) && fromStdin) { for (const body of bodies) merge(invoked(body, depth + 1)); continue; }
     if (INTERPRETER.test(program)) {
       const inline = words.findIndex((item, index) => index > 0 && CODE_SWITCH.test(item.text));
-      if (inline > 0) code.push(words.slice(inline + 1).map(w => w.text).join(' '));
-      else if (fromStdin) code.push(...bodies);
+      const program = inline > 0 ? [words.slice(inline + 1).map(w => w.text).join(' ')] : fromStdin ? bodies : [];
+      code.push(...program); programs.push(...program);
     }
     runs.push(words);
   }
-  return {runs, code};
+  return {runs, code, programs};
 }
 // `git [-C dir] [-c key=value] [--git-dir=..] push ...` → 'push'.
 function gitIndex(words: Word[]) {
@@ -1489,6 +1669,9 @@ export type Context = {profile: Bag; task: Bag | null; workspace: string; root?:
 // finding is no work either (ADR-0365 S3).
 const PAUSED_CLI = /^\s*(?:node\s+\S*cli\.mts|orkestra)\s+(status|metrics|cancel|resume|finding)\b[^;&|`<>\r\n]*$/i;
 export function gate(event: HookEvent, context: Context): Outcome {
+  return dialect(event.name, () => decide(event, context));
+}
+function decide(event: HookEvent, context: Context): Outcome {
   const language = context.profile.policy?.language;
   const deny = (key: string, arg = ''): Outcome => ({decision:'deny', reason:message(language, key, arg)});
   const sql = event.tool === 'mcp' ? pick(event.args, ['sql','query','statement']) : undefined;
@@ -2348,6 +2531,9 @@ export type Options = {root?: string; env?: Bag; launch?: Launch; window?: numbe
   // ADR-0374: opens the successor of an interactive chat; the entry points pass the real one, tests a stub.
   open?: Open};
 export function handle(platform: string, eventName: string, raw: Bag, options: Options = {}): Outcome {
+  return dialect(raw.tool_name, () => handleCall(platform, eventName, raw, options));
+}
+function handleCall(platform: string, eventName: string, raw: Bag, options: Options): Outcome {
   // The sync repository (ADR-0397) is pulled when a session starts, so its first prompt reads fresh rules.
   if (PHASES[eventName] === 'start' && raw.source !== 'compact') pullInBackground(options.root ?? rootPath(), options.now);
   let outcome = handleEvent(platform, eventName, raw, options);
