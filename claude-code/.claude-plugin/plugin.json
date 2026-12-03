@@ -1,6 +1,6 @@
 {
   "name": "orkestra",
-  "version": "1.1.0+8433c0e8ab6b",
+  "version": "1.1.0+727d8671a430",
   "description": "Orkestra yerel görev girişi ve çevrimdışı kılavuzlar",
   "dependencies": [
     "orkestra-devir"

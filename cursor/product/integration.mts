@@ -170,15 +170,25 @@ export function mergeBranch(tree: string, target: string, lockedBy: (tree: strin
 // checked out move to refs/arsiv/birlesti/<branch> (ADR-0427): the commit stays reachable, the branch
 // list shows only open work. A session's branch stays while its work tree lives; it goes at a later
 // turn end, once the app has archived the session and removed the tree. Unmerged branches are kept.
+// Contained means the tip is in the target, or its changes reached the target under other commit ids
+// (ADR-0459): every commit has an equal patch there (rebase, cherry-pick; later edits on the target do
+// not matter), or merging the branch into the target changes no file (squash).
 export function archiveMerged(tree: string, target: string): {archived: string[]; failed: string[]} {
-  const merged = run(tree, ['for-each-ref', '--merged=refs/heads/' + target, '--format=%(objectname) %(refname)', 'refs/heads/claude/']);
+  const heads = run(tree, ['for-each-ref', '--format=%(objectname) %(refname)', 'refs/heads/claude/']);
   const list = run(tree, ['worktree', 'list', '--porcelain']);
+  const targetTree = run(tree, ['rev-parse', 'refs/heads/' + target + '^{tree}']);
   const archived: string[] = [], failed: string[] = [];
-  if (!merged.ok || !list.ok) return {archived, failed: [merged.ok ? 'git worktree list' : 'git for-each-ref']};
+  if (!heads.ok || !list.ok || !targetTree.ok)
+    return {archived, failed: [!heads.ok ? 'git for-each-ref' : !list.ok ? 'git worktree list' : target + ' dalı yok']};
   const held = new Set(list.out.split('\n').filter(line => line.startsWith('branch ')).map(line => line.slice(7).trim()));
-  for (const line of merged.out.split('\n').filter(Boolean)) {
+  const ancestor = ancestorIn(tree), targetRef = 'refs/heads/' + target;
+  const picked = (tip: string) => { const cherry = run(tree, ['cherry', targetRef, tip]);
+    return cherry.ok && !cherry.out.split('\n').some(line => line.startsWith('+')); };
+  const contained = (tip: string) => ancestor(tip, targetRef) || picked(tip)
+    || run(tree, ['merge-tree', '--write-tree', '--no-messages', targetRef, tip]).out.split('\n')[0] === targetTree.out;
+  for (const line of heads.out.split('\n').filter(Boolean)) {
     const [tip, ref] = line.split(' ');
-    if (held.has(ref)) continue;
+    if (held.has(ref) || !contained(tip)) continue;
     const name = ref.slice('refs/heads/'.length);
     const moved = run(tree, ['update-ref', '-m', 'orkestra: merged into ' + target, 'refs/arsiv/birlesti/' + name, tip, ''])
       .ok && run(tree, ['update-ref', '-d', ref, tip]).ok;
