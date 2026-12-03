@@ -227,6 +227,32 @@ export function servers(transcript: string | undefined) {
     if (!match[1].startsWith('ccd_')) found.add(match[1]);
   return [...found].slice(0, 20);
 }
+// ADR-0452: background agents the chat started whose task-notification has not come; they go on after an
+// in-place handoff and report to the successor, which must not start them again.
+export function runningAgents(transcript: string | undefined) {
+  if (!transcript || !existsSync(transcript)) return [];
+  const launched = new Map<string, string>(), running = new Map<string, string>();
+  for (const line of readFileSync(transcript, 'utf8').split('\n')) {
+    if (!line.includes('"Agent"') && !line.includes('agentId') && !line.includes('task-notification')) continue;
+    let entry: Bag;
+    try { entry = JSON.parse(line); } catch { continue; }
+    if (entry.isSidechain) continue;
+    const content = entry.message?.content;
+    const parts: Bag[] = Array.isArray(content) ? content : [{type: 'text', text: String(content ?? '')}];
+    for (const part of parts) {
+      if (part?.type === 'tool_use' && part.name === 'Agent' && part.input?.run_in_background) launched.set(part.id, clip(String(part.input.description ?? 'agent'), 120));
+      if (part?.type === 'tool_result' && launched.has(part.tool_use_id)) {
+        const text = Array.isArray(part.content) ? part.content.map((item: Bag) => item?.text ?? '').join('\n') : String(part.content ?? '');
+        const id = /agentId: ([\w-]+)/.exec(text)?.[1];
+        if (id) running.set(id, launched.get(part.tool_use_id)!);
+      }
+      const text = part?.type === 'text' ? String(part.text ?? '') : '';
+      for (const match of text.matchAll(/<task-id>([\w-]+)<\/task-id>[\s\S]*?<status>(\w+)<\/status>/g))
+        if (match[2] !== 'running') running.delete(match[1]);
+    }
+  }
+  return [...running].slice(-20).map(([id, description]) => `- ${description} (agentId ${id})`);
+}
 // Where the work stands in git, read without a model (ADR-0434).
 function where(workspace: string) {
   const run = (args: string[]) => spawnSync('git', args, {cwd: workspace, encoding: 'utf8', windowsHide: true, timeout: 10000});
@@ -339,12 +365,14 @@ export function handoffDocument(input: {task: Bag | null; archive: string; trans
     : input.commit?.state === 'failed' ? ['- handoff commit failed: ' + input.commit.error] : [];
   const git = where(input.workspace);
   const used = servers(input.transcript);
+  const agents = runningAgents(input.transcript);
   const carried = input.state && input.previous ? carry(input.previous, input.state) : [];
   const state = input.state ? ['', STATE_HEADING + ' (written by the previous chat)', input.state.replace(/^## /gm, '### '), ...carried]
     : input.previous ? ['', STATE_HEADING + ' (from the handoff before; the previous chat wrote none)', input.previous.replace(/^## /gm, '### ')] : [];
   const shown = unseen ? ['', '## Last answer of the previous chat (the user has not read it; repeat it verbatim first)', clip(unseen, UNSEEN_CHARS)] : [];
   const environment = ['', '## Where the work is', '- folder: ' + input.workspace, ...(git.branch ? ['- branch: ' + git.branch] : []),
-    ...(git.commits.length ? ['- last commits: ' + git.commits.join(' | ')] : []), ...(used.length ? ['- MCP servers used: ' + used.join(', ')] : [])];
+    ...(git.commits.length ? ['- last commits: ' + git.commits.join(' | ')] : []), ...(used.length ? ['- MCP servers used: ' + used.join(', ')] : []),
+    ...(agents.length ? ['', '## Background agents still running (their results arrive here as task-notifications; do not start them again)', ...agents] : [])];
   const tree = ['', '## Files', ...commit, ...(files.status.length ? files.status.map(line => '- ' + line) : ['- working tree clean'])];
   const requests = [...(before.length ? ['', '## Requests from earlier chats (verbatim; still apply)', ...before.map(([number, text]) => `### ${number}\n${text}`)] : []),
     '', '## User requests (verbatim)',
