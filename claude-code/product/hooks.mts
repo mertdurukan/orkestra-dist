@@ -1591,7 +1591,8 @@ function lastContext(path: string, offset: number) {
 function windUp(platform: string, eventName: string, raw: Bag, options: Options): string | null {
   if (platform !== 'claude-code' || (PHASES[eventName] !== 'post' && PHASES[eventName] !== 'failed')) return null;
   const root = options.root ?? rootPath(), env = options.env ?? process.env, event = normalize(platform, eventName, raw);
-  if (!event.transcript || !existsSync(event.transcript)) return null;
+  // ADR-0451: a subagent's call is not the chat's turn; the wind-up note would reach the subagent.
+  if (event.agent || !event.transcript || !existsSync(event.transcript)) return null;
   const file = stateFile(root, event), state = readState(file);
   if (state.handoff || state.stay) return null;
   const read = lastContext(event.transcript, Math.max(state.live ?? 0, state.offset));
@@ -2527,8 +2528,9 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       }).slice(-20);
     }
     if (event.phase === 'pre') {
-      // A handed-off chat runs no tool: one runner per task (C11).
-      if (state.handoff) {
+      // A handed-off chat runs no tool: one runner per task (C11). ADR-0451: the chat's background
+      // agents (agent_id) are not the chat: they finish and their results reach the successor.
+      if (state.handoff && !event.agent) {
         const record = readRecord(recordDirectories(root, platform, store), state.handoff);
         if (record?.old_session === 'archived') {
           // The desktop mod's successor calls pass through this gate too ($.mcp.call runs PreToolUse):
@@ -2539,7 +2541,7 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       }
       // ADR-0417: past the ceiling the turn has GRACE calls to wind up. The desktop mod's own calls
       // (mcp__ccd_*, $.mcp.call runs PreToolUse) neither count nor stop.
-      if (state.wrap !== undefined && !/^mcp__ccd_/.test(event.name)) {
+      if (state.wrap !== undefined && !event.agent && !/^mcp__ccd_/.test(event.name)) {
         state.wrap += 1;
         if (state.summary) return {decision:'deny', reason:message('en', 'handoff_state')};
         if (state.wrap > GRACE) return {decision:'deny', reason:message('en', 'wrap_deny', Math.round((state.context ?? 0) / 1000) + 'k tokens')};
