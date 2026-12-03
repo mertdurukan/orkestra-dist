@@ -97,10 +97,10 @@ export function requestDesktop(input: OpenInput) {
   return file;
 }
 
-// The request is read only by the orkestra-devir mod. Before ADR-0439 made it a dependency of
+// The request is read only by the orkestra-devir mod. Before ADR-0457 made it a dependency of
 // `orkestra@orkestra`, a request without the mod sat unread while the user was told the chat goes on
 // (report 01.12.2026, Orkestra 1.1.0); a mod removed or disabled by hand does the same. So the hook
-// checks Claude Code's own plugin records before it writes one (ADR-0439).
+// checks Claude Code's own plugin records before it writes one (ADR-0457).
 // installed_plugins.json lists the installs; enabledPlugins in user < project < local settings turns
 // them on or off (unset counts as on, as `claude plugin list` shows it).
 export const DESKTOP_MOD = 'orkestra-devir';

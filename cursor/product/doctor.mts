@@ -270,7 +270,7 @@ export function doctor(root: string, options: Options = {}) {
       const c = claudeHook(options.packages ?? join((own && legacyRoot()) || root, 'packages'), cwd, claudeDir, options.core ?? coreStamp(HERE) ?? '',
         update.stamp ? coreStamp(join(runtime, 'versions', update.stamp)) : '');
       add('hook:claude', c.status, c.detail);
-      // The desktop app's handoff needs the orkestra-devir mod; an install older than ADR-0439 lacks it.
+      // The desktop app's handoff needs the orkestra-devir mod; an install older than ADR-0457 lacks it.
       if ('plugin' in c) {
         const mod = desktopMod(cwd, claudeDir);
         add('devir:claude-masaustu', mod.state === 'ready' ? 'ok' : 'warn', mod.state === 'ready' ? `${mod.key} kurulu`

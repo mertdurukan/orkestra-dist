@@ -33,3 +33,10 @@ export function missingGaps(root: string): string[] {
     .filter(n => !/^\*\*Açtığı boşluklar:\*\*(?:[ \t]+\S.*|[ \t]*\n+[ \t]*- \S.*)$/m.test(readFileSync(join(dir, n), 'utf8')))
     .map(n => n.match(/^ADR-\d+/)![0]);
 }
+
+// One number, one ADR: ADR-0439 was taken by two records written the same day (1d02560, 2f490d2), so a
+// citation could not say which decision it meant (ADR-0457 renumbered the second).
+export function duplicateNumbers(root: string): string[] {
+  const ids = readdirSync(join(root, 'docs', 'adr')).filter(n => /^ADR-\d+.*\.md$/.test(n)).map(n => n.match(/^ADR-\d+/)![0]).sort();
+  return [...new Set(ids.filter((id, i) => ids[i - 1] === id))];
+}
