@@ -801,7 +801,9 @@ export const register: Register = on => {
       row.push(part)
     })
     buttons.forEach(button => { row.push(h(Text, {}, ' '), button) })
-    if (week) row.push(...(row.length ? [sep()] : []), week)
-    return h(Box, { flexDirection: 'row' }, ...row) as ReturnType<typeof next> extends Promise<infer R> ? R : never
+    const line = h(Box, { flexDirection: 'row' }, ...row)
+    // The band spans the width so the weekly use sits flush against its right edge.
+    const view = week ? h(Box, { flexDirection: 'row', width: '100%', justifyContent: 'space-between' }, line, week) : line
+    return view as ReturnType<typeof next> extends Promise<infer R> ? R : never
   })
 }

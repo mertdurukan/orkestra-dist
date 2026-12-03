@@ -190,6 +190,10 @@ for (const surface of ['terminal', 'desktop'] as const) {
     const on_ = await texts($, surface)
     expect(on_.line).toContain('Bağlam %42')
     expect(on_.line.trimEnd().endsWith('Haftalık %14')).toBe(true)
+    // Flush right: the band spans the width and pushes the weekly use to its far end.
+    const [outer] = await on_.ui.findAll({ type: 'Box' })
+    expect(outer.props.width).toBe('100%')
+    expect(outer.props.justifyContent).toBe('space-between')
     await on_.ui.unmount()
   })
 
