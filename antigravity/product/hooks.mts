@@ -39,7 +39,7 @@ export type HookEvent = {
   model?: string; step?: number; message?: string;
   // Claude Code PostToolUse: a shell command's standard output (ADR-0409).
   output?: string;
-  // Claude Code: the tool call's id; a shell command sent to the background gets a task id (ADR-0464).
+  // Claude Code: the tool call's id; a shell command sent to the background gets a task id (ADR-0465).
   toolUseId?: string; backgroundId?: string;
   // Claude Code: the calling agent's effort level and, inside a subagent, its id (ADR-0403).
   effort?: string; agent?: string;
@@ -49,7 +49,7 @@ export type HookEvent = {
   tokens?: number; window?: number; usage?: {input: number; read: number; write: number; output: number};
 };
 // notice: a line for the user only (Claude Code `systemMessage`); it adds nothing to the model's context.
-// input: the tool's arguments replaced before it runs (Claude Code `updatedInput`, ADR-0464).
+// input: the tool's arguments replaced before it runs (Claude Code `updatedInput`, ADR-0465).
 export type Outcome = {decision?: 'allow'|'deny'|'ask'; block?: boolean; reason?: string; context?: string; notice?: string; input?: Bag};
 
 const PHASES: Record<string, Phase> = {
@@ -2134,7 +2134,7 @@ export function lockedBy(root: string, tree: string, holder: string, now = Date.
   return withLocks(root, db => liveIn(db, lockKey(tree), holder, now), null as string | null, now);
 }
 
-// ---- long commands in the background (ADR-0464) ---------------------------------------------------
+// ---- long commands in the background (ADR-0465) ---------------------------------------------------
 // A Claude Code shell call starts its clock here; one whose run here took LONG_MS or more (median of the
 // last runs) goes to the background with a note. The main chat only: a subagent is itself the parallel work.
 function backgrounded(root: string, project: string, event: HookEvent, state: HookState, now: number): Outcome | null {
@@ -2168,7 +2168,7 @@ function shellEnded(root: string, project: string, event: HookEvent, state: Hook
 function integrateTurn(root: string, found: {project: string} | null, holder: string, event: HookEvent, task: Bag | null,
   state: HookState, store: Store | null, now: number): Outcome | null {
   if (!found || state.handoff || task?.phase === 'analysis') return null;
-  // ADR-0464: a background command (a test, a build) is still running; its result decides the work.
+  // ADR-0465: a background command (a test, a build) is still running; its result decides the work.
   if (state.background?.some(item => item.until > now)) return null;
   let policy: Bag;
   try { policy = loadProfile(root, found.project).policy; } catch { return null; }
@@ -2382,7 +2382,7 @@ type HookState = {question: boolean; approved: boolean; settings: boolean; promp
   // The session's notes (rules, task, scope, environments, memory, handoff) wait until delivered; the
   // turn's notes (tree change, diagnosis, question) last one turn.
   carry?: string; carryTurn?: string;
-  // ADR-0464: start of each running shell call; background tasks not yet reported finished, each with
+  // ADR-0465: start of each running shell call; background tasks not yet reported finished, each with
   // a time after which it no longer holds the turn-end integration.
   shellAt?: Record<string, number>; background?: {id: string; until: number}[]};
 const EMPTY: HookState = {question:false, approved:false, settings:false, prompt:null, promptText:null, offset:0, seen:[], failures:{}, pending:[],
@@ -2424,7 +2424,7 @@ export function render(platform: string, event: string, outcome: Outcome): strin
     if (phase === 'pre' && outcome.decision === 'ask')
       return JSON.stringify({hookSpecificOutput:{hookEventName:'PreToolUse', permissionDecision:'ask',
         permissionDecisionReason:outcome.reason}});
-    // ADR-0464: no permission decision, so the call still meets the user's permission rules.
+    // ADR-0465: no permission decision, so the call still meets the user's permission rules.
     if (phase === 'pre' && (outcome.input || outcome.context))
       return JSON.stringify({...(outcome.notice ? {systemMessage:outcome.notice} : {}), hookSpecificOutput:{hookEventName:'PreToolUse',
         ...(outcome.input ? {updatedInput:outcome.input} : {}), ...(outcome.context ? {additionalContext:outcome.context} : {})}});

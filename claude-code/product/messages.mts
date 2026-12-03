@@ -66,7 +66,7 @@ export const MESSAGES: Record<string, Record<string, Text>> = {
       + (c.agent ? 'report this to the main agent.' : 'tell the user to lower it (/effort ' + c.ceiling + ').'); },
     subagent_model_denied: arg => { const c = JSON.parse(arg); return 'Subagent model: ' + c.model + ' is not allowed in this project; omit `model` or use one of: ' + c.allowed.join(', ') + '.'; },
     subagent_effort_denied: arg => { const c = JSON.parse(arg); return 'Subagent effort: ' + c.effort + ' is above this project\'s ceiling (' + c.ceiling + '); omit `effort` or use ' + c.ceiling + ' or lower.'; },
-    // ADR-0464: arg is the command's median run time here, in seconds.
+    // ADR-0465: arg is the command's median run time here, in seconds.
     background: arg => 'Orkestra moved this command to the background: it took about ' + arg + ' s here before. Meanwhile do the steps that do not need its result. Do not poll, sleep on, read the output of, or re-run it: when nothing else is left, end your reply; the result arrives as a notification and you continue then. Commit, merge or push only after its result.',
     loop: arg => 'Loop guard: `' + arg + '` failed with the same exit code and nothing changed since; diagnose or change the code first.',
     paused: arg => 'Task paused (' + arg + '): stop and report to the user; the task continues only by resume after the user says "approve" or "devam" in this turn.',

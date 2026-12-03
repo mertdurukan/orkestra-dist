@@ -1,4 +1,4 @@
-// Long shell commands run in the background (ADR-0464). Claude Code runs a shell command in the
+// Long shell commands run in the background (ADR-0465). Claude Code runs a shell command in the
 // foreground unless the model asks otherwise; a week of transcripts (26.11–03.12.2026) held 474
 // foreground test runs of 60 s or more (26,7 h), the model idle through each. A command whose measured
 // run time in this project reached LONG_MS goes to the background, so the model does the steps that do
