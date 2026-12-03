@@ -752,11 +752,14 @@ function powershellArgs(words: Word[]) {
 // Targets a single command writes, as words; `null` in the list marks a missing target.
 // Words before the command itself: shell keywords, wrappers that run the next word, their switches.
 const PREFIX = new Set(['then','do','else','elif','if','while','until','!','time','exec','command','builtin','nohup','env','sudo','doas','nice','ionice','stdbuf','timeout']);
-function writerTargets(words: Word[]): (Word | null)[] | null {
+// The command a segment runs, for every reader of a segment (ADR-0458): before, only writerTargets skipped
+// these words, so `do python -c "open(...,'w')"` and `sudo node -e ...` hid their code from the
+// configuration gate. `fed`: xargs runs the command with words from its input.
+function commandStart(words: Word[]): {words: Word[]; fed: boolean} {
   let fed = false;
   for (;;) {
     const first = words[0];
-    if (!first) return null;
+    if (!first) break;
     // `VAR=x cmd` (bash) and `$x = cmd` (PowerShell) assign; the command follows.
     if (!first.dynamic && /^\w+=/.test(first.text)) { words = words.slice(1); continue; }
     if (/^\$[\w:]+$/.test(first.text) && words[1]?.text === '=') { words = words.slice(2); continue; }
@@ -775,7 +778,12 @@ function writerTargets(words: Word[]): (Word | null)[] | null {
     }
     break;
   }
-  if (words[0].dynamic) return null;
+  return {words, fed};
+}
+function writerTargets(words: Word[]): (Word | null)[] | null {
+  const start = commandStart(words), fed = start.fed;
+  words = start.words;
+  if (!words[0] || words[0].dynamic) return null;
   // xargs hands the writer targets from its input: they cannot be placed.
   if (fed) { const found = writerTargets(words); return found && found.map(() => null); }
   const head = words[0].text.toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '');
@@ -1186,7 +1194,8 @@ export function shellTargets(command: string, cwd: string, start: string | null 
   for (const segment of segments(text)) {
     if (segment.group === '(') { frames.push({directory, stack: [...stack]}); continue; }
     if (segment.group === ')') { const frame = frames.pop(); if (frame) ({directory, stack} = frame); continue; }
-    const words = segment.words, head = words[0]?.text.toLowerCase();
+    // xargs keeps its own words: writerTargets reads its input as unknown targets.
+    const start = commandStart(segment.words), words = start.fed ? segment.words : start.words, head = words[0]?.text.toLowerCase();
     const program = head?.replace(/^.*[\\/]/, '').replace(/\.exe$/, '') ?? '';
     // Only switches after the program: it reads its program from stdin.
     const fromStdin = () => words.slice(1).every(item => !item.dynamic && item.text.startsWith('-'));
@@ -1243,17 +1252,7 @@ function invoked(command: string, depth = 0): {runs: Word[][]; code: string[]} {
   for (const inner of substitutions([text, ...expanding].join('\n'))) merge(invoked(inner, depth + 1));
   for (const segment of segments(text)) {
     if (segment.group) continue;
-    let words = segment.words;
-    for (;;) {
-      const first = words[0];
-      if (first && !first.dynamic && /^\w+=/.test(first.text)) { words = words.slice(1); continue; }
-      if (first && !first.dynamic && PREFIX.has(first.text.toLowerCase())) {
-        words = words.slice(1);
-        while (words[0] && !words[0].dynamic && /^-/.test(words[0].text)) words = words.slice(1);
-        continue;
-      }
-      break;
-    }
+    const start = commandStart(segment.words), words = start.fed ? segment.words : start.words;
     if (!words.length) continue;
     const nested = nestedCommand(words);
     if (nested === null) {
