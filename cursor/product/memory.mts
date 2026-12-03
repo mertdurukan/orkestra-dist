@@ -5,8 +5,10 @@
 // and the user's next prompt, both verbatim (no model call, the choice is not interpreted). The model
 // records a free-text decision or one that replaces an earlier one with `orkestra decision add`: its
 // words, its reason, the replaced entry, which is then marked and no longer recalled.
-// Every entry has an id (`K-n`), a date and its source. One Markdown file per topic under the root's
-// state folder; the user can read, edit or delete it.
+// Every entry has an id (`K-n`) and a date. The hook's entry is a `## K-n` section naming its chat and
+// `birebir`; the model's entry is one line, `K-n · date · decision · Gerekçe: … · Yerine geçer: K-m`, with
+// no source label (ADR-0460). A replaced entry carries `geçersiz (K-n)` after its date. One Markdown file
+// per topic under the root's state folder; the user can read, edit or delete it.
 // Recall: a chat's first prompt gets the live entries whose words it shares, newest first, within a budget.
 import {appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync} from 'node:fs';
 import {basename, dirname, join, relative, resolve, isAbsolute} from 'node:path';
@@ -17,9 +19,10 @@ import {ASKED_CHARS} from './handoff.mts';
 export const ANSWER_CHARS = 600, RECALL_ENTRIES = 3, RECALL_BUDGET = 2500, DECISION_CHARS = 600;
 const OPTION = /\*\*[A-Z]\)\*\*/;
 const HEADER = /^.*\*\*(?:Senden|Your part):\*\*/m;
-const ENTRY = '\n## ';
+const ENTRY = /\n(?=## |K-\d+ · )/;
+const ID = /^(?:## )?K-(\d+) · /gm;
 const FOLDER = /^Klasör: (.+)$/m;
-const REPLACED = / · geçersiz \(K-\d+\)$/;
+const REPLACED = / · geçersiz \(K-\d+\)/;
 const clip = (text: string, max: number) => text.length > max ? text.slice(0, max) + ' […]' : text;
 const key = (path: string) => path.toLowerCase().replaceAll('\\', '/');
 const slug = (name: string) => name.replace(/[^\p{L}\p{N}._-]+/gu, '-').slice(0, 40) || 'konu';
@@ -80,7 +83,7 @@ function append(file: string, folder: string | undefined, body: (id: string) => 
   mkdirSync(dirname(file), {recursive: true});
   if (!existsSync(file)) appendFileSync(file, '# Karar defteri\n\n' + (folder ? 'Klasör: ' + resolve(folder) + '\n\n' : '')
     + 'Bu konudaki sohbetlerde alınan kararlar (ADR-0448). Düzenlenebilir, silinebilir.\n');
-  const ids = [...readFileSync(file, 'utf8').matchAll(/^## K-(\d+)/gm)].map(match => Number(match[1]));
+  const ids = [...readFileSync(file, 'utf8').matchAll(ID)].map(match => Number(match[1]));
   const id = 'K-' + (Math.max(0, ...ids) + 1);
   appendFileSync(file, body(id));
   return id;
@@ -92,27 +95,27 @@ export function recordDecision(file: string, entry: {asked: string; answer: stri
   const answer = entry.answer.replace(/<([a-z][\w-]*)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ').trim();
   if (!answer) return null;
   const quoted = redact(entry.asked).split('\n').map(line => '> ' + line).join('\n');
-  return append(file, entry.folder, id => ENTRY + id + ' · ' + day(entry.at) + ' · ' + source(entry.title) + ', birebir\n\n'
+  return append(file, entry.folder, id => '\n## ' + id + ' · ' + day(entry.at) + ' · ' + source(entry.title) + ', birebir\n\n'
     + quoted + '\n\n**Cevap:** ' + redact(clip(answer.replace(/\s+/g, ' '), ANSWER_CHARS)) + '\n');
 }
-// The model's entry: a decision in its words with its reason; the entry it replaces is marked.
+// The model's entry, one line: a decision in its words with its reason; the entry it replaces is marked.
 export function addDecision(file: string, entry: {text: string; reason?: string; supersedes?: string; at: number; folder?: string}) {
   const text = entry.text.replace(/\s+/g, ' ').trim();
   if (!text) throw new Error('decision text required');
   let replaced: {old: string; line: string} | null = null;
   if (entry.supersedes) {
     const old = existsSync(file) ? readFileSync(file, 'utf8') : '';
-    const line = new RegExp('^## ' + entry.supersedes.replace(/[^K\d-]/g, '') + ' · .*$', 'm').exec(old)?.[0];
+    const line = new RegExp('^(?:## )?' + entry.supersedes.replace(/[^K\d-]/g, '') + ' · .*$', 'm').exec(old)?.[0];
     if (!/^K-\d+$/.test(entry.supersedes) || !line) throw new Error('no entry ' + entry.supersedes + ' in ' + file);
     if (REPLACED.test(line)) throw new Error(entry.supersedes + ' is already replaced');
     replaced = {old, line};
   }
-  const id = append(file, entry.folder, id => ENTRY + id + ' · ' + day(entry.at) + ' · model kaydı\n\n**Karar:** ' + redact(clip(text, DECISION_CHARS)) + '\n'
-    + (entry.reason?.trim() ? '\n**Gerekçe:** ' + redact(clip(entry.reason.replace(/\s+/g, ' ').trim(), DECISION_CHARS)) + '\n' : '')
-    + (entry.supersedes ? '\n**Yerine geçer:** ' + entry.supersedes + '\n' : ''));
+  const id = append(file, entry.folder, id => '\n' + id + ' · ' + day(entry.at) + ' · ' + redact(clip(text, DECISION_CHARS))
+    + (entry.reason?.trim() ? ' · Gerekçe: ' + redact(clip(entry.reason.replace(/\s+/g, ' ').trim(), DECISION_CHARS)) : '')
+    + (entry.supersedes ? ' · Yerine geçer: ' + entry.supersedes : '') + '\n');
   if (replaced) {
     const now = readFileSync(file, 'utf8');
-    writeFileSync(file, now.replace(replaced.line, replaced.line + ' · geçersiz (' + id + ')'));
+    writeFileSync(file, now.replace(replaced.line, replaced.line.replace(/^((?:## )?K-\d+ · \d{4}-\d{2}-\d{2})/, '$1 · geçersiz (' + id + ')')));
   }
   return id;
 }
@@ -124,7 +127,7 @@ export function recall(files: string | string[], prompt: string, budget = RECALL
   let order = 0;
   const entries = [files].flat().filter(file => existsSync(file)).flatMap(file => readFileSync(file, 'utf8').split(ENTRY).slice(1).map(text => {
     const shared = new Set(stems(text).filter(stem => wanted.has(stem))).size;
-    return {text: '## ' + text.trim(), index: order++, shared, live: !REPLACED.test(text.split('\n')[0])};
+    return {text: text.trim(), index: order++, shared, live: !REPLACED.test(text.split('\n')[0])};
   })).filter(item => item.live && item.shared >= 2 && item.shared / wanted.size >= 1 / 3)
     .sort((a, b) => b.shared - a.shared || b.index - a.index);
   const chosen: typeof entries = [];

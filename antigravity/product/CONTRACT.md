@@ -134,7 +134,7 @@ not enforced.
   authorized (27.11.2026): it starts in stage 2, every action of every service resolves to `allow`
   whatever the profile says, every branch (main, master, dev and the default branch included) takes a
   push, and the executor opens PostgreSQL production writes. Force push and the other hook guards still hold.
-- `summary TASK --field istek|teshis|sonuc|kalan|kararlar --note TEXT [--field F --note TEXT ...]` keeps
+- `summary TASK --field istek|teshis|sonuc|kalan --note TEXT [--field F --note TEXT ...]` keeps
   the optional work summary; one call writes several fields, all or none (ADR-0361); the handoff and
   the views read it. `archive` writes `Plan - NN (YYYY-MM-DD).md` with task id, revision and
   reason. `metrics` and `continuation --options JSON --ratio R` report acceptance, cost, duration and

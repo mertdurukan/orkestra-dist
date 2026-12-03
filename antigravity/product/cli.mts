@@ -32,7 +32,7 @@ export const USAGE: Record<string, string> = {
   'settings-ui': 'settings-ui [--shortcut]', profile: 'profile',
   start: 'start --title TEXT --criterion TEXT [--criterion TEXT ...] [--scope GLOB]',
   status: 'status TASK', checkpoint: 'checkpoint TASK --note TEXT',
-  summary: 'summary TASK --field istek|teshis|sonuc|kalan|kararlar --note TEXT [--field F --note TEXT ...]',
+  summary: 'summary TASK --field istek|teshis|sonuc|kalan --note TEXT [--field F --note TEXT ...]',
   close: 'close TASK', handoff: 'handoff TASK', archive: 'archive TASK [--note TEXT]',
   pause: 'pause TASK', resume: 'resume TASK', cancel: 'cancel TASK',
   replan: 'replan TASK --criterion TEXT [--criterion TEXT ...] [--scope GLOB] [--quote TEXT]', approve: 'approve TASK --note onay',

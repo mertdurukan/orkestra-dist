@@ -169,7 +169,7 @@ export function approvalWord(text: unknown) {
 // ADR-0369: the unmapped-change close gate went with the criterion file bindings.
 export const SCOPE_GATES = ['scope_shell','scope_tool'];
 export const SCOPE_REVIEW_MIN_TASKS = 20;
-export const SUMMARY_FIELDS =['istek','teshis','sonuc','kalan','kararlar'];
+export const SUMMARY_FIELDS =['istek','teshis','sonuc','kalan'];
 // Proof fields of tasks from before ADR-0369: kept on disk, never copied to a new task.
 const LEGACY_PROOF = ['evidence','reviews','red','files','critical','bug'];
 const FINDING_BLOCKED = new Set(['approve','replan','close']);
@@ -275,7 +275,7 @@ export class Store {
     const title = nonempty(input.title), criteria = input.criteria.map(nonempty);
     const task: Task = {id:randomUUID().replaceAll('-',''), short:'', platform:this.platform, project:this.project,
       mode, phase:mode==='monitor' ? 'execution' : 'analysis',
-      summary:{istek:[title,...criteria].join(' | '),teshis:'',sonuc:'',kalan:'',kararlar:''},
+      summary:{istek:[title,...criteria].join(' | '),teshis:'',sonuc:'',kalan:''},
       standards:profile.policy.standards ?? {}, started_at:Date.now(), tokens:null, rejections:0,
       model, models:[model], surface, title, criteria, status:'open', scope:scopeEntries(input.scope), scope_strict:true,
       language:profile.policy.language ?? 'tr', limits:profile.policy.limits ?? null, revision_rejections:0,
@@ -315,7 +315,7 @@ export class Store {
       const title = nonempty(input.title), note = nonempty(input.note);
       const task: Task = {...parent, id:randomUUID().replaceAll('-',''), short:'', parent:parent.id, title, criteria:[note],
         status:'open', phase:'analysis', scope:[], scope_strict:true,
-        summary:{istek:title+' | '+note,teshis:'',sonuc:'',kalan:'',kararlar:''}, started_at:Date.now(), tokens:null,
+        summary:{istek:title+' | '+note,teshis:'',sonuc:'',kalan:''}, started_at:Date.now(), tokens:null,
         rejections:0, revision_rejections:0, checkpoint:null, plan_revision:1};
       for (const key of ['approved_at','closed_at','paused_reason','token_base','base_commit',
         ...LEGACY_PROOF] as const) delete (task as Bag)[key];
