@@ -2,8 +2,8 @@
 // of the window: every model call re-reads the whole context, so what a call costs depends on the
 // tokens in it, whatever the window size. The handoff document is built from the task store, the
 // transcript and git, so writing it opens no model call.
-import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
-import {join} from 'node:path';
+import {existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync} from 'node:fs';
+import {dirname, join} from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {limitMode, redact, type Store} from './state.mts';
@@ -229,9 +229,34 @@ export function servers(transcript: string | undefined) {
 }
 // ADR-0452: background agents the chat started whose task-notification has not come; they go on after an
 // in-place handoff and report to the successor, which must not start them again.
-export function runningAgents(transcript: string | undefined) {
+// ADR-0462: a launch is known by its tool result ("Async agent launched"), not by `run_in_background`: 95 of
+// 409 background launches (27.11-03.12) came without the flag. `carried` are the agents the previous handoff
+// listed; they stay listed until this chat gets their notification or their transcript is idle for CARRY_MS.
+// Each line names the agent's transcript (`<project>/*/subagents/agent-<id>.jsonl`: after the clear it goes on
+// under the new session's folder), so the successor reads the result there when the notification reaches
+// another chat (the fallback session).
+export const AGENTS_HEADING = '## Background agents still running';
+const BACKGROUND = /Async agent launched|working in the background/;
+const AGENT_LINE = /^- (.*) \(agentId ([\w-]+)\)/;
+// A carried agent stays while its transcript changed within CARRY_MS; one killed with its chat drops out.
+export const CARRY_MS = 6 * 3600 * 1000;
+function lastWrite(folder: string, id: string) {
+  let newest = 0;
+  try {
+    for (const session of readdirSync(folder)) {
+      try { newest = Math.max(newest, statSync(join(folder, session, 'subagents', `agent-${id}.jsonl`)).mtimeMs); } catch { /* not this session */ }
+    }
+  } catch { /* no folder */ }
+  return newest;
+}
+export function runningAgents(transcript: string | undefined, carried: string[] = [], now = Date.now()) {
   if (!transcript || !existsSync(transcript)) return [];
+  const folder = dirname(transcript);
   const launched = new Map<string, string>(), running = new Map<string, string>();
+  for (const line of carried) {
+    const match = AGENT_LINE.exec(line);
+    if (match && now - lastWrite(folder, match[2]) < CARRY_MS) running.set(match[2], match[1]);
+  }
   for (const line of readFileSync(transcript, 'utf8').split('\n')) {
     if (!line.includes('"Agent"') && !line.includes('agentId') && !line.includes('task-notification')) continue;
     let entry: Bag;
@@ -240,18 +265,18 @@ export function runningAgents(transcript: string | undefined) {
     const content = entry.message?.content;
     const parts: Bag[] = Array.isArray(content) ? content : [{type: 'text', text: String(content ?? '')}];
     for (const part of parts) {
-      if (part?.type === 'tool_use' && part.name === 'Agent' && part.input?.run_in_background) launched.set(part.id, clip(String(part.input.description ?? 'agent'), 120));
+      if (part?.type === 'tool_use' && part.name === 'Agent') launched.set(part.id, clip(String(part.input?.description ?? 'agent'), 120));
       if (part?.type === 'tool_result' && launched.has(part.tool_use_id)) {
         const text = Array.isArray(part.content) ? part.content.map((item: Bag) => item?.text ?? '').join('\n') : String(part.content ?? '');
         const id = /agentId: ([\w-]+)/.exec(text)?.[1];
-        if (id) running.set(id, launched.get(part.tool_use_id)!);
+        if (id && BACKGROUND.test(text)) running.set(id, launched.get(part.tool_use_id)!);
       }
       const text = part?.type === 'text' ? String(part.text ?? '') : '';
       for (const match of text.matchAll(/<task-id>([\w-]+)<\/task-id>[\s\S]*?<status>(\w+)<\/status>/g))
         if (match[2] !== 'running') running.delete(match[1]);
     }
   }
-  return [...running].slice(-20).map(([id, description]) => `- ${description} (agentId ${id})`);
+  return [...running].slice(-20).map(([id, description]) => `- ${description} (agentId ${id}): ${join(folder, '*', 'subagents', `agent-${id}.jsonl`)}`);
 }
 // Where the work stands in git, read without a model (ADR-0434).
 function where(workspace: string) {
@@ -344,7 +369,9 @@ export function handoffDocument(input: {task: Bag | null; archive: string; trans
   state?: string | null; previous?: string | null;
   // ADR-0440: unseen: the turn-end answer the desktop clear removed before the user read it; earlier: the
   // requests of the chats before this one.
-  unseen?: string | null; earlier?: string[]}) {
+  unseen?: string | null; earlier?: string[];
+  // ADR-0462: the agent lines of the previous handoff document.
+  agents?: string[]}) {
   const {task} = input;
   const {users, answers, asked} = conversation(input.transcript);
   // ADR-0446: a request that answers a `Senden:` block carries that block, quoted above its own words; the
@@ -365,14 +392,14 @@ export function handoffDocument(input: {task: Bag | null; archive: string; trans
     : input.commit?.state === 'failed' ? ['- handoff commit failed: ' + input.commit.error] : [];
   const git = where(input.workspace);
   const used = servers(input.transcript);
-  const agents = runningAgents(input.transcript);
+  const agents = runningAgents(input.transcript, input.agents);
   const carried = input.state && input.previous ? carry(input.previous, input.state) : [];
   const state = input.state ? ['', STATE_HEADING + ' (written by the previous chat)', input.state.replace(/^## /gm, '### '), ...carried]
     : input.previous ? ['', STATE_HEADING + ' (from the handoff before; the previous chat wrote none)', input.previous.replace(/^## /gm, '### ')] : [];
   const shown = unseen ? ['', '## Last answer of the previous chat (the user has not read it; repeat it verbatim first)', clip(unseen, UNSEEN_CHARS)] : [];
   const environment = ['', '## Where the work is', '- folder: ' + input.workspace, ...(git.branch ? ['- branch: ' + git.branch] : []),
     ...(git.commits.length ? ['- last commits: ' + git.commits.join(' | ')] : []), ...(used.length ? ['- MCP servers used: ' + used.join(', ')] : []),
-    ...(agents.length ? ['', '## Background agents still running (their results arrive here as task-notifications; do not start them again)', ...agents] : [])];
+    ...(agents.length ? ['', AGENTS_HEADING + ' (do not start them again; each reports here as a task-notification, or, when none comes, its result is the last answer in the newest file matching its path)', ...agents] : [])];
   const tree = ['', '## Files', ...commit, ...(files.status.length ? files.status.map(line => '- ' + line) : ['- working tree clean'])];
   const requests = [...(before.length ? ['', '## Requests from earlier chats (verbatim; still apply)', ...before.map(([number, text]) => `### ${number}\n${text}`)] : []),
     '', '## User requests (verbatim)',
@@ -443,18 +470,22 @@ export function writeRecord(record: FoundRecord, key: string) {
 }
 // The handoff this chat started from (its first request carries the key): its state block, so a chain of
 // handoffs keeps the decisions (ADR-0434), and its requests, earlier ones first (ADR-0440).
-function previousHandoff(directories: string[], transcript: string | undefined): {state: string | null; requests: string[]} {
+function previousHandoff(directories: string[], transcript: string | undefined): {state: string | null; requests: string[]; agents: string[]} {
   const first = conversation(transcript).users[0];
   const key = first ? MARKER.exec(first)?.[1] : undefined;
   const record = key ? readRecord(directories, key) : null;
   let text: string;
-  try { text = record && existsSync(record.document) ? readFileSync(record.document, 'utf8') : ''; } catch { return {state: null, requests: []}; }
+  try { text = record && existsSync(record.document) ? readFileSync(record.document, 'utf8') : ''; } catch { return {state: null, requests: [], agents: []}; }
   const lines = text.split('\n');
   // In a document the block's parts are `###`; the next `##` section ends it.
   const start = lines.findIndex(line => line.startsWith(STATE_HEADING + ' ('));
   const end = start < 0 ? -1 : lines.findIndex((line, index) => index > start && /^#{1,2} /.test(line));
   const state = start < 0 ? null : lines.slice(start + 1, end < 0 ? undefined : end).join('\n').replace(/^### /gm, '## ').trim() || null;
-  return {state, requests: documentRequests(text)};
+  // ADR-0462: the agents the previous document listed as running.
+  const from = lines.findIndex(line => line.startsWith(AGENTS_HEADING));
+  const agents: string[] = [];
+  for (let index = from + 1; from >= 0 && index < lines.length && lines[index].startsWith('- '); index++) agents.push(lines[index]);
+  return {state, requests: documentRequests(text), agents};
 }
 // The requests a handoff document carries. Requests hold pasted markdown (`## …` lines), so a section ends
 // only at the document's own next heading, and a request at a `### <number>` line.
@@ -513,7 +544,7 @@ export function performHandoff(input: {store: Store | null; taskId: string | nul
   const unseen = input.unseen?.trim() ? redact(clip(input.unseen.trim(), UNSEEN_CHARS)) : undefined;
   writeFileSync(documentPath, handoffDocument({task, archive: archive.path, transcript: input.transcript,
     workspace: input.workspace, prompt: input.pending, finished: input.finished, commit, state: input.state,
-    previous: previous.state, earlier: previous.requests, unseen}));
+    previous: previous.state, earlier: previous.requests, agents: previous.agents, unseen}));
   const record: HandoffRecord = {task: task?.id ?? '', from_session: key, name, archive: archive.path,
     document: documentPath, prompt: '', old_session: 'archived', launch: input.headless ? 'started' : 'manual',
     reason: decision.reason, context: decision.context, at: new Date().toISOString(), ...(commit ? {commit} : {}), ...(unseen ? {unseen} : {})};
