@@ -1440,7 +1440,9 @@ export function gate(event: HookEvent, context: Context): Outcome {
     return {decision:'allow'};
   }
   if (context.root && (event.tool === 'write' || event.tool === 'delete') && event.path
-      && guarded(context.root).some(path => within(path, resolve(event.cwd, event.path!))))
+      && guarded(context.root).some(path => within(path, resolve(event.cwd, event.path!)))
+      // The decision ledger (ADR-0448) is the user's editable record, neither configuration nor task state.
+      && !(event.tool === 'write' && within(join(context.root, 'state', 'memory'), resolve(event.cwd, event.path))))
     return deny('config');
   if (event.tool === 'shell' && event.command && configWrite(event.command, event.cwd, context.root)) return deny('config');
   if (writes(event)) {
