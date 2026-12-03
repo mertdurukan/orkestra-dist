@@ -1968,7 +1968,7 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
     // A prompt the user did not write (a background task's notification, another session's message)
     // hands off nothing: the desktop app refuses a session start in such a turn (live 27.11.2026) and the
     // refused prompt's result was lost. The user's next prompt hands off with the same rule.
-    if (!state.context || AUTOMATED_PROMPT.test(prompt.trim())) return null;
+    if (!state.context || automated(prompt)) return null;
     const active = store?.active() ?? null;
     const values = calibration(store, root, platform);
     if (!active || remainingCalls(active, values.calls_per_criterion) === 0) {
@@ -2176,7 +2176,7 @@ function integrateTurn(root: string, found: {project: string} | null, holder: st
   if (settings.commit !== 'turn' && settings.merge !== 'default_branch' && settings.merge !== 'base_branch') return null;
   const tree = workTree(event.cwd);
   if (!tree) return null;
-  const prompt = AUTOMATED_PROMPT.test((state.promptText ?? '').trim()) ? '' : (state.promptText ?? '');
+  const prompt = automated(state.promptText ?? '') ? '' : userWords(state.promptText ?? '');
   const summary = clip(redact((task?.title || prompt).split('\n').map(line => line.trim()).find(Boolean) ?? ''), 72) || 'tur sonu';
   const template = typeof policy.standards?.commit === 'string' ? policy.standards.commit : '{task}: {summary}';
   const commitMessage = task ? template.replaceAll('{task}', task.short ?? task.id).replaceAll('{summary}', summary) : 'Tur sonu: ' + summary;
@@ -2398,16 +2398,23 @@ function readState(file: string): HookState {
 }
 // Messages the platform sends as a prompt without the user (a background task finished, another
 // session wrote): they open a turn but carry no user decision.
-const AUTOMATED_PROMPT = /^<(?:task-notification|agent-message)\b/;
-// A new user turn: recompute what the user's words allow in this turn.
+// Claude Code puts <system-reminder> blocks (worktree path, linked sessions) before the user's words and
+// may wrap a notification in one (ADR-0466).
+const AUTOMATED_PROMPT = /^(?:<system-reminder>\s*)?<(?:task-notification|agent-message)\b/;
+const REMINDERS = /^(?:\s*<system-reminder>[\s\S]*?<\/system-reminder>)+\s*/;
+const userWords = (prompt: string) => prompt.trim().replace(REMINDERS, '');
+const automated = (prompt: string) => AUTOMATED_PROMPT.test(prompt.trim()) || AUTOMATED_PROMPT.test(userWords(prompt));
+// A new user turn: recompute what the user's words allow in this turn. An automated message keeps the
+// last user prompt (the turn-end commit message, the scope quote: ADR-0466).
 function turn(state: HookState, prompt: string, now: number) {
-  state.prompt = digest(prompt); state.promptText = prompt.slice(0, 20000); state.question = isQuestion(prompt); state.approved = approvalWord(prompt);
+  if (!automated(prompt)) state.promptText = prompt.slice(0, 20000);
+  state.prompt = digest(prompt); state.question = isQuestion(prompt); state.approved = approvalWord(prompt);
   state.settings = settingsRequest(prompt);
   state.calls = 0; state.idle = 0; state.turnStart = now; state.reported = []; state.searched = undefined;
   // The loop gate holds within a turn only (ADR-0358 revision 1): a user who changed something outside
   // the tree (a stored credential) and asks for a retry gets it. An automated message keeps them.
   // A fault report brings the root-cause note (ADR-0381, no lock: ADR-0422); an automated message keeps the turn's state.
-  if (!AUTOMATED_PROMPT.test(prompt.trim())) {
+  if (!automated(prompt)) {
     state.failures = {};
     state.diagnose = diagnosisTurn(prompt) || undefined;
   }
@@ -2471,7 +2478,7 @@ const snippetOf = (prompt: string) => clip(redact(prompt.trim().split(/\r?\n/)[0
 // the repository's other live chats (K3, a user-only notice). Most prompts touch no database.
 function promptTopic(platform: string, root: string, env: Bag, event: HookEvent, state: HookState, now: number, options: Options): Outcome | null {
   const prompt = event.prompt ?? '';
-  if (AUTOMATED_PROMPT.test(prompt.trim())) return null;
+  if (automated(prompt)) return null;
   const config = topicConfig(root);
   if (!config.enabled) return null;
   const keys = topicKeys(prompt, config.issue_prefixes);
@@ -2631,7 +2638,7 @@ function withViewable(platform: string, eventName: string, raw: Bag, options: Op
 // (several user topics piling up in one chat and carried on by compaction).
 export const ANCHOR_CHARS = 300;
 export function anchorOf(prompt: string, env: Bag): string | null {
-  if (env.ORKESTRA_ANCHOR === '0' || AUTOMATED_PROMPT.test(prompt.trim())) return null;
+  if (env.ORKESTRA_ANCHOR === '0' || automated(prompt)) return null;
   const words = prompt.replace(/<([a-z][\w-]*)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ').replace(/\s+/g, ' ').trim();
   return stems(words).length >= MIN_STEMS ? clip(words, ANCHOR_CHARS) : null;
 }
@@ -2711,7 +2718,7 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
     turn(state, event.prompt ?? '', now);
     if (state.background?.length) state.background = state.background.filter(item => item.until > now && !(event.prompt ?? '').includes(item.id));
     // ADR-0447, ADR-0448: the user's answer to the last answer's choice question goes into the topic's decision ledger.
-    if (state.asked && !AUTOMATED_PROMPT.test((event.prompt ?? '').trim())) {
+    if (state.asked && !automated(event.prompt ?? '')) {
       const prompt = event.prompt ?? '';
       const file = env.ORKESTRA_MEMORY === '0' || MANUAL.test(prompt) ? null : projectMemory(root, event.cwd);
       try { if (file) recordDecision(file, {asked: state.asked, answer: prompt, title: state.title, at: now, folder: checkout(resolve(event.cwd)) ? undefined : resolve(event.cwd)}); }
@@ -2762,7 +2769,7 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       const notice = changed.length ? message(languageOf(root, event.cwd, env), 'tree_changed', changed.join(', ')) : null;
       // Root cause first (ADR-0381): the rule reaches the model with the fault report, once per such turn;
       // a background task's notification keeps the turn's state but is no new report (ADR-0454).
-      const fault = state.diagnose && !AUTOMATED_PROMPT.test((event.prompt ?? '').trim());
+      const fault = state.diagnose && !automated(event.prompt ?? '');
       const diagnosis = fault ? message(languageOf(root, event.cwd, env), 'diagnosis_rule') : null;
       // No silent errors (ADR-0384): beside it, in the same fault-report turns; a question turn writes
       // no code (write lock), so the rule would only cost tokens there (ADR-0392).
@@ -2771,7 +2778,7 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       const brief = state.question ? message(languageOf(root, event.cwd, env), 'question_rule') : null;
       // ADR-0447, ADR-0448: the ledger entries the chat's first prompt matches, once per session.
       let remembered: string | null = null;
-      if (!state.recalled && env.ORKESTRA_MEMORY !== '0' && !AUTOMATED_PROMPT.test((event.prompt ?? '').trim())) {
+      if (!state.recalled && env.ORKESTRA_MEMORY !== '0' && !automated(event.prompt ?? '')) {
         state.recalled = true;
         try { const entries = recall(ledgers(root, event.cwd), event.prompt ?? ''); remembered = entries ? message('en', 'project_memory', entries) : null; }
         catch (error) { console.error('orkestra project memory: ' + (error instanceof Error ? error.message : String(error))); }
