@@ -10,7 +10,7 @@ import {homedir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {atomicWrite} from './lean.mts';
-import {workView} from './work-state.mts';
+import {noteResults, workView} from './work-state.mts';
 
 export const PROVIDERS = ['gpt', 'gemini'] as const;
 export type Provider = typeof PROVIDERS[number];
@@ -268,11 +268,12 @@ export function parseCodex(stdout: string) {
   return {thread, answer, usage, error: errors.join('\n')};
 }
 // Antigravity: print mode, JSON out; `--conversation ID` for `--continue`.
-export function agyArgs(model: string, readOnly: boolean, thread: string | null, prompt: string) {
+export function agyArgs(model: string, readOnly: boolean, thread: string | null, prompt: string, timeout = TIMEOUT_MS) {
   // Headless print mode cannot ask for a permission and refuses every shell command (05.12.2026); its own
   // sandbox restricts the terminal instead, as Codex's workspace-write sandbox does.
   return ['-p', prompt, '--model', model, '--output-format', 'json', ...(readOnly ? ['--mode', 'plan'] : []), '--sandbox', '--dangerously-skip-permissions', '--disable-slash-commands',
-    ...(thread ? ['--conversation', thread] : [])];
+    // agy ends its own turn at the limit and still prints its JSON result; the kill in runProcess is the backstop.
+    '--print-timeout', Math.max(1, Math.round(timeout / 1000)) + 's', ...(thread ? ['--conversation', thread] : [])];
 }
 export function parseAgy(stdout: string) {
   const start = stdout.indexOf('{');
@@ -291,19 +292,38 @@ async function attempt(provider: Provider, level: Level, prompt: string, cwd: st
   const tier = TIERS[level];
   const ran = provider === 'gpt'
     ? await runProcess(command, codexArgs(tier.gpt.model, tier.gpt.effort, readOnly, thread), prompt, cwd, timeout)
-    : await runProcess(command, agyArgs(tier.gemini.model, readOnly, thread, prompt), '', cwd, timeout);
+    : await runProcess(command, agyArgs(tier.gemini.model, readOnly, thread, prompt, timeout), '', cwd, timeout + 10_000);
   const parsed = provider === 'gpt' ? parseCodex(ran.stdout) : parseAgy(ran.stdout);
   const failed = ran.error || ran.code !== 0 || parsed.error || !parsed.answer;
   const error = failed ? [ran.error, parsed.error, ran.code !== 0 ? 'exit ' + ran.code : '', ran.stderr.trim().slice(-1500)].filter(Boolean).join('\n') || 'no answer' : '';
   return {ok: !failed, answer: parsed.answer, error, thread: parsed.thread, usage: parsed.usage, seconds: Math.round((Date.now() - t0) / 100) / 10};
 }
 
-function changedFiles(cwd: string) {
-  const status = spawnSync('git', ['status', '--porcelain'], {cwd, encoding: 'utf8', windowsHide: true});
-  return status.status === 0 ? status.stdout.split('\n').filter(line => line.trim()).slice(0, 50) : [];
+// What git shows as changed, each path with its modification time: a file the user had already changed
+// counts only when the run touched it again.
+export function snapshot(cwd: string) {
+  const status = spawnSync('git', ['status', '--porcelain', '-z', '--untracked-files=all'], {cwd, encoding: 'utf8', windowsHide: true});
+  if (status.status !== 0) return null;
+  const files = new Map<string, number>(), parts = status.stdout.split('\0');
+  for (let index = 0; index < parts.length; index++) {
+    const entry = parts[index];
+    if (entry.length < 4) continue;
+    // A rename's original path follows it as its own entry.
+    if (/^[RC]/.test(entry)) index++;
+    const path = entry.slice(3);
+    let time = -1;
+    try { time = statSync(join(cwd, path)).mtimeMs; } catch { time = -1; }
+    files.set(path, time);
+  }
+  return files;
+}
+export function changedFiles(before: Map<string, number> | null, after: Map<string, number> | null) {
+  if (!after) return [];
+  const paths = new Set([...after.keys(), ...(before?.keys() ?? [])]);
+  return [...paths].filter(path => before?.get(path) !== after.get(path)).sort().slice(0, 50);
 }
 
-export type RunOptions = {level: string; task: string; provider?: string; continue?: boolean; readOnly?: boolean; timeout?: number; now?: () => number;
+export type RunOptions = {level: string; task: string; provider?: string; continue?: boolean; thread?: string; readOnly?: boolean; timeout?: number; now?: () => number;
   // Tests replace the CLI call.
   attempt?: typeof attempt};
 
@@ -312,17 +332,21 @@ export async function runDelegate(root: string, cwd: string, options: RunOptions
   if (!LEVELS.includes(level)) throw new Error('--level ' + LEVELS.join('|'));
   if (!options.task?.trim()) throw new Error('--task TEXT required');
   if (options.provider && !PROVIDERS.includes(options.provider as Provider)) throw new Error('--provider gpt|gemini');
+  // `--thread PROVIDER:ID` from an earlier result continues that conversation, on its own provider.
+  const named = options.thread ? /^(gpt|gemini):(.+)$/.exec(options.thread) : null;
+  if (options.thread && !named) throw new Error('--thread gpt:ID|gemini:ID');
   const now = options.now ?? Date.now, call = options.attempt ?? attempt, workspace = resolve(cwd);
   let state = readState(root);
   // Figures older than STALE_MS are read again before the choice.
   const stale = enabled(state).filter(p => !state.limits[p] || now() - Date.parse(state.limits[p]!.at) > STALE_MS);
   state = stale.length && !options.attempt ? refresh(root, now(), stale) : changeState(root, s => settle(s, now()));
-  const order = choose(state, options.provider as Provider | undefined);
+  const order = choose(state, (named?.[1] ?? options.provider) as Provider | undefined);
   const prompt = brief(root, workspace, options.task, level, !!options.readOnly);
   const tried: {provider: Provider; reason: string}[] = [];
+  const before = options.readOnly ? null : snapshot(workspace);
   for (const provider of order) {
     const known = options.continue ? state.threads[workspace]?.[provider] : undefined;
-    const thread = known && now() - Date.parse(known.at) < THREAD_MS ? known.id : null;
+    const thread = named ? (named[1] === provider ? named[2] : null) : known && now() - Date.parse(known.at) < THREAD_MS ? known.id : null;
     const result = await call(provider, level, prompt, workspace, !!options.readOnly, thread, options.timeout ?? TIMEOUT_MS);
     const model = provider === 'gpt' ? TIERS[level].gpt.model + ' ' + TIERS[level].gpt.effort : TIERS[level].gemini.model;
     log(root, {event: 'run', provider, model, level, ok: result.ok, seconds: result.seconds, usage: result.usage, thread: result.thread, continued: !!thread,
@@ -331,9 +355,17 @@ export async function runDelegate(root: string, cwd: string, options: RunOptions
       changeState(root, s => { (s.threads[workspace] ??= {})[provider] = {id: result.thread ?? '', at: new Date(now()).toISOString()}; });
       // The run used quota: its figures are read again in the background.
       if (!options.attempt) refreshInBackground(root, [provider]);
+      const changed = options.readOnly ? [] : changedFiles(before, snapshot(workspace));
+      // The work state keeps a line of what the run did, so a handoff carries it.
+      try {
+        noteResults(root, workspace, ['delegate ' + LABEL[provider] + ' (' + model + ', ' + result.seconds + ' s): ' + options.task.split('\n')[0].slice(0, 120)
+          + (changed.length ? '; changed ' + changed.slice(0, 5).join(', ') + (changed.length > 5 ? ' +' + (changed.length - 5) : '') : '; no file changed')], now());
+      } catch { /* the work state is a convenience; the answer still goes back */ }
       return {provider, model, level, ok: true, seconds: result.seconds, usage: result.usage, continued: !!thread,
-        answer: result.answer.length > ANSWER_CHARS ? result.answer.slice(0, ANSWER_CHARS) + '\n…(clipped)' : result.answer,
-        changed: options.readOnly ? [] : changedFiles(workspace), ...(tried.length ? {tried} : {}),
+        ...(result.thread ? {thread: provider + ':' + result.thread} : {}),
+        // The summary, files and commands come last in the answer (brief): a long one keeps its tail.
+        answer: result.answer.length > ANSWER_CHARS ? '…(clipped)\n' + result.answer.slice(-ANSWER_CHARS) : result.answer,
+        changed, ...(tried.length ? {tried} : {}),
         note: 'Check the changed files and run the tests yourself before you build on this result.'};
     }
     if (QUOTA.test(result.error)) {
@@ -393,7 +425,7 @@ function view(state: DelegateState, now: number) {
   })).map(row => ({...row, ...(row.limits ? {age_minutes: Math.round((now - Date.parse(row.limits.at)) / 60000)} : {})}));
 }
 
-// `orkestra delegate status [--refresh] | on|off [gpt|gemini] | run --level L --task TEXT [--provider P] [--continue] [--read-only]`.
+// `orkestra delegate status [--refresh] | on|off [gpt|gemini] | run --level L --task TEXT [--provider P] [--continue | --thread P:ID] [--read-only]`.
 export async function delegateCommand(root: string, cwd: string, action: string | undefined, target: string | undefined, options: Omit<RunOptions, 'level' | 'task'> & {level?: string; task?: string; refresh?: boolean}) {
   const now = Date.now();
   if (action === 'run') {
@@ -417,5 +449,5 @@ export async function delegateCommand(root: string, cwd: string, action: string 
     return {action, providers: switched, ...(missing.length ? {not_installed: missing} : {}),
       note: action === 'on' ? 'Counts from the next chat; a provider that runs out of quota pauses itself until its window resets.' : 'External subagents off for these providers; work goes to Claude subagents.'};
   }
-  throw new Error('delegate status [--refresh] | delegate on|off [gpt|gemini] | delegate run --level LEVEL --task TEXT [--provider gpt|gemini] [--continue] [--read-only]');
+  throw new Error('delegate status [--refresh] | delegate on|off [gpt|gemini] | delegate run --level LEVEL --task TEXT [--provider gpt|gemini] [--continue | --thread gpt:ID|gemini:ID] [--read-only]');
 }

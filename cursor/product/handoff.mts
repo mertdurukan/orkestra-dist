@@ -3,7 +3,7 @@
 // tokens in it, whatever the window size. The handoff document is built from the task store, the
 // transcript and git, so writing it opens no model call.
 import {existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync} from 'node:fs';
-import {dirname, join} from 'node:path';
+import {dirname, join, resolve} from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {limitMode, redact, type Store} from './state.mts';
@@ -49,7 +49,7 @@ export const decisionWindow = (root: string, platform: string, window: number) =
 // The quality ceiling: the handoff point whatever the cost, never past the platform's compaction.
 export const ceilingFor = (window: number, ceiling: number = DEFAULTS.ceiling) => Math.min(ceiling, Math.floor(window * WINDOW_SHARE));
 // ADR-0440: room for the unseen last answer and the earlier chats' requests (was 24000).
-export const DOCUMENT_CHARS = 32000;
+export const DOCUMENT_CHARS = 32000, WORK_CHARS = 10000;
 
 // `turns` > 0: the platform's own turn cap for the headless successor (ADR-0358); only Claude Code has one here.
 export const LAUNCH: Record<string, (name: string, prompt: string, turns?: number) => string[]> = {
@@ -207,8 +207,12 @@ export function conversation(transcript: string | undefined) {
     let entry: Bag;
     try { entry = JSON.parse(line); } catch { continue; }
     if (entry?.isMeta || entry?.isSidechain) continue;
-    const role = entry?.type ?? entry?.role;
-    const text = clean(textOf(entry?.message?.content ?? entry?.content));
+    // Antigravity steps: USER_INPUT wraps the request in <USER_REQUEST> (metadata follows it), PLANNER_RESPONSE
+    // holds the model's text (live 05.12.2026: 4 of 4 Antigravity handoff documents had no request, no answer).
+    const step = entry?.type === 'USER_INPUT' ? 'user' : entry?.type === 'PLANNER_RESPONSE' ? 'assistant' : null;
+    const role = step ?? entry?.type ?? entry?.role;
+    const raw = textOf(entry?.message?.content ?? entry?.content);
+    const text = clean(step === 'user' ? /<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/.exec(raw)?.[1] ?? raw : raw);
     if (!text || text.startsWith('<command-') || text.startsWith('<local-command')) continue;
     // A background task's notification opens a turn but is no request (K-27: 11 of 32 KB of a live document).
     if (role === 'user') { close(); if (AUTOMATED.test(text)) continue; users.push(text); asked.push(askedBlock(last)); last = null; }
@@ -395,7 +399,8 @@ function workViews(root: string, folders: string[], block: string | null | undef
   } catch (error) { console.error('orkestra work state: ' + (error instanceof Error ? error.message : String(error))); }
   return [...files.values()].map(folder => workView(root, folder)).filter((view): view is string => !!view);
 }
-export function handoffDocument(input: {task: Bag | null; archive: string; transcript?: string; workspace: string;
+// `tree`: the chat's own folder (a worktree of the project, or the project itself); git is read there.
+export function handoffDocument(input: {task: Bag | null; archive: string; transcript?: string; workspace: string; tree?: string;
   prompt?: string; finished?: Bag | null; commit?: CommitResult;
   // ADR-0434: the block the old chat wrote; previous: the block of the handoff this chat came from.
   state?: string | null; previous?: string | null;
@@ -420,19 +425,37 @@ export function handoffDocument(input: {task: Bag | null; archive: string; trans
   }).reverse();
   const before = keepRequests(input.earlier ?? [], EARLIER_CHARS);
   const unseen = input.unseen?.trim() || null;
-  const files = changed(input.workspace, task?.base_commit);
+  const folder = input.tree || input.workspace;
+  const files = changed(folder, task?.base_commit);
   const pending = input.prompt ? ['', '## Pending user request', clip(input.prompt, 4000)] : [];
   const commit = input.commit?.state === 'committed' ? [`- handoff commit: ${input.commit.head} (${input.commit.branch ?? 'no branch'})`]
     : input.commit?.state === 'failed' ? ['- handoff commit failed: ' + input.commit.error] : [];
-  const git = where(input.workspace);
+  const git = where(folder);
   const used = servers(input.transcript);
   const agents = runningAgents(input.transcript, input.agents);
   const carried = input.state && input.previous ? carry(input.previous, input.state) : [];
-  const state = input.state ? ['', STATE_HEADING + ' (written by the previous chat)', input.state.replace(/^## /gm, '### '), ...carried]
-    : input.previous ? ['', STATE_HEADING + ' (from the handoff before; the previous chat wrote none)', input.previous.replace(/^## /gm, '### ')] : [];
-  const work = (input.work ?? []).flatMap(view => ['', WORK_HEADING, view]);
+  // workViews wrote the block's open work and results into the first view's file: a shown view keeps the
+  // results (the file holds more), the block keeps the open work (the next handoff carries it from there).
+  const block = (text: string) => {
+    const level = text.replace(/^## /gm, '### ');
+    return input.work?.length ? level.replace(/^### Results\b.*\n?(?:(?!### ).*(?:\n|$))*/gm, '').trim() : level;
+  };
+  const open = input.state ? items(input.state, /^Open work/).length : 0;
+  const views = (input.work ?? []).map((view, index) => index || !open ? view : view.split('\n\n').map(part => part.startsWith('### Open work\n')
+    ? `### Open work\nThe handoff state's open work, numbered 1–${open} in its order (\`orkestra work done N\`).` : part).join('\n\n'));
+  const state = input.state ? ['', STATE_HEADING + ' (written by the previous chat)', block(input.state), ...carried]
+    : input.previous ? ['', STATE_HEADING + ' (from the handoff before; the previous chat wrote none)', block(input.previous)] : [];
+  // The views share WORK_CHARS, the chat's own folder first; past it a view is cut, the next ones dropped.
+  let workRoom = WORK_CHARS;
+  const work = views.flatMap(view => {
+    if (workRoom <= 0) return [];
+    const shown = clip(view, workRoom);
+    workRoom -= shown.length;
+    return ['', WORK_HEADING, shown];
+  });
   const shown = unseen ? ['', '## Last answer of the previous chat (the user has not read it; repeat it verbatim first)', clip(unseen, UNSEEN_CHARS)] : [];
-  const environment = ['', '## Where the work is', '- folder: ' + input.workspace, ...(git.branch ? ['- branch: ' + git.branch] : []),
+  const environment = ['', '## Where the work is', '- folder: ' + folder,
+    ...(resolve(folder).toLowerCase() !== resolve(input.workspace).toLowerCase() ? ['- project folder: ' + input.workspace] : []), ...(git.branch ? ['- branch: ' + git.branch] : []),
     ...(git.commits.length ? ['- last commits: ' + git.commits.join(' | ')] : []), ...(used.length ? ['- MCP servers used: ' + used.join(', ')] : []),
     ...(agents.length ? ['', AGENTS_HEADING + ' (do not start them again; each reports here as a task-notification, or, when none comes, its result is the last answer in the newest file matching its path)', ...agents] : [])];
   const tree = ['', '## Files', ...commit, ...(files.status.length ? files.status.map(line => '- ' + line) : ['- working tree clean'])];
@@ -454,7 +477,7 @@ export function handoffDocument(input: {task: Bag | null; archive: string; trans
       'No task in the task store' + (done ? `; finished task: ${done.short || done.id} — ${done.title}` : '') + '.',
       'This document replaces the previous chat; the user requests below are verbatim and still apply.', '',
       '## First move', firstMove(input.prompt, unseen, input.state ?? input.previous),
-      ...pending, ...shown, ...work, ...state, ...environment, ...earlier, ...tree, ...requests, ...last,
+      ...pending, ...shown, ...state, ...environment, ...earlier, ...tree, ...requests, ...last, ...work,
     ].join('\n')), DOCUMENT_CHARS);
   }
   const criteria = (task.criteria as string[]).map((criterion, index) => (index + 1) + '. ' + criterion);
@@ -465,13 +488,13 @@ export function handoffDocument(input: {task: Bag | null; archive: string; trans
     `Task: ${task.id} · status ${task.status}/${task.phase} · archive: ${input.archive}`,
     'This document replaces the previous chat; the user requests below are verbatim and still apply.', '',
     '## First move', task.status === 'open' ? 'Complete the criteria in order: ' + (task.criteria as string[]).join(' | ') : 'Task closed; answer the pending request.',
-    ...pending, ...shown, ...work, ...state, ...environment, ...earlier,
+    ...pending, ...shown, ...state, ...environment, ...earlier,
     '', '## Criteria', ...criteria,
     ...(summary.length ? ['', '## Summary', ...summary] : []),
     ...(task.checkpoint ? ['', '## Checkpoint', String(task.checkpoint)] : []),
     ...tree,
     ...(files.committed.length ? ['- committed since task start: ' +files.committed.join(', ')] : []),
-    ...requests, ...last,
+    ...requests, ...last, ...work,
   ];
   return clip(redact(parts.join('\n')), DOCUMENT_CHARS);
 }
@@ -524,7 +547,7 @@ function previousHandoff(directories: string[], transcript: string | undefined):
 }
 // The requests a handoff document carries. Requests hold pasted markdown (`## …` lines), so a section ends
 // only at the document's own next heading, and a request at a `### <number>` line.
-const SECTIONS = ['\n## Requests from earlier chats', '\n## User requests (verbatim)', '\n## Last answers'];
+const SECTIONS = ['\n## Requests from earlier chats', '\n## User requests (verbatim)', '\n## Last answers', '\n' + WORK_HEADING];
 export function documentRequests(text: string) {
   const found: string[] = [];
   for (const heading of SECTIONS.slice(0, 2)) {
@@ -588,7 +611,7 @@ export function performHandoff(input: {store: Store | null; taskId: string | nul
   // document then shows that file as it stands, never a version rewritten from the chat.
   const work = workViews(input.root, [tree, ...(input.works ?? [])], input.state);
   writeFileSync(documentPath, handoffDocument({task, archive: archive.path, transcript: input.transcript,
-    workspace: input.workspace, prompt: input.pending, finished: input.finished, commit, state: input.state,
+    workspace: input.workspace, tree, prompt: input.pending, finished: input.finished, commit, state: input.state,
     previous: previous.state, earlier: previous.requests, agents: previous.agents, unseen, work}));
   const record: HandoffRecord = {task: task?.id ?? '', from_session: key, name, archive: archive.path,
     document: documentPath, prompt: '', old_session: 'archived', launch: input.headless ? 'started' : 'manual',

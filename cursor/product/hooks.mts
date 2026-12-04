@@ -134,6 +134,9 @@ export function normalize(platform: string, event: string, raw: Bag): HookEvent 
     cwd = raw.workspacePaths?.[0] ?? raw.cwd; session = raw.conversationId; transcript = raw.transcriptPath;
     prompt = raw.lastUserInput; model = raw.modelName;
     repeat = !!raw.continuationActive;
+    // agy 1.5.x sends `rootConversationId` in every hook, inside subagents too: a subagent's own conversation differs.
+    if (typeof raw.rootConversationId === 'string' && raw.rootConversationId && raw.rootConversationId !== raw.conversationId
+      && /^[A-Za-z0-9_-]{1,64}$/.test(String(raw.conversationId))) agent = raw.conversationId;
     message = raw.lastAssistantMessage ?? (phase === 'stop' ? antigravityLastAnswer(transcript) : undefined);
     if (Number.isSafeInteger(raw.stepIdx)) step = raw.stepIdx;
   }
@@ -1523,10 +1526,12 @@ export function shellReads(command: string, cwd: string): string[] {
 const isReadTool = (name: string) => name === 'Read' || name === 'read_file';
 const isAgentTool = (name: string) => name === 'Agent' || name === 'Task' || name === 'invoke_subagent';
 const readPath = (args: Bag | undefined) => typeof args?.file_path === 'string' ? args.file_path : typeof args?.Path === 'string' ? args.Path : null;
-function largeReadRefusal(root: string, event: HookEvent, policy: Bag | undefined): string | null {
+// `own`: the handoff document this session took over; the successor is told to read it whole (`handoff_document`).
+function largeReadRefusal(root: string, event: HookEvent, policy: Bag | undefined, own?: string): string | null {
   const filePath = isReadTool(event.name) ? readPath(event.args) : null;
-  const paths = isReadTool(event.name) ? (wholeRead(event.args) && filePath ? [filePath] : [])
-    : event.tool === 'shell' && event.command ? shellReads(event.command, event.cwd) : [];
+  const same = (path: string) => !!own && resolve(event.cwd, path).toLowerCase() === resolve(own).toLowerCase();
+  const paths = (isReadTool(event.name) ? (wholeRead(event.args) && filePath ? [filePath] : [])
+    : event.tool === 'shell' && event.command ? shellReads(event.command, event.cwd) : []).filter(path => !same(path));
   if (!paths.length) return null;
   const found = largeDocuments(paths, event.cwd, policy);
   if (!found.length) return null;
@@ -1543,7 +1548,10 @@ const rememberWork = (state: HookState, folder: string) => { state.works = [...(
 function noteRead(root: string, env: Bag, event: HookEvent, state: HookState) {
   const rawPath = readPath(event.args);
   const path = rawPath ? resolve(event.cwd, rawPath) : null;
-  if (!path) return;
+  // Orkestra's own files and chat transcripts are no work documents (live 05.12.2026: handoff documents
+  // and transcripts filled the work state of the home folder).
+  const inside = (parent: string) => { const at = relative(parent, path!); return !at.startsWith('..') && !isAbsolute(at); };
+  if (!path || inside(root) || inside(join(homedir(), '.claude', 'projects'))) return;
   try {
     const policy = loadProfile(root, findProject(root, event.cwd, env)?.project ?? 'default').policy;
     const {max, extensions} = largeReadRules(policy);
@@ -1898,7 +1906,7 @@ function stopHandoff(root: string, store: Store | null, task: Bag | null, event:
   const values = calibration(store, root, event.platform);
   // ADR-0434: Claude Code's Stop can send the turn back to the model, which still has the cache warm
   // (a headless process too, within its own turn): the old chat writes its handoff state first.
-  const summary = event.platform === 'claude-code' && event.phase === 'stop';
+  const summary = (event.platform === 'claude-code' || event.platform === 'antigravity') && event.phase === 'stop';
   // A headless turn ends its process: the next `-p --resume` process wrote the whole conversation to
   // the cache again on every turn (C10 r8, handoff-dose-claude-resume.json), so its next call is cold.
   const decided = decideHandoff({context: state.context ?? 0, window: decisionWindow(root, event.platform, state.window ?? windowFor(null)),
@@ -2050,6 +2058,7 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
       if (record && existsSync(record.document)) {
         if (!record.successor) { record.successor = sessionKey(event.session); writeRecord(record, marker); }
         state.successorOf = marker;
+        state.successorDocument = record.document;
         // ADR-0440: the answer the clear removed reaches the user through the successor's first reply;
         // a systemMessage notice is folded shut on the desktop (live 01.12.2026).
         return {context: readFileSync(record.document, 'utf8'), document: record.document};
@@ -2287,8 +2296,10 @@ function shellEnded(root: string, project: string, event: HookEvent, state: Hook
 // session's branch, then a local merge into the default branch. Stage 1 (analysis) writes no commit,
 // a handed-off chat does nothing (the handoff commits itself). The result is one user-only line.
 function integrateTurn(root: string, found: {project: string} | null, holder: string, event: HookEvent, task: Bag | null,
-  state: HookState, store: Store | null, now: number): Outcome | null {
-  if (!found || state.handoff || task?.phase === 'analysis') return null;
+  state: HookState, store: Store | null, now: number, wound = false): Outcome | null {
+  // A turn wound up at the ceiling, or one that writes the handoff state, hands off: its work stays on its
+  // branch (live 05.12.2026: WIP commits with failing tests were merged into main at 5 handoffs).
+  if (!found || state.handoff || wound || state.summary || stateBlock(event.message) || task?.phase === 'analysis') return null;
   // ADR-0465: a background command (a test, a build) is still running; its result decides the work.
   if (state.background?.some(item => item.until > now)) return null;
   let policy: Bag;
@@ -2454,7 +2465,7 @@ type HookState = {question: boolean; approved: boolean; settings: boolean; promp
   // Handoff (ADR-0367): platform entry point, last measured context, its window, time and cache
   // lifetime; the record key when this chat was handed off; the record this chat succeeded.
   entry?: string; context?: number; window?: number; lastAt?: number; ttl?: number; handoff?: string;
-  successorOf?: string; baseRecorded?: boolean; answering?: string;
+  successorOf?: string; successorDocument?: string; baseRecorded?: boolean; answering?: string;
   // ADR-0471: a successor's context when its first turn ended: how much reading the work back in took.
   settled?: number;
   // Claude Code: the open task went into this session's context with its first prompt (SessionStart is async).
@@ -2864,11 +2875,11 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
     save();
     const policy = loadProfile(root, findProject(root, event.cwd, env)?.project ?? 'default').policy;
     if (credentialRead(event)) return {decision:'deny', reason:message(policy?.language, 'credential', '')};
-    const refused = event.agent ? null : largeReadRefusal(root, event, policy);
+    const refused = event.agent ? null : largeReadRefusal(root, event, policy, state.successorDocument);
     return refused ? {decision:'deny', reason:refused} : {decision:'allow'};
   }
   // ADR-0473: a subagent's summary of a `Document: <path>` its prompt named goes into the work state document.
-  if (event.phase === 'post' && isAgentTool(event.name)) { noteSummary(root, event, raw.tool_response, state, now); save(); return {}; }
+  if (event.phase === 'post' && isAgentTool(event.name)) { noteSummary(root, event, raw.tool_response ?? raw.result, state, now); save(); return {}; }
   if (event.phase === 'prompt') {
     turn(state, event.prompt ?? '', now);
     if (state.background?.length) state.background = state.background.filter(item => item.until > now && !(event.prompt ?? '').includes(item.id));
@@ -2996,7 +3007,7 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       store.update(task.id, 'model', {model:event.model});
       task = store.task(task.id);
     }
-    const integrated = event.phase === 'stop' ? integrateTurn(root, found, holder, event, task, state, store, now) : null;
+    const integrated = event.phase === 'stop' ? integrateTurn(root, found, holder, event, task, state, store, now, wound) : null;
     // Progress for the watchdog: a working-tree state this session has not seen yet.
     const progressed = (tree: string | null) => {
       if (!tree || state.trees.includes(tree)) return;

@@ -10,6 +10,7 @@
 // The handoff document shows the view and names the file; it never rewrites it from the chat.
 import {existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync} from 'node:fs';
 import {basename, dirname, isAbsolute, join, relative, resolve} from 'node:path';
+import {homedir} from 'node:os';
 import {digest, redact} from './state.mts';
 import {checkout, memoryFile, topicFile} from './memory.mts';
 import {renameWithRetry} from './fsutil.mts';
@@ -33,7 +34,8 @@ function topicFolders(root: string) {
   let names: string[] = [];
   try { names = readdirSync(dir).filter(name => name.endsWith('.md')); } catch { return []; }
   return names.map(name => LEDGER_FOLDER.exec(readFileSync(join(dir, name), 'utf8').slice(0, 1000))?.[1]?.trim())
-    .filter((folder): folder is string => !!folder).sort((a, b) => b.length - a.length);
+    // The home folder is no topic: every path under it (Orkestra, other projects) would join one work.
+    .filter((folder): folder is string => !!folder && key(folder) !== key(homedir())).sort((a, b) => b.length - a.length);
 }
 // The work folder a path belongs to and that work's decision ledger.
 export function workFolder(root: string, path: string): {folder: string; ledger: string} {
@@ -46,8 +48,18 @@ export function workFolder(root: string, path: string): {folder: string; ledger:
   return {folder, ledger: topicFile(root, folder)};
 }
 // Worktrees of one repository share one document: the key is the ledger (shared git folder), the folder is shown.
-export const workFile = (root: string, work: {folder: string; ledger: string}) =>
-  join(root, 'state', 'memory', 'work', slug(basename(work.folder)) + '-' + digest(['work', key(work.ledger)]).slice(0, 8) + '.md');
+// The name comes from the ledger too (live 05.12.2026: three worktrees of RNV kept three files of one key);
+// the newest file under an older, folder-named name is taken over.
+export function workFile(root: string, work: {folder: string; ledger: string}) {
+  const dir = join(root, 'state', 'memory', 'work'), tail = '-' + digest(['work', key(work.ledger)]).slice(0, 8) + '.md';
+  const file = join(dir, slug(basename(work.ledger, '.md').replace(/-[0-9a-f]{8}$/, '')) + tail);
+  if (existsSync(file)) return file;
+  let names: string[] = [];
+  try { names = readdirSync(dir).filter(name => name.endsWith(tail)); } catch { return file; }
+  const old = names.map(name => join(dir, name)).sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
+  if (old) try { renameWithRetry(old, file); } catch { return old; }
+  return file;
+}
 
 type Work = {folder: string; sections: Record<Section, string[]>};
 function parse(text: string, folder: string): Work {
@@ -80,7 +92,10 @@ function update(root: string, path: string, change: (work: Work) => void, at: nu
   write(file, work, target.ledger, at);
   return file;
 }
-const day = (at: number) => new Date(at).toISOString().slice(0, 10);
+// The user's calendar day: at 01:33 in Istanbul the UTC date is still yesterday.
+const day = (at: number) => { const date = new Date(at); return date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0'); };
+// An item copied back from a view carries its number and date; the new line gets one date only.
+const undated = (item: string) => item.replace(/^- /, '').replace(/^(?:\d+\. )?\d{4}-\d{2}-\d{2} · /, '');
 const minute = (ms: number) => new Date(ms).toISOString().slice(0, 16) + 'Z';
 
 // A document read: one line per path, the newest read last. `summary` replaces the range note.
@@ -113,7 +128,7 @@ export function knownSummary(root: string, path: string, note: Pick<DocumentNote
 export function noteOpenWork(root: string, folder: string, items: string[], at = Date.now()) {
   if (!items.length) return null;
   return update(root, folder, work => {
-    work.sections['Open work'] = items.map(item => '- ' + day(at) + ' · ' + redact(clip(flat(item.replace(/^- /, '')), ENTRY_CHARS)));
+    work.sections['Open work'] = items.map(item => '- ' + day(at) + ' · ' + redact(clip(flat(undated(item)), ENTRY_CHARS)));
   }, at);
 }
 
@@ -124,7 +139,7 @@ export function noteResults(root: string, folder: string, items: string[], at = 
   return update(root, folder, work => {
     const seen = new Set(work.sections.Results.map(bare));
     for (const item of items) {
-      const text = redact(clip(flat(item.replace(/^- /, '')), ENTRY_CHARS));
+      const text = redact(clip(flat(undated(item)), ENTRY_CHARS));
       if (!seen.has(text.toLowerCase())) { work.sections.Results.push('- ' + day(at) + ' · ' + text); seen.add(text.toLowerCase()); }
     }
   }, at);
