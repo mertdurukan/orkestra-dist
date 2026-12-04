@@ -10,6 +10,7 @@ type Text = (arg: string) => string;
 export const STATE_HEADING = '# Handoff state';
 const STATE_BLOCK = STATE_HEADING + '\n## Decisions\n- each decision made or approved, with its reason; approaches tried and dropped, and why'
   + '\n## Open work\n- each unfinished step, next one first, with its file or command'
+  + '\n## Results\n- each measured result, with the file or command output it lives in'
   + '\n## Environment\n- facts learned from tools: systems, servers, databases and schemas, paths, read-only or production limits, errors and their causes (name secrets, never write their values)';
 export const MESSAGES: Record<string, Record<string, Text>> = {
   tr: {
@@ -72,6 +73,11 @@ export const MESSAGES: Record<string, Record<string, Text>> = {
     subagent_model_denied: arg => { const c = JSON.parse(arg); return 'Subagent model: ' + c.model + ' is not allowed in this project; omit `model` or use one of: ' + c.allowed.join(', ') + '.'; },
     // ADR-0470: arg is agent-inputs.mts `agentInputRefusal`.
     agent_inputs: arg => 'Work package gate: ' + arg,
+    // ADR-0473: arg is the documents, each `path (N KB)` with the summary a subagent already wrote, if any.
+    large_read: arg => 'Whole read of a large document stopped: ' + arg + '. A whole document stays in this chat\'s context until the handoff'
+      + ' and the next chat reads it again. Get what you need without it: an Agent call (subagent_type Explore, in the foreground)'
+      + ' whose prompt has the line `Document: <path>` and your question returns the relevant lines and a summary, which Orkestra keeps'
+      + ' in the work state document; or Read with offset and limit; or Grep.',
     subagent_effort_denied: arg => { const c = JSON.parse(arg); return 'Subagent effort: ' + c.effort + ' is above this project\'s ceiling (' + c.ceiling + '); omit `effort` or use ' + c.ceiling + ' or lower.'; },
     // ADR-0465: arg is the command's median run time here, in seconds.
     background: arg => 'Orkestra moved this command to the background: it took about ' + arg + ' s here before. Meanwhile do the steps that do not need its result. Do not poll, sleep on, read the output of, or re-run it: when nothing else is left, end your reply; the result arrives as a notification and you continue then. Commit, merge or push only after its result.',

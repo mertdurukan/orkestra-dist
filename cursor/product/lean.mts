@@ -7,9 +7,9 @@ import {dirname, join} from 'node:path';
 import {renameWithRetry} from './fsutil.mts';
 
 export const LEAN_DENY = ['Skill', 'Agent', 'Task'];
-const SETTINGS = '.claude/settings.local.json', INCLUDE = '.worktreeinclude';
+export const SETTINGS = '.claude/settings.local.json', INCLUDE = '.worktreeinclude';
 
-function atomicWrite(file: string, content: string) {
+export function atomicWrite(file: string, content: string) {
   mkdirSync(dirname(file), {recursive: true});
   const temp = file + '.' + process.pid + '.tmp';
   writeFileSync(temp, content, 'utf8');

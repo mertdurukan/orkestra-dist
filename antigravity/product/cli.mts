@@ -10,6 +10,8 @@ import { migrate } from './migrate.mts';
 import { mcpCommand } from './mcp.mts';
 import { credentialCommand } from './credentials.mts';
 import { leanCommand } from './lean.mts';
+import { connectorsCommand } from './connectors.mts';
+import { workCommand } from './work-state.mts';
 import { decisionCommand } from './memory.mts';
 import { ensureShortcut, moveRoot } from './location.mts';
 import { serveSettings } from './settings-ui.mts';
@@ -21,7 +23,7 @@ import { CATALOG_SQL, compareSchemas } from './environments.mts';
 // usage and the actual model are recorded by the platform hooks; diagnosis is `summary --field teshis`.
 const commands = ['init', 'doctor', 'settings-path', 'settings-export', 'settings-import', 'settings-set', 'settings-location', 'settings-ui', 'profile',
   'start', 'status', 'checkpoint', 'close', 'handoff', 'archive',
-  'pause', 'resume', 'cancel', 'replan', 'approve', 'summary', 'continuation', 'metrics', 'migrate', 'finding', 'gate-verdict', 'mcp', 'lean', 'env-check', 'credential', 'decision'];
+  'pause', 'resume', 'cancel', 'replan', 'approve', 'summary', 'continuation', 'metrics', 'migrate', 'finding', 'gate-verdict', 'mcp', 'lean', 'connectors', 'env-check', 'credential', 'decision', 'work'];
 
 // One syntax line per command: `--help` returns them and a malformed call names its own line, so a
 // model never has to guess the form (25.11.2026: 42 of 58 launcher failures were guessed forms).
@@ -42,9 +44,11 @@ export const USAGE: Record<string, string> = {
   migrate: 'migrate --from FOLDER --project ID [--apply]',
   mcp: 'mcp status | mcp enable|disable jira|github|postgresql [--platform claude-code|cursor|antigravity] [--apply]',
   lean: 'lean status | lean on|off [--apply]',
+  connectors: 'connectors status | connectors suggest | connectors off|on [SERVER] [--apply]',
   'env-check': 'env-check --sql | env-check TASK --work FILE --reference FILE',
   credential: 'credential list --project ID | credential show|set NAME --project ID | credential import --project ID [--apply]',
   decision: 'decision add TEXT [--reason TEXT] [--supersedes K-N] [--topic FOLDER]',
+  work: 'work show | work add result|open TEXT [--where PATH] | work done N [--topic FOLDER]',
 };
 export const HELP = {
   usage: 'node cli.mts --platform ID --project ID COMMAND ...; in a package: node launcher.mjs --surface cli task --project PROJECT [--model MODEL] COMMAND ...',
@@ -77,11 +81,11 @@ async function command(argv: string[], root: string) {
     repair: { type: 'boolean' }, all: { type: 'boolean' }, from: { type: 'string' }, quote: { type: 'string' }, gate: { type: 'string' },
     seq: { type: 'string' }, verdict: { type: 'string' }, shortcut: { type: 'boolean' },
     sql: { type: 'boolean' }, work: { type: 'string' }, reference: { type: 'string' },
-    reason: { type: 'string' }, supersedes: { type: 'string' }, topic: { type: 'string' }, brief: { type: 'string' },
+    reason: { type: 'string' }, where: { type: 'string' }, supersedes: { type: 'string' }, topic: { type: 'string' }, brief: { type: 'string' },
   } });
   const [command, subject, stage, ...extra] = positionals;
   if (values.help) return HELP;
-  if (!commands.includes(command) || extra.length || (stage !== undefined && !['settings-set','finding','mcp','credential','decision'].includes(command)))
+  if (!commands.includes(command) || extra.length > (command === 'work' ? 1 : 0) || (stage !== undefined && !['settings-set','finding','mcp','credential','decision','connectors','work'].includes(command)))
     throw new Error('unknown command or excess arguments');
   if (command === 'continuation') {
     // Continue, compact or hand off: measured options in, one choice out. Malformed adapter JSON
@@ -143,6 +147,16 @@ async function command(argv: string[], root: string) {
     // Per-project token saving (docs/token-deneyleri.md); dry run unless --apply.
     if (!subject) throw new Error('lean needs status, on or off');
     return leanCommand(process.cwd(), {action: subject, apply: !!values.apply});
+  }
+  if (command === 'connectors') {
+    // Connector profile (ADR-0473): MCP servers the workspace's work never calls are denied; dry run unless --apply.
+    if (!subject) throw new Error('connectors needs status, suggest, off or on');
+    return connectorsCommand(process.cwd(), {action: subject, server: stage, apply: !!values.apply});
+  }
+  if (command === 'work') {
+    // Work state document (ADR-0473): the work's open items and results, kept in one file.
+    return workCommand(root, process.cwd(), subject, {kind: subject === 'add' ? stage : undefined,
+      text: subject === 'done' ? stage : extra[0] ?? undefined, where: values.where, topic: values.topic});
   }
   // Environment contract (ADR-0396): the catalog query both databases answer read-only.
   if (command === 'env-check' && values.sql) {

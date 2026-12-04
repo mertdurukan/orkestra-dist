@@ -7,7 +7,7 @@
 // Every refusal is `deny` with a reason on all three platforms; approval comes from the user's own
 // words in that turn, never from a platform `ask` dialog (not enforced by every platform).
 import {closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync} from 'node:fs';
-import {basename, dirname, isAbsolute, join, relative, resolve} from 'node:path';
+import {basename, dirname, extname, isAbsolute, join, relative, resolve} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {homedir, tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
@@ -22,6 +22,8 @@ import {launchPrompt, openSuccessor, requestFile, type Open} from './successor.m
 import {endTurn, turnLine} from './integration.mts';
 import {awaited, SENDEN} from './awaited.mts';
 import {agentInputRefusal} from './agent-inputs.mts';
+import {agentResult, documentLines, largeDocuments, largeReadRules, MAX_BYTES, wholeRead} from './large-reads.mts';
+import {knownSummary, noteDocument, workFolder} from './work-state.mts';
 import {checkout, decisionBlock, ledgers, projectMemory, recall, recordDecision} from './memory.mts';
 import {message, STATE_HEADING} from './messages.mts';
 import {viewableCopy, viewableMentions} from './viewable.mts';
@@ -1473,6 +1475,69 @@ function invoked(command: string, depth = 0): {runs: Word[][]; code: string[]; p
   }
   return {runs, code, programs};
 }
+// ADR-0473: the files a shell line prints whole: a reader (`cat`, `type`, `Get-Content`, `more`, `bat`) whose
+// output is not piped on to another command and that takes no line count (`-n`, `-TotalCount`, `-Head`, `-Tail`).
+const READERS = /^(?:cat|type|gc|get-content|more|bat|less)$/;
+const COUNTED = /^-(?:n\d*|totalcount|head|tail|first|last)$/i;
+export function shellReads(command: string, cwd: string): string[] {
+  const list = segments(withoutBodies(command)).filter(segment => !segment.group);
+  const found: string[] = [];
+  list.forEach((segment, index) => {
+    const words = commandStart(segment.words).words;
+    const program = words[0]?.text.toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '');
+    if (!program || !READERS.test(program) || list[index + 1]?.piped || words.some(word => COUNTED.test(word.text))) return;
+    for (const word of words.slice(1)) {
+      const text = word.text.replace(/^-(?:path|literalpath):/i, '');
+      if (word.dynamic || !text || text.startsWith('-')) continue;
+      found.push(resolve(cwd, text));
+    }
+  });
+  return found;
+}
+function largeReadRefusal(root: string, event: HookEvent, policy: Bag | undefined): string | null {
+  const paths = event.name === 'Read' ? (wholeRead(event.args) && typeof event.args?.file_path === 'string' ? [event.args.file_path] : [])
+    : event.tool === 'shell' && event.command ? shellReads(event.command, event.cwd) : [];
+  if (!paths.length) return null;
+  const found = largeDocuments(paths, event.cwd, policy);
+  if (!found.length) return null;
+  const listed = found.map(item => {
+    let summary: string | null = null;
+    try { summary = knownSummary(root, item.path, item); }
+    catch (error) { console.error('orkestra work state: ' + (error instanceof Error ? error.message : String(error))); }
+    return '`' + item.path + '` (' + Math.round(item.bytes / 1024) + ' KB)' + (summary ? '; summary kept from an earlier read of this version: ' + summary : '');
+  });
+  return message('en', 'large_read', listed.join(', '));
+}
+const rememberWork = (state: HookState, folder: string) => { state.works = [...(state.works ?? []).filter(item => item !== folder), folder].slice(-4); };
+// ADR-0473: a document the chat or its subagent read, with its range; small files and code are not listed.
+function noteRead(root: string, env: Bag, event: HookEvent, state: HookState) {
+  const path = typeof event.args?.file_path === 'string' ? resolve(event.cwd, event.args.file_path) : null;
+  if (!path) return;
+  try {
+    const policy = loadProfile(root, findProject(root, event.cwd, env)?.project ?? 'default').policy;
+    const {max, extensions} = largeReadRules(policy);
+    if (!extensions.includes(extname(path).toLowerCase())) return;
+    const info = statSync(path);
+    if (!info.isFile() || info.size < Math.min(max || MAX_BYTES, MAX_BYTES) / 4) return;
+    const offset = Number(event.args?.offset ?? 1), limit = Number(event.args?.limit);
+    const range = wholeRead(event.args) ? undefined : 'lines ' + offset + '–' + (Number.isFinite(limit) ? offset + limit - 1 : 'end');
+    noteDocument(root, path, {bytes: info.size, modified: info.mtimeMs, range});
+    rememberWork(state, workFolder(root, path).folder);
+  } catch (error) { console.error('orkestra work state: ' + (error instanceof Error ? error.message : String(error))); }
+}
+function noteSummary(root: string, event: HookEvent, response: unknown, state: HookState, now: number) {
+  if (event.agent) return;
+  const summary = agentResult(response).trim();
+  // A background agent's call result is its launch note; its summary arrives later as a notification.
+  if (!summary || /^Async agent launched/.test(summary)) return;
+  for (const path of documentLines(event.args?.prompt, event.cwd)) {
+    try {
+      const info = statSync(path);
+      noteDocument(root, path, {bytes: info.size, modified: info.mtimeMs, summary}, now);
+      rememberWork(state, workFolder(root, path).folder);
+    } catch (error) { console.error('orkestra work state: ' + (error instanceof Error ? error.message : String(error))); }
+  }
+}
 // `git [-C dir] [-c key=value] [--git-dir=..] push ...` → 'push'.
 function gitIndex(words: Word[]) {
   if (words[0]?.dynamic || words[0]?.text.toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '') !== 'git') return undefined;
@@ -1781,7 +1846,7 @@ function carryPrompt(root: string, session: string, record: HandoffRecord, key: 
 }
 // The successor opener (ADR-0374) with what the platform tells about the surface.
 const opener = (options: Options, state: HookState, env: Bag, cwd?: string) =>
-  ({open: options.open, entry: state.entry, model: state.answering ?? state.model, env, cwd});
+  ({open: options.open, entry: state.entry, model: state.answering ?? state.model, env, cwd, works: state.works});
 // Turn end (and compaction): decide with the measured context.
 // Cache write price of the answering model in cache-read tokens; an unpriced model is noted for doctor.
 function priced(root: string, platform: string, state: HookState) {
@@ -2387,7 +2452,9 @@ type HookState = {question: boolean; approved: boolean; settings: boolean; promp
   carry?: string; carryTurn?: string;
   // ADR-0465: start of each running shell call; background tasks not yet reported finished, each with
   // a time after which it no longer holds the turn-end integration.
-  shellAt?: Record<string, number>; background?: {id: string; until: number}[]};
+  shellAt?: Record<string, number>; background?: {id: string; until: number}[];
+  // ADR-0473: the work folders whose work state document this chat updated (newest last).
+  works?: string[]};
 const EMPTY: HookState = {question:false, approved:false, settings:false, prompt:null, promptText:null, offset:0, seen:[], failures:{}, pending:[],
   calls:0, idle:0, turnStart:0, trees:[], reported:[]};
 const fresh = (): HookState => ({...EMPTY, seen:[], failures:{}, pending:[], trees:[], reported:[]});
@@ -2715,8 +2782,19 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
   } else if (state.locked) {
     renewLocks(root, holder, now, event.phase === 'pre' && event.tool === 'shell' ? LOCK_INFLIGHT_MS : LOCK_TTL_MS);
   }
-  // Read comes only for the viewable copy (ADR-0409, `handle`); it moves no counter.
-  if (event.phase === 'post' && event.name === 'Read') { save(); return {}; }
+  // Read comes for the viewable copy (ADR-0409, `handle`) and the work state document (ADR-0473); it moves no counter.
+  if (event.phase === 'post' && event.name === 'Read') { noteRead(root, env, event, state); save(); return {}; }
+  // ADR-0473: Read reaches PreToolUse only for the large document gate; it counts toward no budget.
+  // The credential gate (ADR-0439) still holds a Read; other platforms keep the full gate.
+  if (platform === 'claude-code' && event.phase === 'pre' && event.name === 'Read') {
+    save();
+    const policy = loadProfile(root, findProject(root, event.cwd, env)?.project ?? 'default').policy;
+    if (credentialRead(event)) return {decision:'deny', reason:message(policy?.language, 'credential', '')};
+    const refused = event.agent ? null : largeReadRefusal(root, event, policy);
+    return refused ? {decision:'deny', reason:refused} : {decision:'allow'};
+  }
+  // ADR-0473: a subagent's summary of a `Document: <path>` its prompt named goes into the work state document.
+  if (event.phase === 'post' && (event.name === 'Agent' || event.name === 'Task')) { noteSummary(root, event, raw.tool_response, state, now); save(); return {}; }
   if (event.phase === 'prompt') {
     turn(state, event.prompt ?? '', now);
     if (state.background?.length) state.background = state.background.filter(item => item.until > now && !(event.prompt ?? '').includes(item.id));
@@ -2939,6 +3017,11 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
         if (store && task) store.event(task.id, violation.gate, {tool: event.name, targets: targets.slice(0, 8),
           ...(targets.length > 8 ? {targets_more: targets.length - 8} : {}), reason: violation.reason,
           scope: task.scope ?? [], ...(event.command ? {command: clip(redact(event.command.trim()), 240)} : {})});
+      }
+      // ADR-0473: a whole read of a large document in the main chat goes to a subagent instead.
+      if (platform === 'claude-code' && !event.agent && event.tool === 'shell') {
+        const refused = largeReadRefusal(root, event, profile.policy);
+        if (refused) return {decision:'deny', reason:refused};
       }
       // Work package gate (ADR-0470): an Agent call that names a large source of the project's profile carries a narrow package.
       if (platform === 'claude-code' && !context.model && (event.name === 'Agent' || event.name === 'Task')) {

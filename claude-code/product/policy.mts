@@ -8,6 +8,7 @@ import { digest, identifier, present, readText } from './state.mts';
 import { renameWithRetry } from './fsutil.mts';
 import { validateEnvironments } from './environments.mts';
 import { validateAgentInputs } from './agent-inputs.mts';
+import { validateLargeReads } from './large-reads.mts';
 
 // Project: the device.yaml workspace that contains the working directory, else ORKESTRA_PROJECT.
 // The hooks and the task commands (ADR-0467) resolve it the same way. The parsed file is kept while its
@@ -152,12 +153,13 @@ export function validateConfig(data: unknown) {
   if (settings.defaults!==undefined) entries.push(['defaults',settings.defaults]);
   for (const [name,v] of entries) within(name, () => {
     identifier(name);
-    const p=object(v,['mode','imported_mode','language','allowed_models','models','limits','integration','environments','agent_inputs',...Object.keys(fields),
+    const p=object(v,['mode','imported_mode','language','allowed_models','models','limits','integration','environments','agent_inputs','large_reads',...Object.keys(fields),
       ...REMOVED_SECTIONS]);
     for (const section of REMOVED_SECTIONS) delete p[section];
     if (p.limits!==undefined) validateLimits(p.limits);
     if (p.environments!==undefined) validateEnvironments(p.environments);
     if (p.agent_inputs!==undefined) validateAgentInputs(p.agent_inputs);
+    if (p.large_reads!==undefined) validateLargeReads(p.large_reads);
     if (p.integration!==undefined)
       for (const [key,item] of Object.entries(object(p.integration,Object.keys(INTEGRATION))))
         if (!INTEGRATION[key].includes(item as string)) throw new Error('invalid integration setting: integration.' + key);

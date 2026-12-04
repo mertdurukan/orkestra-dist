@@ -9,6 +9,7 @@ import {createHash} from 'node:crypto';
 import {limitMode, redact, type Store} from './state.mts';
 import {commitWorkspace, type CommitResult, type Open, type OpenState} from './successor.mts';
 import {STATE_HEADING} from './messages.mts';
+import {noteOpenWork, noteResults, workFile, workFolder, workView} from './work-state.mts';
 
 // Prices come from the model profile table (`models.mts`, `models.json`), in cache-read tokens.
 // Calibrated by the live C10 dose-response (ADR-0367 revision 8, Sonnet 5.5, 12 bases of 50k-400k,
@@ -375,6 +376,25 @@ function carry(previous: string, state: string) {
 }
 // task null: a chat without an open task (revision 3); the document carries the requests verbatim,
 // the last answers and git only. finished: the task this chat completed, named for reference.
+// ADR-0473: the work state documents a handoff shows. The block's open work is the chat's newest list.
+export const WORK_HEADING = '## Work state (kept in a file while the work ran; it replaces re-reading what it lists)';
+function workViews(root: string, folders: string[], block: string | null | undefined) {
+  const open = block ? items(block, /^Open work/).map(line => line.replace(/^- /, '')) : [];
+  const files = new Map<string, string>();
+  for (const folder of folders) {
+    try {
+      const target = workFolder(root, folder), file = workFile(root, target);
+      if (!files.has(file)) files.set(file, target.folder);
+    } catch (error) { console.error('orkestra work state: ' + (error instanceof Error ? error.message : String(error))); }
+  }
+  const results = block ? items(block, /^Results/).map(line => line.replace(/^- /, '')) : [];
+  const first = [...files.values()][0];
+  try {
+    if (first && open.length) noteOpenWork(root, first, open);
+    if (first && results.length) noteResults(root, first, results);
+  } catch (error) { console.error('orkestra work state: ' + (error instanceof Error ? error.message : String(error))); }
+  return [...files.values()].map(folder => workView(root, folder)).filter((view): view is string => !!view);
+}
 export function handoffDocument(input: {task: Bag | null; archive: string; transcript?: string; workspace: string;
   prompt?: string; finished?: Bag | null; commit?: CommitResult;
   // ADR-0434: the block the old chat wrote; previous: the block of the handoff this chat came from.
@@ -383,7 +403,9 @@ export function handoffDocument(input: {task: Bag | null; archive: string; trans
   // requests of the chats before this one.
   unseen?: string | null; earlier?: string[];
   // ADR-0462: the agent lines of the previous handoff document.
-  agents?: string[]}) {
+  agents?: string[];
+  // ADR-0473: the work state documents of the chat's work folders, as they stand.
+  work?: string[]}) {
   const {task} = input;
   const {users, answers, asked} = conversation(input.transcript);
   // ADR-0446: a request that answers a `Senden:` block carries that block, quoted above its own words; the
@@ -408,6 +430,7 @@ export function handoffDocument(input: {task: Bag | null; archive: string; trans
   const carried = input.state && input.previous ? carry(input.previous, input.state) : [];
   const state = input.state ? ['', STATE_HEADING + ' (written by the previous chat)', input.state.replace(/^## /gm, '### '), ...carried]
     : input.previous ? ['', STATE_HEADING + ' (from the handoff before; the previous chat wrote none)', input.previous.replace(/^## /gm, '### ')] : [];
+  const work = (input.work ?? []).flatMap(view => ['', WORK_HEADING, view]);
   const shown = unseen ? ['', '## Last answer of the previous chat (the user has not read it; repeat it verbatim first)', clip(unseen, UNSEEN_CHARS)] : [];
   const environment = ['', '## Where the work is', '- folder: ' + input.workspace, ...(git.branch ? ['- branch: ' + git.branch] : []),
     ...(git.commits.length ? ['- last commits: ' + git.commits.join(' | ')] : []), ...(used.length ? ['- MCP servers used: ' + used.join(', ')] : []),
@@ -431,7 +454,7 @@ export function handoffDocument(input: {task: Bag | null; archive: string; trans
       'No task in the task store' + (done ? `; finished task: ${done.short || done.id} — ${done.title}` : '') + '.',
       'This document replaces the previous chat; the user requests below are verbatim and still apply.', '',
       '## First move', firstMove(input.prompt, unseen, input.state ?? input.previous),
-      ...pending, ...shown, ...state, ...environment, ...earlier, ...tree, ...requests, ...last,
+      ...pending, ...shown, ...work, ...state, ...environment, ...earlier, ...tree, ...requests, ...last,
     ].join('\n')), DOCUMENT_CHARS);
   }
   const criteria = (task.criteria as string[]).map((criterion, index) => (index + 1) + '. ' + criterion);
@@ -442,7 +465,7 @@ export function handoffDocument(input: {task: Bag | null; archive: string; trans
     `Task: ${task.id} · status ${task.status}/${task.phase} · archive: ${input.archive}`,
     'This document replaces the previous chat; the user requests below are verbatim and still apply.', '',
     '## First move', task.status === 'open' ? 'Complete the criteria in order: ' + (task.criteria as string[]).join(' | ') : 'Task closed; answer the pending request.',
-    ...pending, ...shown, ...state, ...environment, ...earlier,
+    ...pending, ...shown, ...work, ...state, ...environment, ...earlier,
     '', '## Criteria', ...criteria,
     ...(summary.length ? ['', '## Summary', ...summary] : []),
     ...(task.checkpoint ? ['', '## Checkpoint', String(task.checkpoint)] : []),
@@ -544,7 +567,9 @@ export function performHandoff(input: {store: Store | null; taskId: string | nul
   // ADR-0434: the handoff state block the old chat wrote (null: it wrote none).
   state?: string | null;
   // ADR-0440: the turn-end answer the user had not seen (a Stop handoff without a pending request).
-  unseen?: string | null}) {
+  unseen?: string | null;
+  // ADR-0473: the work folders whose work state document the chat updated; the session folder is always one.
+  works?: string[]}) {
   const {store, taskId, session, decision} = input;
   const key = sessionKey(session);
   const directory = handoffDirectory(input.root, input.platform, store);
@@ -559,9 +584,12 @@ export function performHandoff(input: {store: Store | null; taskId: string | nul
   const commit = input.commit === false ? undefined : commitWorkspace(tree, name);
   const previous = previousHandoff([directory, handoffDirectory(input.root, input.platform, null)], input.transcript);
   const unseen = input.unseen?.trim() ? redact(clip(input.unseen.trim(), UNSEEN_CHARS)) : undefined;
+  // ADR-0473: the open work of the block the chat wrote goes into the work state document first; the
+  // document then shows that file as it stands, never a version rewritten from the chat.
+  const work = workViews(input.root, [tree, ...(input.works ?? [])], input.state);
   writeFileSync(documentPath, handoffDocument({task, archive: archive.path, transcript: input.transcript,
     workspace: input.workspace, prompt: input.pending, finished: input.finished, commit, state: input.state,
-    previous: previous.state, earlier: previous.requests, agents: previous.agents, unseen}));
+    previous: previous.state, earlier: previous.requests, agents: previous.agents, unseen, work}));
   const record: HandoffRecord = {task: task?.id ?? '', from_session: key, name, archive: archive.path,
     document: documentPath, prompt: '', old_session: 'archived', launch: input.headless ? 'started' : 'manual',
     reason: decision.reason, context: decision.context, at: new Date().toISOString(), ...(commit ? {commit} : {}), ...(unseen ? {unseen} : {})};
