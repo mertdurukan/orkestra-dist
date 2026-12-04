@@ -12,6 +12,7 @@ import { credentialCommand } from './credentials.mts';
 import { leanCommand } from './lean.mts';
 import { connectorsCommand } from './connectors.mts';
 import { workCommand } from './work-state.mts';
+import { delegateCommand } from './delegate.mts';
 import { decisionCommand } from './memory.mts';
 import { ensureShortcut, moveRoot } from './location.mts';
 import { serveSettings } from './settings-ui.mts';
@@ -23,7 +24,7 @@ import { CATALOG_SQL, compareSchemas } from './environments.mts';
 // usage and the actual model are recorded by the platform hooks; diagnosis is `summary --field teshis`.
 const commands = ['init', 'doctor', 'settings-path', 'settings-export', 'settings-import', 'settings-set', 'settings-location', 'settings-ui', 'profile',
   'start', 'status', 'checkpoint', 'close', 'handoff', 'archive',
-  'pause', 'resume', 'cancel', 'replan', 'approve', 'summary', 'continuation', 'metrics', 'migrate', 'finding', 'gate-verdict', 'mcp', 'lean', 'connectors', 'env-check', 'credential', 'decision', 'work'];
+  'pause', 'resume', 'cancel', 'replan', 'approve', 'summary', 'continuation', 'metrics', 'migrate', 'finding', 'gate-verdict', 'mcp', 'lean', 'connectors', 'env-check', 'credential', 'decision', 'work', 'delegate'];
 
 // One syntax line per command: `--help` returns them and a malformed call names its own line, so a
 // model never has to guess the form (25.11.2026: 42 of 58 launcher failures were guessed forms).
@@ -49,6 +50,7 @@ export const USAGE: Record<string, string> = {
   credential: 'credential list --project ID | credential show|set NAME --project ID | credential import --project ID [--apply]',
   decision: 'decision add TEXT [--reason TEXT] [--supersedes K-N] [--topic FOLDER]',
   work: 'work show | work add result|open TEXT [--where PATH] | work done N [--topic FOLDER]',
+  delegate: 'delegate status [gpt|gemini] [--refresh] | delegate on|off [gpt|gemini] | delegate run --level simple|standard|moderate|complex|very-complex|critical --task TEXT [--provider gpt|gemini] [--continue] [--read-only]',
 };
 export const HELP = {
   usage: 'node cli.mts --platform ID --project ID COMMAND ...; in a package: node launcher.mjs --surface cli task --project PROJECT [--model MODEL] COMMAND ...',
@@ -82,10 +84,11 @@ async function command(argv: string[], root: string) {
     seq: { type: 'string' }, verdict: { type: 'string' }, shortcut: { type: 'boolean' },
     sql: { type: 'boolean' }, work: { type: 'string' }, reference: { type: 'string' },
     reason: { type: 'string' }, where: { type: 'string' }, supersedes: { type: 'string' }, topic: { type: 'string' }, brief: { type: 'string' },
+    level: { type: 'string' }, task: { type: 'string' }, provider: { type: 'string' }, continue: { type: 'boolean' }, 'read-only': { type: 'boolean' }, refresh: { type: 'boolean' },
   } });
   const [command, subject, stage, ...extra] = positionals;
   if (values.help) return HELP;
-  if (!commands.includes(command) || extra.length > (command === 'work' ? 1 : 0) || (stage !== undefined && !['settings-set','finding','mcp','credential','decision','connectors','work'].includes(command)))
+  if (!commands.includes(command) || extra.length > (command === 'work' ? 1 : 0) || (stage !== undefined && !['settings-set','finding','mcp','credential','decision','connectors','work','delegate'].includes(command)))
     throw new Error('unknown command or excess arguments');
   if (command === 'continuation') {
     // Continue, compact or hand off: measured options in, one choice out. Malformed adapter JSON
@@ -157,6 +160,11 @@ async function command(argv: string[], root: string) {
     // Work state document (ADR-0473): the work's open items and results, kept in one file.
     return workCommand(root, process.cwd(), subject, {kind: subject === 'add' ? stage : undefined,
       text: subject === 'done' ? stage : extra[0] ?? undefined, where: values.where, topic: values.topic});
+  }
+  if (command === 'delegate') {
+    // External subagents (ADR-0474): GPT and Gemini CLIs while their quota lasts, then Claude.
+    return delegateCommand(root, process.cwd(), subject, stage, {level: values.level, task: values.task, provider: values.provider,
+      continue: !!values.continue, readOnly: !!values['read-only'], refresh: !!values.refresh});
   }
   // Environment contract (ADR-0396): the catalog query both databases answer read-only.
   if (command === 'env-check' && values.sql) {

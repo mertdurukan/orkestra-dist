@@ -7,7 +7,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { Band, Left } from '../types'
+import type { Band, Left, Outside } from '../types'
 
 type Request = {
   session: string; key: string; name: string; prompt: string; workspace: string
@@ -598,6 +598,39 @@ let queued: [boolean, boolean] | null = null
 // The seven-day window across all models; null off a subscription, where the engine gives no windows.
 const weekly = (limits: { kind: string; percentUsed: number }[] | undefined) =>
   limits?.find(l => l.kind === 'seven_day')?.percentUsed ?? null
+const fiveHour = (limits: { kind: string; percentUsed: number }[] | undefined) =>
+  limits?.find(l => l.kind === 'five_hour')?.percentUsed ?? null
+
+// External subagents (ADR-0474): the switched-on providers in the orkestra delegate file, which the
+// orkestra CLI writes (switches, quota pauses, quota windows read at most every 10 minutes). A pause whose
+// time has passed shows as active: the CLI clears it at its next look.
+const NAMES: Record<string, string> = { gpt: 'GPT', gemini: 'Gemini' }
+async function outside($: any): Promise<Outside[]> {
+  const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
+  const path = `${home}/.orkestra/state/delegate.json`
+  if (!(await $.fs.exists(path))) return []
+  const state = JSON.parse(await $.fs.read(path))
+  const now = await $.clock.now()
+  return Object.keys(NAMES).filter(key => state.on?.[key]).map(key => {
+    const limits = state.limits?.[key] ?? {}
+    const until = state.paused?.[key]?.until
+    return {
+      name: NAMES[key], paused: until && Date.parse(until) > now ? until : null,
+      five: limits.five_hour?.used ?? null, week: limits.weekly?.used ?? null,
+      fiveResets: limits.five_hour?.resets ?? null, weekResets: limits.weekly?.resets ?? null,
+      at: limits.at ? Date.parse(limits.at) : null,
+    }
+  })
+}
+const DAYS = ['Paz', 'Pzt', 'Sal', 'Çar', 'Per', 'Cum', 'Cmt']
+// A reset time as the clock shows it: "14:05" today, "Pzt 14:05" on another day.
+function at(iso: string | null, now: number) {
+  if (!iso) return ''
+  const t = new Date(Date.parse(iso)), today = new Date(now)
+  const clock = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`
+  return t.toDateString() === today.toDateString() ? clock : `${DAYS[t.getDay()]} ${clock}`
+}
+const percent = (value: number | null | undefined) => value == null ? '?' : `%${Math.round(value)}`
 
 async function refresh($: any, working = false, withLinked = true): Promise<void> {
   if (refreshing) { queued = [working, withLinked || (queued?.[1] ?? false)]; return }
@@ -606,6 +639,9 @@ async function refresh($: any, working = false, withLinked = true): Promise<void
     const usage = await $.session.usage()
     const agents = ((await $.agent.list()) as { status: string }[]).filter(agent => LIVE.has(agent.status)).length
     const linked = withLinked ? (await linkedSessions($)) ?? {} : {}
+    // An unreadable file keeps what the band last showed; its reason goes to the record.
+    let providers: Outside[] | undefined
+    try { providers = await outside($) } catch (error) { await recordCommit($, { ok: false, step: 'delegate', error: error instanceof Error ? error.message : String(error) }) }
     let handedOff = false
     try {
       const taken = (await requestPath($)).replace(/\.json$/, '.taken.json')
@@ -614,7 +650,7 @@ async function refresh($: any, working = false, withLinked = true): Promise<void
     // Only the fields read here are written, onto the band as it is now: live 01.12.2026 a band read
     // before the awaits above was written back whole, dropping a background command started meanwhile.
     await update($, band, b => {
-      const next: Band = { ...b, ...linked, context: usage.context.percent ?? null, weekly: weekly(usage.rateLimits), agents, handedOff }
+      const next: Band = { ...b, ...linked, context: usage.context.percent ?? null, weekly: weekly(usage.rateLimits), fiveHour: fiveHour(usage.rateLimits), agents, handedOff, outside: providers ?? b.outside }
       // Waiting on started chats ends when none of them is left, running or idle.
       if (withLinked && 'children' in linked && !next.children && !next.idleChildren) next.waits = false
       return next
@@ -683,7 +719,7 @@ export const register: Register = on => {
   on('session.measure', async ($, e, next) => {
     const result = await next(e)
     if (e.changed.includes('context')) await update($, band, b => ({ ...b, context: e.context.percent ?? b.context }))
-    if (e.changed.includes('rateLimits')) await update($, band, b => ({ ...b, weekly: weekly(e.rateLimits) ?? b.weekly }))
+    if (e.changed.includes('rateLimits')) await update($, band, b => ({ ...b, weekly: weekly(e.rateLimits) ?? b.weekly, fiveHour: fiveHour(e.rateLimits) ?? b.fiveHour }))
     return result
   })
   // A background command is followed from its start to its notification or a TaskStop.
@@ -793,22 +829,42 @@ export const register: Register = on => {
     }
     // The weekly use stands last, at the band's right end.
     const week = b.weekly == null ? null : h(Text, { dimColor: true }, `Haftalık %${Math.round(b.weekly)}`)
-    if (!parts.length && !buttons.length && !week) return next(e)
+    // External subagents (ADR-0474) left of the weekly use: the switched-on providers, a paused one with
+    // the time its quota comes back. A press opens the limits rows above the band, or closes them.
+    const now = await $.clock.now()
+    const providers = b.outside ?? []
+    const out = providers.length ? h(Button, {
+      key: 'outside', plain: true, dimColor: providers.every(p => p.paused),
+      label: 'Dış: ' + providers.map(p => p.paused ? `${p.name} ${at(p.paused, now)}'e dek duraklı` : p.name).join(', '),
+      onPress: async () => { await update($, band, s => ({ ...s, limitsOpen: !s.limitsOpen })) },
+    }) : null
+    const right = [out, week].filter(Boolean)
+    if (!parts.length && !buttons.length && !right.length) return next(e)
     // With the weekly use shown, the archive button leaves the state line and stands with the other
     // buttons on the right of it, so the weekly use never moves to the left.
-    if (week && archivable) buttons.unshift(parts.pop())
+    if (right.length && archivable) buttons.unshift(parts.pop())
     const row: unknown[] = []
     parts.forEach((part, i) => {
-      const isButton = !week && archivable && i === parts.length - 1
+      const isButton = !right.length && archivable && i === parts.length - 1
       if (i && !isButton) row.push(sep())
       row.push(part)
     })
-    if (!week) buttons.forEach(button => { row.push(h(Text, {}, ' '), button) })
+    if (!right.length) buttons.forEach(button => { row.push(h(Text, {}, ' '), button) })
     const line = h(Box, { flexDirection: 'row' }, ...row)
-    if (!week) return line as ReturnType<typeof next> extends Promise<infer R> ? R : never
-    // The band spans the width: the state on the left, the weekly use and then the buttons flush right.
-    const right = h(Box, { flexDirection: 'row' }, week, ...buttons.flatMap(button => [h(Text, {}, ' '), button]))
-    const view = h(Box, { flexDirection: 'row', width: '100%', justifyContent: 'space-between' }, line, right)
-    return view as ReturnType<typeof next> extends Promise<infer R> ? R : never
+    if (!right.length) return line as ReturnType<typeof next> extends Promise<infer R> ? R : never
+    // The band spans the width: the state on the left; the providers, the weekly use and the buttons flush right.
+    const side = h(Box, { flexDirection: 'row' }, ...[...right, ...buttons].flatMap((item, i) => i ? [h(Text, {}, ' '), item] : [item]))
+    const view = h(Box, { flexDirection: 'row', width: '100%', justifyContent: 'space-between' }, line, side)
+    if (!out || !b.limitsOpen) return view as ReturnType<typeof next> extends Promise<infer R> ? R : never
+    // The limits rows above the band, one per provider and Claude's own: the five-hour and the weekly
+    // window used, when each resets, and how old the figures are.
+    const rows = providers.map(p => h(Text, p.paused ? { color: 'warning' } : { dimColor: true }, [
+      `${p.name}: 5 saat ${percent(p.five)}${p.fiveResets ? ` (${at(p.fiveResets, now)})` : ''} · hafta ${percent(p.week)}${p.weekResets ? ` (${at(p.weekResets, now)})` : ''}`,
+      p.paused ? ` · ${at(p.paused, now)}'e dek duraklı` : '',
+      p.at === null ? ' · henüz okunmadı' : now - p.at > 600000 ? ` · ${Math.round((now - p.at) / 60000)} dk önce okundu` : '',
+    ].join('')))
+    if (b.weekly != null || b.fiveHour != null) rows.push(h(Text, { dimColor: true }, `Claude: 5 saat ${percent(b.fiveHour)} · hafta ${percent(b.weekly)}`))
+    const panel = h(Box, { flexDirection: 'column', width: '100%' }, ...rows, view)
+    return panel as ReturnType<typeof next> extends Promise<infer R> ? R : never
   })
 }

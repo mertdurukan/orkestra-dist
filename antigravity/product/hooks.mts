@@ -32,6 +32,7 @@ import {projectRules, pullInBackground} from './config-sync.mts';
 import {MIN_STEMS, repositoryFile, repositoryOf, stems, topicConfig, topicKeys, TOUCH_MS, withTopics} from './topics.mts';
 import {cacheLifetime, noteUnpriced, profileFor, windowFor, writeUnits} from './models.mts';
 import {modelRefusal, syncClaudeSettings} from './model-guard.mts';
+import {delegateNote, refreshIfStale} from './delegate.mts';
 import {commandKey, LONG_MS, predicted, recordDuration} from './background.mts';
 
 type Bag = Record<string, any>;
@@ -2460,6 +2461,8 @@ type HookState = {question: boolean; approved: boolean; settings: boolean; promp
   opened?: boolean;
   // ADR-0396: the project's environment contract (or its absence) went into this session's context.
   environed?: boolean;
+  // ADR-0474: the external subagent note went into this session's context.
+  delegated?: boolean;
   // Write lock (ADR-0378): this session holds a lock (its events renew it); trees it held when its
   // turns ended, checked at the next prompt for another session's writes.
   locked?: boolean; watched?: string[];
@@ -2916,6 +2919,15 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       // Environment contract (ADR-0396): the project's roles, or a note to ask for them, once per session.
       const environments = !state.environed ? environmentContext(root, event.cwd, env) : null;
       state.environed = true;
+      // External subagents (ADR-0474): the note once per session while a provider is on; stale quota
+      // figures are read again in the background for the next choice and the status band.
+      let delegation: string | null = null;
+      if (!state.delegated) {
+        state.delegated = true;
+        const on = delegateNote(root);
+        delegation = on ? message('en', 'delegate', on) : null;
+      }
+      if (env.ORKESTRA_DELEGATE_REFRESH !== '0') refreshIfStale(root, now);
       // Another session wrote to a tree this session worked in since its last turn: one line (ADR-0378).
       const changed = changedTrees(root, holder, state.watched ?? []);
       if (changed.length) state.watched = state.watched!.filter(tree => !changed.some(line => line.startsWith(tree + ' (')));
@@ -2938,11 +2950,11 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
         catch (error) { console.error('orkestra project memory: ' + (error instanceof Error ? error.message : String(error))); }
       }
       if (platform === 'cursor') {
-        state.carry = [state.carry, rules, opening, anchored, environments, remembered, handed?.context].filter(Boolean).join('\n\n') || undefined;
+        state.carry = [state.carry, rules, opening, anchored, environments, delegation, remembered, handed?.context].filter(Boolean).join('\n\n') || undefined;
         state.carryTurn = [notice, diagnosis, errors, brief].filter(Boolean).join('\n\n') || undefined;
         return topic?.notice ? {notice: topic.notice} : {};
       }
-      const join = (handoff: string | undefined) => [rules, opening, anchored, environments, remembered, handoff, notice, diagnosis, errors, brief].filter(Boolean).join('\n\n');
+      const join = (handoff: string | undefined) => [rules, opening, anchored, environments, delegation, remembered, handoff, notice, diagnosis, errors, brief].filter(Boolean).join('\n\n');
       let context = join(handed?.context);
       // ADR-0472: a document that would push the context past the hook limit goes by path; the successor reads it once.
       if (platform === 'claude-code' && handed?.document && context.length > HOOK_CONTEXT_CHARS) context = join(message('en', 'handoff_document', handed.document));

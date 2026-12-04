@@ -3,6 +3,12 @@ export type Band = {
   context: number | null
   // The subscription's seven-day window used, in percent; null off a subscription.
   weekly?: number | null
+  // The subscription's five-hour window used, in percent; null off a subscription.
+  fiveHour?: number | null
+  // External subagents (ADR-0474): the switched-on providers.
+  outside?: readonly Outside[]
+  // The band's provider button opened the limits rows above it.
+  limitsOpen?: boolean
   agents: number
   shells: readonly string[]
   children: number
@@ -26,6 +32,13 @@ export type Band = {
   // What git leaves open, which picks the band's button: changes to commit, commits on the local `main`
   // to push, or commits on another branch to bring onto `main`; null when git leaves nothing.
   git?: 'dirty' | 'unpushed' | 'unmerged' | null
+}
+
+// One external provider: its quota windows in percent used (null: unknown), their reset times, the
+// time its quota pause ends (null: active) and when the figures were read (ms).
+export type Outside = {
+  name: string; paused: string | null; five: number | null; week: number | null
+  fiveResets: string | null; weekResets: string | null; at: number | null
 }
 
 // What still holds the chat open and, when git holds it, which kind.

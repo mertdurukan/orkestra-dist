@@ -202,6 +202,44 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await on_.ui.unmount()
   })
 
+  test(`${surface}: external providers stand left of the weekly use; a press opens their limits rows`, async ($, on) => {
+    const world: World = { weekly: 14.4, files: {} }
+    const clock = engine(on, world)
+    const now = clock.now(), later = new Date(now + 2 * 3600000)
+    const hhmm = `${String(later.getHours()).padStart(2, '0')}:${String(later.getMinutes()).padStart(2, '0')}`
+    const DELEGATE = 'C:/home/.orkestra/state/delegate.json'
+    world.files![DELEGATE] = JSON.stringify({ on: { gpt: true, gemini: false },
+      limits: { gpt: { five_hour: { used: 5, resets: null }, weekly: { used: 8, resets: null }, at: new Date(now).toISOString() } } })
+    await $.turn.complete(END)
+    await clock.settle()
+    const view = await texts($, surface)
+    const buttons = await view.ui.findAll({ type: 'Button' })
+    expect(buttons.map((b: any) => b.key)).toEqual(['outside', 'archive'])
+    expect(buttons[0].props.label).toBe('Dış: GPT')
+    expect(view.line).not.toContain('5 saat')
+    await view.ui.press({ key: 'outside' })
+    await clock.settle()
+    const open = (await view.ui.findAll({ type: 'Text' })).map((t: any) => t.text).join('')
+    expect(open).toContain('GPT: 5 saat %5 · hafta %8')
+    expect(open).toContain('Claude: 5 saat %3 · hafta %14')
+    await view.ui.unmount()
+
+    // A provider out of quota shows the time it comes back; off, it leaves the band.
+    world.files![DELEGATE] = JSON.stringify({ on: { gpt: true }, paused: { gpt: { until: later.toISOString(), reason: 'quota' } } })
+    await $.turn.complete(END)
+    await clock.settle()
+    const paused = await texts($, surface)
+    const [button] = await paused.ui.findAll({ type: 'Button' })
+    expect(button.props.label).toBe(`Dış: GPT ${hhmm}'e dek duraklı`)
+    await paused.ui.unmount()
+    world.files![DELEGATE] = JSON.stringify({ on: { gpt: false } })
+    await $.turn.complete(END)
+    await clock.settle()
+    const off = await texts($, surface)
+    expect((await off.ui.findAll({ type: 'Button' })).map((b: any) => b.key)).toEqual(['archive'])
+    await off.ui.unmount()
+  })
+
   test(`${surface}: a turn in progress shows working`, async ($, on) => {
     const clock = engine(on, {})
     await $.turn.complete(END)
