@@ -103,6 +103,8 @@ export const MESSAGES: Record<string, Record<string, Text>> = {
     // ADR-0417: a turn that crossed the handoff ceiling winds up; after the grace its tools stop.
     wrap_up: arg => { const c = JSON.parse(arg); return 'Context is ' + Math.round(c.context / 1000) + 'k tokens, past the handoff ceiling (' + Math.round(c.ceiling / 1000)
       + 'k); every further call re-reads all of it. Within ' + c.grace + ' tool calls reach a safe point and commit, then end the turn with what is done and what is left, followed by:\n' + STATE_BLOCK + '\nThe chat is handed off to a new one at turn end.'; },
+    // ADR-0472: the successor's document when the prompt context would pass Claude Code's hook limit.
+    handoff_document: arg => 'The previous chat was handed off. Its handoff document replaces it and is not in this context: read it whole, once, before anything else: ' + arg + '. Its user requests are verbatim and still apply; its First move says what to do first.',
     // ADR-0434: the handoff state the previous chat writes; the successor's document carries it.
     handoff_state: () => 'This chat is handed off to a new one now. Call no tools and do not go on with the work. Reply with only this block, in English, from the whole conversation:\n' + STATE_BLOCK,
     handoff_state_prompt: () => 'This chat is handed off to a new one now; the new chat answers the request above, do not answer it. Call no tools. Reply with only this block, in English, from the whole conversation:\n' + STATE_BLOCK,

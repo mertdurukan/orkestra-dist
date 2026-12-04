@@ -52,7 +52,12 @@ export type HookEvent = {
 };
 // notice: a line for the user only (Claude Code `systemMessage`); it adds nothing to the model's context.
 // input: the tool's arguments replaced before it runs (Claude Code `updatedInput`, ADR-0465).
-export type Outcome = {decision?: 'allow'|'deny'|'ask'; block?: boolean; reason?: string; context?: string; notice?: string; input?: Bag};
+// document: the handoff document `context` holds, by path (ADR-0472).
+export type Outcome = {decision?: 'allow'|'deny'|'ask'; block?: boolean; reason?: string; context?: string; notice?: string; input?: Bag; document?: string};
+// ADR-0472: Claude Code gives the model a hook's additionalContext over 10,000 characters only as a file path and
+// a 2 KB preview (measured 04.12.2026: 9,900 characters reached the model, 10,100 did not). 64 of 77 successors
+// then read that file and the handoff document both: a median 33k characters for one document.
+export const HOOK_CONTEXT_CHARS = 9500;
 
 const PHASES: Record<string, Phase> = {
   PreToolUse:'pre', PostToolUse:'post', PostToolUseFailure:'failed', UserPromptSubmit:'prompt', Stop:'stop',
@@ -1950,7 +1955,7 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
         state.successorOf = marker;
         // ADR-0440: the answer the clear removed reaches the user through the successor's first reply;
         // a systemMessage notice is folded shut on the desktop (live 01.12.2026).
-        return {context: readFileSync(record.document, 'utf8')};
+        return {context: readFileSync(record.document, 'utf8'), document: record.document};
       }
     }
     // `takeover` / `handoff`: hand off now whatever the cost rule says (ADR-0387). Open work goes with its task, as
@@ -2788,7 +2793,10 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
         state.carryTurn = [notice, diagnosis, errors, brief].filter(Boolean).join('\n\n') || undefined;
         return topic?.notice ? {notice: topic.notice} : {};
       }
-      const context = [rules, opening, anchored, environments, remembered, handed?.context, notice, diagnosis, errors, brief].filter(Boolean).join('\n\n');
+      const join = (handoff: string | undefined) => [rules, opening, anchored, environments, remembered, handoff, notice, diagnosis, errors, brief].filter(Boolean).join('\n\n');
+      let context = join(handed?.context);
+      // ADR-0472: a document that would push the context past the hook limit goes by path; the successor reads it once.
+      if (platform === 'claude-code' && handed?.document && context.length > HOOK_CONTEXT_CHARS) context = join(message('en', 'handoff_document', handed.document));
       return {...(context ? {context} : {}), ...(topic?.notice ? {notice: topic.notice} : {})};
     } finally { save(); }
   }
