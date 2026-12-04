@@ -1,6 +1,13 @@
 {
   "orkestra": {
     "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./entry.mjs hooks.mts antigravity SessionStart",
+        "timeout": 30
+      }
+    ],
     "PreInvocation": [
       {
         "type": "command",

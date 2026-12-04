@@ -34,8 +34,9 @@ export function validateAgentInputs(value: unknown) {
 export function agentInputRefusal(args: Bag | undefined, policy: Bag | undefined, cwd: string, root: string, now = Date.now()): string | null {
   const rules = policy?.agent_inputs;
   if (!rules || typeof rules !== 'object') return null;
-  if (EXEMPT_TYPES.has(String(args?.subagent_type ?? '').toLowerCase())) return null;
-  const text = String(args?.description ?? '') + '\n' + String(args?.prompt ?? '');
+  if (EXEMPT_TYPES.has(String(args?.subagent_type ?? args?.TypeName ?? '').toLowerCase())) return null;
+  const description = String(args?.description ?? args?.Role ?? '');
+  const text = description + '\n' + String(args?.prompt ?? args?.Prompt ?? '');
   const reasons: string[] = [];
   const large = (rules.large_sources ?? []).find((pattern: string) => new RegExp(pattern, 'i').test(text));
   if (large) {
@@ -47,12 +48,12 @@ export function agentInputRefusal(args: Bag | undefined, policy: Bag | undefined
     } else if (exemption) {
       const log = join(root, 'state', 'agent-inputs.log');
       mkdirSync(dirname(log), {recursive: true});
-      appendFileSync(log, new Date(now).toISOString() + '\t' + String(args?.description ?? '').replace(/\s+/g, ' ') + '\t' + exemption + '\n');
+      appendFileSync(log, new Date(now).toISOString() + '\t' + description.replace(/\s+/g, ' ') + '\t' + exemption + '\n');
     } else reasons.push('the job names a large source (' + large + ') but has no `Input package: <folder>` line. Cut a narrow package'
       + ' (a folder with a manifest.json) for the job, or, if the job truly needs the whole source, add `Package exemption: <reason>`.');
   }
   const readers: string[] = rules.reader_models ?? READER_MODELS;
-  if (READER.test(text) && !JUDGE.test(text) && !readers.includes(String(args?.model ?? '').toLowerCase()))
+  if (READER.test(text) && !JUDGE.test(text) && !readers.includes(String(args?.model ?? args?.Model ?? '').toLowerCase()))
     reasons.push('a reader job runs on a cheaper model: set `model` to ' + readers.join(' or ') + ' (the judge keeps the strong model).');
   return reasons.length ? reasons.join(' ') : null;
 }

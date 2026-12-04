@@ -9,7 +9,7 @@
 //                             | runs a deeplink by itself, the user sends)   |
 // Antigravity                 | ConversationService.CreateConversation       | UpdateConversation archived
 //                             | (the prompt is submitted at creation)        |
-import {existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync} from 'node:fs';
 import {join, resolve, sep} from 'node:path';
 import {homedir} from 'node:os';
 import {spawn, spawnSync} from 'node:child_process';
@@ -135,13 +135,20 @@ export function desktopMod(workspace: string, dir: string): ModState {
 // daemon files it writes (`~/.gemini/antigravity/daemon/hub_<port>.json`). Stale files answer no call.
 export function antigravityServers(env: Bag = process.env, home = homedir()): {address: string; token: string}[] {
   const found: {address: string; token: string}[] = [];
-  if (env.ANTIGRAVITY_LS_ADDRESS && env.ANTIGRAVITY_CSRF_TOKEN) found.push({address: String(env.ANTIGRAVITY_LS_ADDRESS), token: String(env.ANTIGRAVITY_CSRF_TOKEN)});
+  const seen = new Set<string>();
+  const add = (address: string, token: string) => { if (!seen.has(address)) { seen.add(address); found.push({address, token}); } };
+  if (env.ANTIGRAVITY_LS_ADDRESS && env.ANTIGRAVITY_CSRF_TOKEN) add(String(env.ANTIGRAVITY_LS_ADDRESS), String(env.ANTIGRAVITY_CSRF_TOKEN));
   const directory = join(home, '.gemini', 'antigravity', 'daemon');
   if (!existsSync(directory)) return found;
-  for (const name of readdirSync(directory).filter(name => /^hub_\d+\.json$/.test(name))) {
+  // Newest hub file first: stale daemon files from earlier sessions accumulate and would otherwise stall the 30s timeout.
+  const files = readdirSync(directory).filter(name => /^hub_\d+\.json$/.test(name)).map(name => {
+    const path = join(directory, name);
+    try { return {path, mtime: statSync(path).mtimeMs}; } catch { return null; }
+  }).filter((item): item is {path: string; mtime: number} => item !== null).sort((a, b) => b.mtime - a.mtime);
+  for (const {path} of files) {
     try {
-      const data = JSON.parse(readFileSync(join(directory, name), 'utf8'));
-      if (Number.isInteger(data?.httpPort) && typeof data.csrfToken === 'string') found.push({address: '127.0.0.1:' + data.httpPort, token: data.csrfToken});
+      const data = JSON.parse(readFileSync(path, 'utf8'));
+      if (Number.isInteger(data?.httpPort) && typeof data.csrfToken === 'string') add('127.0.0.1:' + data.httpPort, data.csrfToken);
     } catch { /* a file being rewritten */ }
   }
   return found;

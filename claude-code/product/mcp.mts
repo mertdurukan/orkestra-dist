@@ -4,6 +4,7 @@
 // lists what is there. Dry run unless --apply. Secrets are never written: configs reference
 // environment variables. The hooks gate the resulting tool calls like any other external operation.
 import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {homedir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {renameWithRetry} from './fsutil.mts';
 
@@ -21,8 +22,8 @@ type Bag = Record<string, unknown>;
 
 // Server key per service; the hook classifies tool names by it (atlassian/jira, github, sql).
 const KEY: Record<Service, string> = {jira: 'atlassian', github: 'github', postgresql: 'dbhub'};
-const FILE: Record<Platform, string> = {
-  'claude-code': '.mcp.json', cursor: join('.cursor', 'mcp.json'), antigravity: join('.agents', 'mcp_config.json')};
+const FILE: Record<Exclude<Platform, 'antigravity'>, string> = {
+  'claude-code': '.mcp.json', cursor: join('.cursor', 'mcp.json')};
 const DBHUB_TOML = join('.orkestra', 'dbhub.toml');
 const ATLASSIAN = 'https://mcp.atlassian.com/v2/mcp';
 // GitHub remote server, three toolsets, read-only: about 4k tokens of definitions instead of 40k+.
@@ -67,11 +68,14 @@ function read(path: string): Bag {
   return {...value, mcpServers: {...(value.mcpServers ?? {})}};
 }
 
-export function mcpCommand(workspace: string, options: {action: string; service?: string; platform?: string; apply?: boolean}) {
+export function mcpCommand(workspace: string, options: {action: string; service?: string; platform?: string; apply?: boolean; home?: string}) {
   const {action, service, apply = false} = options;
   const platform = (options.platform ?? 'claude-code') as Platform;
   if (!MCP_PLATFORMS.includes(platform)) throw new Error('mcp platform must be one of ' + MCP_PLATFORMS.join(', '));
-  const path = join(workspace, FILE[platform]);
+  // Antigravity reads global ~/.gemini/config/mcp_config.json (or plugin-bundled mcp_config.json), not workspace .agents/.
+  const path = platform === 'antigravity'
+    ? join(options.home ?? homedir(), '.gemini', 'config', 'mcp_config.json')
+    : join(workspace, FILE[platform]);
   const config = read(path);
   const servers = config.mcpServers as Bag;
   if (action === 'status')

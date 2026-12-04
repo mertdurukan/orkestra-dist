@@ -70,7 +70,7 @@ const PHASES: Record<string, Phase> = {
   PreInvocation:'prompt',
 };
 const SHELL = /^(bash|powershell|shell|run_command|run_shell_command|execute_command)$/i;
-const WRITE = /^(write|edit|multiedit|notebookedit|write_to_file|replace_file_content|multi_replace_file_content|write_file|replace)$/i;
+const WRITE = /^(write|edit|edit_file|multiedit|notebookedit|write_to_file|replace_file_content|multi_replace_file_content|write_file|replace)$/i;
 const pick = (value: Bag | undefined, keys: string[]) => {
   for (const key of keys) if (typeof value?.[key] === 'string' && value[key]) return value[key] as string;
   return undefined;
@@ -129,8 +129,11 @@ export function normalize(platform: string, event: string, raw: Bag): HookEvent 
       write: whole(raw.cache_write_tokens) ?? 0, output: whole(raw.output_tokens) ?? 0};
   } else {
     name = String(raw.toolCall?.name ?? ''); args = unquoted(parseArgs(raw.toolCall?.args));
+    if (typeof raw.toolCall?.id === 'string' && raw.toolCall.id) toolUseId = raw.toolCall.id;
     cwd = raw.workspacePaths?.[0] ?? raw.cwd; session = raw.conversationId; transcript = raw.transcriptPath;
     prompt = raw.lastUserInput; model = raw.modelName;
+    repeat = !!raw.continuationActive;
+    message = raw.lastAssistantMessage ?? (phase === 'stop' ? antigravityLastAnswer(transcript) : undefined);
     if (Number.isSafeInteger(raw.stepIdx)) step = raw.stepIdx;
   }
   const bare = name.replace(/^MCP:/, '');
@@ -195,6 +198,28 @@ export function antigravityExit(transcript: string | undefined, step: number | u
     } catch { /* partial line while the platform writes */ }
   }
   return code;
+}
+// Antigravity Stop sends no lastAssistantMessage; the current turn's final PLANNER_RESPONSE text is in
+// the transcript's tail. Stops at USER_INPUT so an interrupted turn never reads an earlier turn's answer.
+const ANSWER_TAIL = 256 * 1024;
+export function antigravityLastAnswer(transcript: string | undefined): string | undefined {
+  if (!transcript || !existsSync(transcript)) return undefined;
+  try {
+    const size = statSync(transcript).size, start = Math.max(0, size - ANSWER_TAIL), buffer = Buffer.alloc(size - start);
+    const fd = openSync(transcript, 'r');
+    try { readSync(fd, buffer, 0, buffer.length, start); } finally { closeSync(fd); }
+    const lines = buffer.toString('utf8').split('\n');
+    for (let index = lines.length - 1; index >= 0; index--) {
+      const line = lines[index];
+      if (!line.includes('"PLANNER_RESPONSE"') && !line.includes('"USER_INPUT"')) continue;
+      try {
+        const entry = JSON.parse(line);
+        if (entry?.type === 'USER_INPUT') break;
+        if (entry?.type === 'PLANNER_RESPONSE' && typeof entry.content === 'string' && entry.content.trim()) return entry.content;
+      } catch { /* cut by the tail window or still being written */ }
+    }
+  } catch { /* transcript unreadable */ }
+  return undefined;
 }
 
 // ---- gates ---------------------------------------------------------------------------------
@@ -1494,8 +1519,12 @@ export function shellReads(command: string, cwd: string): string[] {
   });
   return found;
 }
+const isReadTool = (name: string) => name === 'Read' || name === 'read_file';
+const isAgentTool = (name: string) => name === 'Agent' || name === 'Task' || name === 'invoke_subagent';
+const readPath = (args: Bag | undefined) => typeof args?.file_path === 'string' ? args.file_path : typeof args?.Path === 'string' ? args.Path : null;
 function largeReadRefusal(root: string, event: HookEvent, policy: Bag | undefined): string | null {
-  const paths = event.name === 'Read' ? (wholeRead(event.args) && typeof event.args?.file_path === 'string' ? [event.args.file_path] : [])
+  const filePath = isReadTool(event.name) ? readPath(event.args) : null;
+  const paths = isReadTool(event.name) ? (wholeRead(event.args) && filePath ? [filePath] : [])
     : event.tool === 'shell' && event.command ? shellReads(event.command, event.cwd) : [];
   if (!paths.length) return null;
   const found = largeDocuments(paths, event.cwd, policy);
@@ -1511,7 +1540,8 @@ function largeReadRefusal(root: string, event: HookEvent, policy: Bag | undefine
 const rememberWork = (state: HookState, folder: string) => { state.works = [...(state.works ?? []).filter(item => item !== folder), folder].slice(-4); };
 // ADR-0473: a document the chat or its subagent read, with its range; small files and code are not listed.
 function noteRead(root: string, env: Bag, event: HookEvent, state: HookState) {
-  const path = typeof event.args?.file_path === 'string' ? resolve(event.cwd, event.args.file_path) : null;
+  const rawPath = readPath(event.args);
+  const path = rawPath ? resolve(event.cwd, rawPath) : null;
   if (!path) return;
   try {
     const policy = loadProfile(root, findProject(root, event.cwd, env)?.project ?? 'default').policy;
@@ -1519,8 +1549,9 @@ function noteRead(root: string, env: Bag, event: HookEvent, state: HookState) {
     if (!extensions.includes(extname(path).toLowerCase())) return;
     const info = statSync(path);
     if (!info.isFile() || info.size < Math.min(max || MAX_BYTES, MAX_BYTES) / 4) return;
-    const offset = Number(event.args?.offset ?? 1), limit = Number(event.args?.limit);
-    const range = wholeRead(event.args) ? undefined : 'lines ' + offset + '–' + (Number.isFinite(limit) ? offset + limit - 1 : 'end');
+    const offset = Number(event.args?.offset ?? event.args?.StartLine ?? 1), limit = Number(event.args?.limit), endLine = Number(event.args?.EndLine);
+    const end = Number.isFinite(endLine) ? endLine : Number.isFinite(limit) ? offset + limit - 1 : 'end';
+    const range = wholeRead(event.args) ? undefined : 'lines ' + offset + '–' + end;
     noteDocument(root, path, {bytes: info.size, modified: info.mtimeMs, range});
     rememberWork(state, workFolder(root, path).folder);
   } catch (error) { console.error('orkestra work state: ' + (error instanceof Error ? error.message : String(error))); }
@@ -1530,7 +1561,7 @@ function noteSummary(root: string, event: HookEvent, response: unknown, state: H
   const summary = agentResult(response).trim();
   // A background agent's call result is its launch note; its summary arrives later as a notification.
   if (!summary || /^Async agent launched/.test(summary)) return;
-  for (const path of documentLines(event.args?.prompt, event.cwd)) {
+  for (const path of documentLines(event.args?.prompt ?? event.args?.Prompt, event.cwd)) {
     try {
       const info = statSync(path);
       noteDocument(root, path, {bytes: info.size, modified: info.mtimeMs, summary}, now);
@@ -1803,7 +1834,7 @@ function decide(event: HookEvent, context: Context): Outcome {
     // Claude Code honours `ask` in every tested permission mode; Cursor skips it for file writes and under
     // --force, so the other platforms keep deny + the approval word (ADR-0349 rev. 1).
     if (rule === 'require_approval') return context.approved ? {decision:'allow'}
-      : event.platform === 'claude-code' ? {decision:'ask', reason:message(language, 'approval_ask', label)} : deny('approval', label);
+      : event.platform === 'claude-code' || event.platform === 'antigravity' ? {decision:'ask', reason:message(language, 'approval_ask', label)} : deny('approval', label);
     return deny('denied', label);
   }
   return {decision:'allow'};
@@ -2220,8 +2251,15 @@ export function lockedBy(root: string, tree: string, holder: string, now = Date.
 // A Claude Code shell call starts its clock here; one whose run here took LONG_MS or more (median of the
 // last runs) goes to the background with a note. The main chat only: a subagent is itself the parallel work.
 function backgrounded(root: string, project: string, event: HookEvent, state: HookState, now: number): Outcome | null {
-  if (event.platform !== 'claude-code' || event.tool !== 'shell' || !event.command || !event.toolUseId) return null;
+  if ((event.platform !== 'claude-code' && event.platform !== 'antigravity') || event.tool !== 'shell' || !event.command || !event.toolUseId) return null;
   state.shellAt = Object.fromEntries([...Object.entries(state.shellAt ?? {}), [event.toolUseId, now]].slice(-20));
+  if (event.platform === 'antigravity') {
+    if (event.name !== 'run_command' || event.args?.IsDaemon === true || Number(event.args?.WaitMsBeforeAsync) <= 500) return null;
+    const expected = predicted(root, commandKey(project, event.command));
+    if (expected === null || expected < LONG_MS) return null;
+    state.carryTurn = [state.carryTurn, message('en', 'background', String(Math.round(expected / 1000)))].filter(Boolean).join('\n\n');
+    return {input: {WaitMsBeforeAsync: 500}};
+  }
   if (event.agent || event.args?.run_in_background === true || !/^(?:Bash|PowerShell)$/.test(event.name)) return null;
   const expected = predicted(root, commandKey(project, event.command));
   if (expected === null || expected < LONG_MS) return null;
@@ -2238,7 +2276,7 @@ function shellEnded(root: string, project: string, event: HookEvent, state: Hook
   if (event.backgroundId) {
     const hold = Math.max(3 * (predicted(root, key) ?? 0), 10 * 60_000);
     state.background = [...(state.background ?? []).filter(item => item.until > now), {id: event.backgroundId, until: now + hold}].slice(-10);
-  } else if (event.args?.run_in_background !== true) {
+  } else if (event.args?.run_in_background !== true && !(event.platform === 'antigravity' && Number(event.args?.WaitMsBeforeAsync) <= 500)) {
     recordDuration(root, key, now - started);
   }
 }
@@ -2525,15 +2563,19 @@ export function render(platform: string, event: string, outcome: Outcome): strin
     if (phase === 'stop' && outcome.block) return JSON.stringify({followup_message:outcome.reason});
     return '{}';
   }
-  if (phase === 'pre') return JSON.stringify(refused ? {decision:'deny', reason:outcome.reason} : {decision:'allow'});
+  if (phase === 'pre') {
+    if (refused) return JSON.stringify({decision:'deny', reason:outcome.reason});
+    if (outcome.decision === 'ask') return JSON.stringify({decision:'force_ask', reason:outcome.reason});
+    return JSON.stringify({decision:'allow', ...(outcome.input ? {overwrite:outcome.input} : {})});
+  }
   if (phase === 'stop' && outcome.block) return JSON.stringify({decision:'continue', reason:outcome.reason});
-  // PreInvocation (agy 1.5.18, live run 2026-11-26): `terminate` with an `errorMessage` step ends the
+  // PreInvocation / SessionStart (agy 1.5.18, live run 2026-11-26): `terminate` with an `errorMessage` step ends the
   // turn before the model call and shows the text to the user only (`-p`: stderr, exit 3); a
   // `systemMessage` step enters the model's context. A user-only notice (`user_markdown`) is not used:
   // the documented string form makes agy drop the hook output, and no form was seen by the user.
   if (phase === 'prompt' && outcome.block)
     return JSON.stringify({injectSteps:[{errorMessage:{userMessage:outcome.reason}}], terminationBehavior:'terminate'});
-  if (phase === 'prompt' && outcome.context) return JSON.stringify({injectSteps:[{systemMessage:{systemMessage:outcome.context}}]});
+  if ((phase === 'prompt' || phase === 'start') && outcome.context) return JSON.stringify({injectSteps:[{systemMessage:{systemMessage:outcome.context}}]});
   return '{}';
 }
 
@@ -2743,10 +2785,39 @@ function handed(answer: string) {
 export function capabilityGap(answer: string | undefined) {
   return !!answer && awaited(answer) !== null && GAP.test(handed(answer));
 }
+function antigravityMidTurn(raw: Bag, options: Options): Outcome {
+  const root = options.root ?? rootPath(), env = options.env ?? process.env;
+  const event = normalize('antigravity', 'PreInvocation', raw);
+  const file = stateFile(root, event), state = readState(file), loaded = JSON.stringify(state);
+  const notes: string[] = [];
+  if (state.carryTurn) { notes.push(state.carryTurn); state.carryTurn = undefined; }
+  // ADR-0417: check live token context on mid-turn invocations and emit a wrap-up note once above ceiling.
+  if (!state.handoff && !state.stay && event.transcript && existsSync(event.transcript)) {
+    const usage = antigravityUsage(event.transcript, Math.max(state.live ?? 0, state.offset), state.seen);
+    state.live = usage.offset;
+    if (usage.context !== null) state.context = usage.context;
+    if (usage.model) {
+      state.answering = usage.model;
+      state.window = windowFor(usage.model, options.window ?? Number(env.ORKESTRA_CONTEXT_WINDOW));
+    }
+    const ceiling = ceilingFor(decisionWindow(root, 'antigravity', state.window ?? windowFor(null)));
+    if ((state.context ?? 0) < ceiling || (rehydrated(state.settled, ceiling) && (state.context ?? 0) < DEFAULTS.ceiling)) state.wrap = undefined;
+    else if (state.wrap === undefined) {
+      state.wrap = 0;
+      notes.push(message('en', 'wrap_up', JSON.stringify({context: state.context, ceiling, grace: GRACE})));
+    }
+  }
+  const text = JSON.stringify(state);
+  if (text !== loaded) {
+    try { writeText(file, text); }
+    catch { mkdirSync(join(root, 'state', 'hooks'), {recursive: true}); writeText(file, text); }
+  }
+  return notes.length ? {context: notes.join('\n\n')} : {};
+}
 function handleEvent(platform: string, eventName: string, raw: Bag, options: Options): Outcome {
   // Antigravity PreInvocation runs before every model call; `invocationNum` starts at 0 with each user
-  // turn and counts the calls inside it. Only the first is the prompt: the rest return at once.
-  if (platform === 'antigravity' && eventName === 'PreInvocation' && Number(raw.invocationNum) > 0) return {};
+  // turn and counts the calls inside it. Mid-turn calls deliver queued PostToolUse notes and wind-up warnings.
+  if (platform === 'antigravity' && eventName === 'PreInvocation' && Number(raw.invocationNum) > 0) return antigravityMidTurn(raw, options);
   const root = options.root ?? rootPath();
   const env = options.env ?? process.env;
   const event = normalize(platform, eventName, raw);
@@ -2783,10 +2854,10 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
     renewLocks(root, holder, now, event.phase === 'pre' && event.tool === 'shell' ? LOCK_INFLIGHT_MS : LOCK_TTL_MS);
   }
   // Read comes for the viewable copy (ADR-0409, `handle`) and the work state document (ADR-0473); it moves no counter.
-  if (event.phase === 'post' && event.name === 'Read') { noteRead(root, env, event, state); save(); return {}; }
+  if (event.phase === 'post' && isReadTool(event.name)) { noteRead(root, env, event, state); save(); return {}; }
   // ADR-0473: Read reaches PreToolUse only for the large document gate; it counts toward no budget.
   // The credential gate (ADR-0439) still holds a Read; other platforms keep the full gate.
-  if (platform === 'claude-code' && event.phase === 'pre' && event.name === 'Read') {
+  if ((platform === 'claude-code' || platform === 'antigravity') && event.phase === 'pre' && isReadTool(event.name)) {
     save();
     const policy = loadProfile(root, findProject(root, event.cwd, env)?.project ?? 'default').policy;
     if (credentialRead(event)) return {decision:'deny', reason:message(policy?.language, 'credential', '')};
@@ -2794,7 +2865,7 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
     return refused ? {decision:'deny', reason:refused} : {decision:'allow'};
   }
   // ADR-0473: a subagent's summary of a `Document: <path>` its prompt named goes into the work state document.
-  if (event.phase === 'post' && (event.name === 'Agent' || event.name === 'Task')) { noteSummary(root, event, raw.tool_response, state, now); save(); return {}; }
+  if (event.phase === 'post' && isAgentTool(event.name)) { noteSummary(root, event, raw.tool_response, state, now); save(); return {}; }
   if (event.phase === 'prompt') {
     turn(state, event.prompt ?? '', now);
     if (state.background?.length) state.background = state.background.filter(item => item.until > now && !(event.prompt ?? '').includes(item.id));
@@ -2832,7 +2903,7 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       // is pulled in the background first (at most every 10 minutes), for the next session to read.
       if (!state.ruled) pullInBackground(root, now);
       const rules = !state.ruled
-        ? [platform === 'cursor' ? null : behaviorRules(env, languageOf(root, event.cwd, env)), projectRules(root, event.cwd, env)].filter(Boolean).join('\n\n') || null : null;
+        ? [platform === 'cursor' || platform === 'antigravity' ? null : behaviorRules(env, languageOf(root, event.cwd, env)), projectRules(root, event.cwd, env)].filter(Boolean).join('\n\n') || null : null;
       state.ruled = true;
       // Chat scope anchor (ADR-0395): the first meaningful prompt, once; an open task or a handoff
       // document already carries the scope.
@@ -3019,12 +3090,12 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
           scope: task.scope ?? [], ...(event.command ? {command: clip(redact(event.command.trim()), 240)} : {})});
       }
       // ADR-0473: a whole read of a large document in the main chat goes to a subagent instead.
-      if (platform === 'claude-code' && !event.agent && event.tool === 'shell') {
+      if ((platform === 'claude-code' || platform === 'antigravity') && !event.agent && event.tool === 'shell') {
         const refused = largeReadRefusal(root, event, profile.policy);
         if (refused) return {decision:'deny', reason:refused};
       }
       // Work package gate (ADR-0470): an Agent call that names a large source of the project's profile carries a narrow package.
-      if (platform === 'claude-code' && !context.model && (event.name === 'Agent' || event.name === 'Task')) {
+      if ((platform === 'claude-code' || platform === 'antigravity') && !context.model && isAgentTool(event.name)) {
         const refused = agentInputRefusal(event.args, profile.policy, event.cwd, root, now);
         if (refused) return {decision:'deny', reason:message('en', 'agent_inputs', refused)};
       }
@@ -3051,7 +3122,12 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       if (event.exitCode !== undefined) finished(command, event.exitCode);
       shellEnded(root, project, event, state, now);
       // Shell-authored code (ADR-0423): a note after the write instead of a refusal before it.
+      // Antigravity PostToolUse has no additionalContext field; queue the note for the next PreInvocation.
       const code = event.phase === 'post' ? shellCode(command, event.cwd) : null;
+      if (code && platform === 'antigravity') {
+        state.carryTurn = [state.carryTurn, message(languageOf(root, event.cwd, env), 'shell_code', code)].filter(Boolean).join('\n\n');
+        return {};
+      }
       return code ? {context: message(languageOf(root, event.cwd, env), 'shell_code', code)} : {};
     }
     if ((event.phase === 'post' || event.phase === 'failed') && (event.tool === 'write' || event.tool === 'delete')) {

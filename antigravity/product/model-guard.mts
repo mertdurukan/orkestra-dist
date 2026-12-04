@@ -13,9 +13,14 @@ import {renameWithRetry} from './fsutil.mts';
 type Bag = Record<string, any>;
 // An Agent `model` alias names the newest model of its family: it passes when the list holds one of them.
 const ALIAS = /^(opus|sonnet|haiku|fable)$/i;
+const AGY_ALIAS = /^(flash_lite|flash|pro)$/i;
 function subagentAllowed(allowed: unknown, model: string) {
   if (model === 'inherit' || !Array.isArray(allowed) || !allowed.length) return true;
   if (ALIAS.test(model)) return allowed.some(item => typeof item === 'string' && item.startsWith('claude-' + model.toLowerCase() + '-'));
+  if (AGY_ALIAS.test(model)) {
+    const needle = model.toLowerCase().replace('_', '-');
+    return allowed.some(item => typeof item === 'string' && item.toLowerCase().includes(needle));
+  }
   return modelAllowed(allowed, model);
 }
 export const effortAbove = (effort: unknown, ceiling: unknown) => typeof effort === 'string' && typeof ceiling === 'string'
@@ -55,6 +60,11 @@ export function modelRefusal(event: ModelEvent, policy: Bag | undefined): {key: 
         return {key: 'subagent_model_denied', arg: JSON.stringify({model, allowed: listed})};
       if (effortAbove(effort, ceiling)) return {key: 'subagent_effort_denied', arg: JSON.stringify({effort, ceiling})};
     }
+  }
+  if (event.platform === 'antigravity' && event.name === 'invoke_subagent') {
+    const model = event.args?.Model;
+    if (typeof model === 'string' && model && !subagentAllowed(allowed, model))
+      return {key: 'subagent_model_denied', arg: JSON.stringify({model, allowed: listed})};
   }
   if (!listed.length) return null;
   const model = event.platform === 'claude-code' ? answeringModel(event.transcript, event.agent) : event.model;

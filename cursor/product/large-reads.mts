@@ -48,7 +48,8 @@ export function largeDocuments(paths: string[], cwd: string, policy: Bag | undef
   return found;
 }
 // A Read call reads the whole file when it names neither offset nor limit (PDF pages and images are not documents here).
-export const wholeRead = (args: Bag | undefined) => args?.offset === undefined && args?.limit === undefined && args?.pages === undefined;
+export const wholeRead = (args: Bag | undefined) => args?.offset === undefined && args?.limit === undefined && args?.pages === undefined
+  && args?.StartLine === undefined && args?.EndLine === undefined && args?.ByteOffset === undefined;
 // The `Document: <path>` lines of a subagent prompt.
 export function documentLines(prompt: unknown, cwd: string) {
   return [...String(prompt ?? '').matchAll(/^\s*(?:Document|Belge):\s*`?([^`\r\n]+?)`?\s*$/gim)]
