@@ -16,7 +16,7 @@ import yaml from './vendor/yaml/dist/index.js';
 import {approvalWord, digest, homeRoot, identifier, limitMode, present, readText, redact, rootPath, writeText, LOCATION_FILE, PLATFORMS, Store, transaction, UNKNOWN_MODEL} from './state.mts';
 import {branchMatches, findProject, loadProfile} from './policy.mts';
 export {findProject};
-import {calibration, ceilingFor, conversation, decideHandoff, decisionWindow, noteCompactions, handoffDirectory, handoffDocument, MARKER, noteBase, successorKey, performHandoff, readRecord, remainingCalls,
+import {calibration, ceilingFor, rehydrated, conversation, decideHandoff, decisionWindow, noteCompactions, handoffDirectory, handoffDocument, MARKER, noteBase, successorKey, performHandoff, readRecord, remainingCalls,
   sessionKey, stateBlock, successorPrompt, writeRecord, type BaseSample, type Decision, type HandoffRecord, type Launch} from './handoff.mts';
 import {launchPrompt, openSuccessor, requestFile, type Open} from './successor.mts';
 import {endTurn, turnLine} from './integration.mts';
@@ -1757,6 +1757,9 @@ const RESUME = /\b(?:burada devam|continue here)\b/i;
 // prompt, so a sentence that mentions it does not hand off. Picked from the slash menu it arrives as
 // `/orkestra:handoff` (revision 2).
 const MANUAL = /^\s*(?:\/(?:orkestra:)?)?(?:takeover|handoff)\s*$/i;
+// ADR-0471: the user turns automatic handoff off or on for this chat, as the whole prompt like MANUAL.
+const HOLD = /^\s*(?:\/(?:orkestra:)?)?(?:devir kapal[ıi]|handoff off)\s*$/i;
+const RELEASE = /^\s*(?:\/(?:orkestra:)?)?(?:devir a[çc][ıi]k|handoff on)\s*$/i;
 function handedOff(language: unknown, record: Pick<HandoffRecord, 'name' | 'context' | 'opened' | 'archived' | 'commit' | 'open_fix'>, prompt: string) {
   return message(language, 'handed_off', JSON.stringify({name: record.name, context: record.context, prompt,
     opened: record.opened, archived: record.archived, commit: record.commit, fix: record.open_fix}));
@@ -1788,7 +1791,7 @@ function priced(root: string, platform: string, state: HookState) {
 function stopHandoff(root: string, store: Store | null, task: Bag | null, event: HookEvent, state: HookState, workspace: string, options: Options): Outcome | null {
   const asked = event.phase === 'stop' ? state.summary : undefined;
   if (event.phase === 'stop') state.summary = undefined;
-  if (state.handoff) return null;
+  if (state.handoff || (state.stay && !asked)) return null;
   if (!asked && (state.context === undefined || (task && task.status !== 'open'))) return null;
   const values = calibration(store, root, event.platform);
   // ADR-0434: Claude Code's Stop can send the turn back to the model, which still has the cache warm
@@ -1798,7 +1801,7 @@ function stopHandoff(root: string, store: Store | null, task: Bag | null, event:
   // the cache again on every turn (C10 r8, handoff-dose-claude-resume.json), so its next call is cold.
   const decided = decideHandoff({context: state.context ?? 0, window: decisionWindow(root, event.platform, state.window ?? windowFor(null)),
     cold: headless(event.platform, state.entry), write: priced(root, event.platform, state), summary: summary && !asked && !stateBlock(event.message),
-    interactive: summary && !headless(event.platform, state.entry),
+    interactive: summary && !headless(event.platform, state.entry), settled: state.settled,
     remaining: task ? remainingCalls(task as any, values.calls_per_criterion, values.min_calls) : null, ...values});
   const decision: Decision = asked ? {...decided, choice: 'handoff', reason: asked.reason} : decided;
   if (!asked && decision.choice === 'handoff' && summary && !stateBlock(event.message)) {
@@ -1871,7 +1874,7 @@ function windUp(platform: string, eventName: string, raw: Bag, options: Options)
   }
   const ceiling = ceilingFor(decisionWindow(root, platform, state.window ?? windowFor(null)));
   let note: string | null = null;
-  if ((state.context ?? 0) < ceiling) state.wrap = undefined;
+  if ((state.context ?? 0) < ceiling || rehydrated(state.settled, ceiling)) state.wrap = undefined;
   else if (state.wrap === undefined) {
     state.wrap = 0;
     note = message('en', 'wrap_up', JSON.stringify({context: state.context, ceiling, grace: GRACE}));
@@ -1935,6 +1938,10 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
       state.handoff = undefined;
       return null;
     }
+    if (HOLD.test(prompt) || RELEASE.test(prompt)) {
+      state.stay = HOLD.test(prompt);
+      return {block: true, reason: message(language(store?.active()?.id ?? ''), state.stay ? 'handoff_held' : 'handoff_released')};
+    }
     const marker = successorKey(prompt);
     if (marker && marker !== sessionKey(event.session)) {
       const record = readRecord(directories, marker);
@@ -1973,12 +1980,12 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
     // A prompt the user did not write (a background task's notification, another session's message)
     // hands off nothing: the desktop app refuses a session start in such a turn (live 27.11.2026) and the
     // refused prompt's result was lost. The user's next prompt hands off with the same rule.
-    if (!state.context || automated(prompt)) return null;
+    if (!state.context || automated(prompt) || state.stay) return null;
     const active = store?.active() ?? null;
     const values = calibration(store, root, platform);
     if (!active || remainingCalls(active, values.calls_per_criterion) === 0) {
       const decision = decideHandoff({context: state.context, window: decisionWindow(root, platform, state.window ?? windowFor(null)), remaining: null,
-        cold, write: priced(root, platform, state), summary, interactive: summary, ...values});
+        cold, write: priced(root, platform, state), summary, interactive: summary, settled: state.settled, ...values});
       if (decision.choice !== 'handoff') return null;
       if (summary) return ask(decision.reason, null, prompt);
       const finished = active?.status === 'open' ? active : null;
@@ -1996,7 +2003,7 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
     const task = active;
     if (!task || task.status !== 'open') return null;
     const decision = decideHandoff({context: state.context, window: decisionWindow(root, platform, state.window ?? windowFor(null)), cold: true, write: priced(root, platform, state),
-      remaining: remainingCalls(task, values.calls_per_criterion, values.min_calls), ...values});
+      remaining: remainingCalls(task, values.calls_per_criterion, values.min_calls), settled: state.settled, ...values});
     if (decision.choice !== 'handoff') return null;
     const done = performHandoff({store, taskId: task.id, session: event.session, decision, workspace: found!.workspace,
       transcript: event.transcript, name: chatTitle(event, state), headless: false, pending: prompt, root, platform, ...opener(options, state, env, event.cwd)});
@@ -2339,6 +2346,8 @@ type HookState = {question: boolean; approved: boolean; settings: boolean; promp
   // lifetime; the record key when this chat was handed off; the record this chat succeeded.
   entry?: string; context?: number; window?: number; lastAt?: number; ttl?: number; handoff?: string;
   successorOf?: string; baseRecorded?: boolean; answering?: string;
+  // ADR-0471: a successor's context when its first turn ended: how much reading the work back in took.
+  settled?: number;
   // Claude Code: the open task went into this session's context with its first prompt (SessionStart is async).
   opened?: boolean;
   // ADR-0396: the project's environment contract (or its absence) went into this session's context.
@@ -2983,6 +2992,7 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
           if (usage.model) state.answering = usage.model;
           state.window = windowFor(usage.model ?? task?.model ?? state.model ?? null, options.window ?? Number(env.ORKESTRA_CONTEXT_WINDOW));
           if (usage.context !== null) state.context = usage.context;
+          if (state.successorOf && state.settled === undefined && usage.context) state.settled = usage.context;
         }
         state.lastAt = now;
       }
