@@ -170,7 +170,8 @@ export function decideHandoff(input: {context: number; window: number; remaining
   if (!(N > 0) || !Number.isFinite(C)) return result('continue', 'done');
   // settled: this chat is a successor and its first turn ended at that context (ADR-0471). A handoff would
   // leave the next chat no room after it reads the work again; the platform's compaction keeps this one.
-  if (rehydrated(input.settled, ceiling)) return result('continue', 'rehydrate');
+  // Never past the quality ceiling (400k): a larger compaction window must not let the chat run on to it.
+  if (rehydrated(input.settled, ceiling) && C < (input.ceiling ?? DEFAULTS.ceiling)) return result('continue', 'rehydrate');
   if (C >= ceiling) return result('handoff', 'ceiling');
   // ADR-0445: an interactive chat whose cache is warm hands off only at the ceiling. Every handoff loses what
   // the document does not carry (replay of 13 real handoffs: 23-24 losses whichever document), and the

@@ -16,7 +16,7 @@ import yaml from './vendor/yaml/dist/index.js';
 import {approvalWord, digest, homeRoot, identifier, limitMode, present, readText, redact, rootPath, writeText, LOCATION_FILE, PLATFORMS, Store, transaction, UNKNOWN_MODEL} from './state.mts';
 import {branchMatches, findProject, loadProfile} from './policy.mts';
 export {findProject};
-import {calibration, ceilingFor, rehydrated, conversation, decideHandoff, decisionWindow, noteCompactions, handoffDirectory, handoffDocument, MARKER, noteBase, successorKey, performHandoff, readRecord, remainingCalls,
+import {calibration, ceilingFor, DEFAULTS, rehydrated, conversation, decideHandoff, decisionWindow, noteCompactions, handoffDirectory, handoffDocument, MARKER, noteBase, successorKey, performHandoff, readRecord, remainingCalls,
   sessionKey, stateBlock, successorPrompt, writeRecord, type BaseSample, type Decision, type HandoffRecord, type Launch} from './handoff.mts';
 import {launchPrompt, openSuccessor, requestFile, type Open} from './successor.mts';
 import {endTurn, turnLine} from './integration.mts';
@@ -1874,7 +1874,7 @@ function windUp(platform: string, eventName: string, raw: Bag, options: Options)
   }
   const ceiling = ceilingFor(decisionWindow(root, platform, state.window ?? windowFor(null)));
   let note: string | null = null;
-  if ((state.context ?? 0) < ceiling || rehydrated(state.settled, ceiling)) state.wrap = undefined;
+  if ((state.context ?? 0) < ceiling || (rehydrated(state.settled, ceiling) && (state.context ?? 0) < DEFAULTS.ceiling)) state.wrap = undefined;
   else if (state.wrap === undefined) {
     state.wrap = 0;
     note = message('en', 'wrap_up', JSON.stringify({context: state.context, ceiling, grace: GRACE}));
