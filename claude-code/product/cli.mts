@@ -50,7 +50,7 @@ export const USAGE: Record<string, string> = {
   credential: 'credential list --project ID | credential show|set NAME --project ID | credential import --project ID [--apply]',
   decision: 'decision add TEXT [--reason TEXT] [--supersedes K-N] [--topic FOLDER]',
   work: 'work show | work add result|open TEXT [--where PATH] | work done N [--topic FOLDER]',
-  delegate: 'delegate status [gpt|gemini] [--refresh] | delegate on|off [gpt|gemini] | delegate run --level simple|standard|moderate|complex|very-complex|critical --task TEXT [--provider gpt|gemini] [--continue | --thread gpt:ID|gemini:ID] [--read-only]',
+  delegate: 'delegate status [gpt|gemini] [--refresh] | delegate on|off [gpt|gemini] | delegate run --level simple|standard|moderate|complex|very-complex|critical --task TEXT [--check COMMAND] [--paths A,B] [--allow PATH] [--review | --no-review] [--provider gpt|gemini] [--continue | --thread gpt:ID|gemini:ID] [--read-only] | delegate apply RUN_ID | delegate report [--days N]',
 };
 export const HELP = {
   usage: 'node cli.mts --platform ID --project ID COMMAND ...; in a package: node launcher.mjs --surface cli task --project PROJECT [--model MODEL] COMMAND ...',
@@ -85,6 +85,7 @@ async function command(argv: string[], root: string) {
     sql: { type: 'boolean' }, work: { type: 'string' }, reference: { type: 'string' },
     reason: { type: 'string' }, where: { type: 'string' }, supersedes: { type: 'string' }, topic: { type: 'string' }, brief: { type: 'string' },
     level: { type: 'string' }, task: { type: 'string' }, provider: { type: 'string' }, continue: { type: 'boolean' }, thread: { type: 'string' }, 'read-only': { type: 'boolean' }, refresh: { type: 'boolean' },
+    check: { type: 'string' }, paths: { type: 'string' }, allow: { type: 'string', multiple: true }, review: { type: 'boolean' }, 'no-review': { type: 'boolean' }, days: { type: 'string' },
   } });
   const [command, subject, stage, ...extra] = positionals;
   if (values.help) return HELP;
@@ -164,7 +165,9 @@ async function command(argv: string[], root: string) {
   if (command === 'delegate') {
     // External subagents (ADR-0474): GPT and Gemini CLIs while their quota lasts, then Claude.
     return delegateCommand(root, process.cwd(), subject, stage, {level: values.level, task: values.task, provider: values.provider,
-      continue: !!values.continue, thread: values.thread, readOnly: !!values['read-only'], refresh: !!values.refresh});
+      continue: !!values.continue, thread: values.thread, readOnly: !!values['read-only'], refresh: !!values.refresh,
+      check: values.check, paths: values.paths?.split(',').map(p => p.trim()).filter(Boolean), allow: values.allow,
+      review: values['no-review'] ? false : values.review ? true : undefined, days: values.days ? Number(values.days) : undefined});
   }
   // Environment contract (ADR-0396): the catalog query both databases answer read-only.
   if (command === 'env-check' && values.sql) {

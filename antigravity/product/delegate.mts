@@ -5,12 +5,13 @@
 // switch (`orkestra delegate on|off [gpt|gemini]`) is kept apart from that pause. Every attempt is
 // written to `state/delegate/log.ndjson`.
 import {spawn, spawnSync} from 'node:child_process';
-import {closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, appendFileSync} from 'node:fs';
+import {closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, appendFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {atomicWrite} from './lean.mts';
 import {noteResults, workView} from './work-state.mts';
+import {apply, childEnv, cleanup, collect, gate, isolate, keep, runCheck, type Check, type Isolation} from './delegate-isolate.mts';
 
 export const PROVIDERS = ['gpt', 'gemini'] as const;
 export type Provider = typeof PROVIDERS[number];
@@ -213,8 +214,9 @@ export function choose(state: DelegateState, prefer?: Provider): Provider[] {
   return ready.sort((a, b) => (b === prefer ? 1 : 0) - (a === prefer ? 1 : 0) || headroom(state.limits[b]) - headroom(state.limits[a]));
 }
 
-// What the external agent is told: the task, the limits of its role and the work's state.
-export function brief(root: string, cwd: string, task: string, level: Level, readOnly: boolean) {
+// What the external agent is told: the task, the limits of its role and the work's state. Its final message
+// stays short: Orkestra reads the diff and runs the done check itself (ADR-0477).
+export function brief(root: string, cwd: string, task: string, level: Level, readOnly: boolean, check?: string) {
   let state: string | null = null;
   try { state = workView(root, cwd); } catch { state = null; }
   return [
@@ -224,18 +226,19 @@ export function brief(root: string, cwd: string, task: string, level: Level, rea
     readOnly ? '- Do not change any file; read and report.' : '- Change files only inside the workspace. Keep changes to what the task needs, in the code\'s existing style.',
     '- Do not commit, push, switch branches or touch git history.',
     '- Do not ask questions: if something blocks you, stop and say what.',
-    '- When you change code, run the tests that cover it.',
-    '- End with: a short summary, the files you changed, the commands you ran with their results.',
+    ...(readOnly ? ['- Your answer is the result: complete, but no longer than it needs.']
+      : [check ? '- After you, the orchestrator runs `' + check + '` in this workspace: make it pass.' : '- When you change code, run the tests that cover it.',
+        '- End with at most 5 short lines: what you did and what is left or uncertain. No code and no file contents: the orchestrator reads the diff itself.']),
     ...(state ? ['## Work state (orkestra)', state] : []),
   ].join('\n');
 }
 
 type Attempt = {ok: boolean; answer: string; error: string; thread: string | null; usage: unknown; seconds: number};
 
-function runProcess(command: string, args: string[], input: string, cwd: string, timeout: number): Promise<{code: number | null; stdout: string; stderr: string; error?: string}> {
+function runProcess(command: string, args: string[], input: string, cwd: string, timeout: number, env?: NodeJS.ProcessEnv): Promise<{code: number | null; stdout: string; stderr: string; error?: string}> {
   return new Promise(done => {
     let stdout = '', stderr = '';
-    const child = spawn(command, args, {cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe']});
+    const child = spawn(command, args, {cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], ...(env ? {env} : {})});
     const timer = setTimeout(() => { child.kill(); stderr += '\ntimed out after ' + Math.round(timeout / 1000) + ' s'; }, timeout);
     child.stdout.on('data', chunk => { stdout += chunk; });
     child.stderr.on('data', chunk => { stderr += chunk; });
@@ -291,41 +294,38 @@ async function attempt(provider: Provider, level: Level, prompt: string, cwd: st
   if (!command) return {ok: false, answer: '', error: (provider === 'gpt' ? 'codex' : 'agy') + ' CLI not found', thread: null, usage: null, seconds: 0};
   const tier = TIERS[level];
   const ran = provider === 'gpt'
-    ? await runProcess(command, codexArgs(tier.gpt.model, tier.gpt.effort, readOnly, thread), prompt, cwd, timeout)
-    : await runProcess(command, agyArgs(tier.gemini.model, readOnly, thread, prompt, timeout), '', cwd, timeout + 10_000);
+    ? await runProcess(command, codexArgs(tier.gpt.model, tier.gpt.effort, readOnly, thread), prompt, cwd, timeout, childEnv('gpt'))
+    : await runProcess(command, agyArgs(tier.gemini.model, readOnly, thread, prompt, timeout), '', cwd, timeout + 10_000, childEnv('gemini'));
   const parsed = provider === 'gpt' ? parseCodex(ran.stdout) : parseAgy(ran.stdout);
   const failed = ran.error || ran.code !== 0 || parsed.error || !parsed.answer;
   const error = failed ? [ran.error, parsed.error, ran.code !== 0 ? 'exit ' + ran.code : '', ran.stderr.trim().slice(-1500)].filter(Boolean).join('\n') || 'no answer' : '';
   return {ok: !failed, answer: parsed.answer, error, thread: parsed.thread, usage: parsed.usage, seconds: Math.round((Date.now() - t0) / 100) / 10};
 }
 
-// What git shows as changed, each path with its modification time: a file the user had already changed
-// counts only when the run touched it again.
-export function snapshot(cwd: string) {
-  const status = spawnSync('git', ['status', '--porcelain', '-z', '--untracked-files=all'], {cwd, encoding: 'utf8', windowsHide: true});
-  if (status.status !== 0) return null;
-  const files = new Map<string, number>(), parts = status.stdout.split('\0');
-  for (let index = 0; index < parts.length; index++) {
-    const entry = parts[index];
-    if (entry.length < 4) continue;
-    // A rename's original path follows it as its own entry.
-    if (/^[RC]/.test(entry)) index++;
-    const path = entry.slice(3);
-    let time = -1;
-    try { time = statSync(join(cwd, path)).mtimeMs; } catch { time = -1; }
-    files.set(path, time);
-  }
-  return files;
-}
-export function changedFiles(before: Map<string, number> | null, after: Map<string, number> | null) {
-  if (!after) return [];
-  const paths = new Set([...after.keys(), ...(before?.keys() ?? [])]);
-  return [...paths].filter(path => before?.get(path) !== after.get(path)).sort().slice(0, 50);
-}
-
 export type RunOptions = {level: string; task: string; provider?: string; continue?: boolean; thread?: string; readOnly?: boolean; timeout?: number; now?: () => number;
+  // ADR-0477: the done check Orkestra runs on the result, the paths the run may change, protected paths it
+  // may change, and the second provider's review (default: from level complex up).
+  check?: string; paths?: string[]; allow?: string[]; review?: boolean;
   // Tests replace the CLI call.
   attempt?: typeof attempt};
+
+export const runsDir = (root: string) => join(root, 'state', 'delegate', 'runs');
+const worksDir = (root: string) => join(root, 'state', 'delegate', 'work');
+// A run's record is kept this long for `delegate apply` and for reading its full answer.
+export const KEEP_MS = 7 * 86400_000;
+// What the orchestrating chat gets of a writing run's own words; a read-only run's answer is its result.
+export const SUMMARY_CHARS = 1200;
+const REVIEW_DIFF_CHARS = 80_000;
+const clip = (text: string, size: number) => text.length > size ? '…(clipped)\n' + text.slice(-size) : text;
+
+function prune(root: string, now: number) {
+  for (const dir of [runsDir(root), worksDir(root)]) {
+    if (!existsSync(dir)) continue;
+    for (const name of readdirSync(dir)) {
+      try { if (now - statSync(join(dir, name)).mtimeMs > KEEP_MS) rmSync(join(dir, name), {recursive: true, force: true}); } catch { /* in use */ }
+    }
+  }
+}
 
 export async function runDelegate(root: string, cwd: string, options: RunOptions) {
   const level = options.level as Level;
@@ -335,54 +335,147 @@ export async function runDelegate(root: string, cwd: string, options: RunOptions
   // `--thread PROVIDER:ID` from an earlier result continues that conversation, on its own provider.
   const named = options.thread ? /^(gpt|gemini):(.+)$/.exec(options.thread) : null;
   if (options.thread && !named) throw new Error('--thread gpt:ID|gemini:ID');
-  const now = options.now ?? Date.now, call = options.attempt ?? attempt, workspace = resolve(cwd);
+  const now = options.now ?? Date.now, call = options.attempt ?? attempt, workspace = resolve(cwd), readOnly = !!options.readOnly;
   let state = readState(root);
   // Figures older than STALE_MS are read again before the choice.
   const stale = enabled(state).filter(p => !state.limits[p] || now() - Date.parse(state.limits[p]!.at) > STALE_MS);
   state = stale.length && !options.attempt ? refresh(root, now(), stale) : changeState(root, s => settle(s, now()));
   const order = choose(state, (named?.[1] ?? options.provider) as Provider | undefined);
-  const prompt = brief(root, workspace, options.task, level, !!options.readOnly);
   const tried: {provider: Provider; reason: string}[] = [];
-  const before = options.readOnly ? null : snapshot(workspace);
-  for (const provider of order) {
-    const known = options.continue ? state.threads[workspace]?.[provider] : undefined;
-    const thread = named ? (named[1] === provider ? named[2] : null) : known && now() - Date.parse(known.at) < THREAD_MS ? known.id : null;
-    const result = await call(provider, level, prompt, workspace, !!options.readOnly, thread, options.timeout ?? TIMEOUT_MS);
-    const model = provider === 'gpt' ? TIERS[level].gpt.model + ' ' + TIERS[level].gpt.effort : TIERS[level].gemini.model;
-    log(root, {event: 'run', provider, model, level, ok: result.ok, seconds: result.seconds, usage: result.usage, thread: result.thread, continued: !!thread,
-      ...(result.ok ? {} : {error: result.error.slice(0, 1500)})}, now());
-    if (result.ok) {
+  const id = new Date(now()).toISOString().replace(/\D/g, '').slice(0, 14) + '-' + process.pid.toString(36) + Math.random().toString(36).slice(2, 6);
+  try { prune(root, now()); } catch { /* housekeeping */ }
+  // A writing run works in its own worktree (ADR-0477); outside git it works in place, unchecked at the border.
+  const iso = order.length && !readOnly ? isolate(workspace, join(worksDir(root), id)) : null;
+  const workdir = iso?.workdir ?? workspace;
+  const prompt = brief(root, workdir, options.task, level, readOnly, options.check);
+  try {
+    for (const provider of order) {
+      const known = options.continue ? state.threads[workspace]?.[provider] : undefined;
+      const thread = named ? (named[1] === provider ? named[2] : null) : known && now() - Date.parse(known.at) < THREAD_MS ? known.id : null;
+      const result = await call(provider, level, prompt, workdir, readOnly, thread, options.timeout ?? TIMEOUT_MS);
+      const model = provider === 'gpt' ? TIERS[level].gpt.model + ' ' + TIERS[level].gpt.effort : TIERS[level].gemini.model;
+      log(root, {event: 'run', id, provider, model, level, ok: result.ok, seconds: result.seconds, usage: result.usage, thread: result.thread, continued: !!thread,
+        ...(result.ok ? {} : {error: result.error.slice(0, 1500)})}, now());
+      if (!result.ok) {
+        if (QUOTA.test(result.error)) {
+          // Out of quota: paused until its window resets, and the next provider takes the work.
+          let limits: Limits | null = null;
+          try { limits = options.attempt ? null : readLimits(provider, now()); } catch { limits = null; }
+          const until = spent(limits ?? undefined, now()) ?? nextReset(limits, now()) ?? new Date(now() + RETRY_MS).toISOString();
+          changeState(root, s => { if (limits) s.limits[provider] = limits; s.paused[provider] = {until, reason: 'quota: ' + result.error.split('\n')[0].slice(0, 160)}; });
+          log(root, {event: 'paused', provider, until}, now());
+          tried.push({provider, reason: 'quota, paused until ' + until});
+        } else tried.push({provider, reason: result.error.split('\n').find(Boolean)?.slice(0, 300) ?? 'failed'});
+        continue;
+      }
       changeState(root, s => { (s.threads[workspace] ??= {})[provider] = {id: result.thread ?? '', at: new Date(now()).toISOString()}; });
-      // The run used quota: its figures are read again in the background.
       if (!options.attempt) refreshInBackground(root, [provider]);
-      const changed = options.readOnly ? [] : changedFiles(before, snapshot(workspace));
-      // The work state keeps a line of what the run did, so a handoff carries it.
-      try {
-        noteResults(root, workspace, ['delegate ' + LABEL[provider] + ' (' + model + ', ' + result.seconds + ' s): ' + options.task.split('\n')[0].slice(0, 120)
-          + (changed.length ? '; changed ' + changed.slice(0, 5).join(', ') + (changed.length > 5 ? ' +' + (changed.length - 5) : '') : '; no file changed')], now());
-      } catch { /* the work state is a convenience; the answer still goes back */ }
-      return {provider, model, level, ok: true, seconds: result.seconds, usage: result.usage, continued: !!thread,
-        ...(result.thread ? {thread: provider + ':' + result.thread} : {}),
-        // The summary, files and commands come last in the answer (brief): a long one keeps its tail.
-        answer: result.answer.length > ANSWER_CHARS ? '…(clipped)\n' + result.answer.slice(-ANSWER_CHARS) : result.answer,
-        changed, ...(tried.length ? {tried} : {}),
-        note: 'Check the changed files and run the tests yourself before you build on this result.'};
+      return await finish(root, workspace, workdir, iso, id, provider, model, level, result, call, options, tried, now);
     }
-    if (QUOTA.test(result.error)) {
-      // Out of quota: paused until its window resets, and the next provider takes the work.
-      let limits: Limits | null = null;
-      try { limits = options.attempt ? null : readLimits(provider, now()); } catch { limits = null; }
-      const until = spent(limits ?? undefined, now()) ?? nextReset(limits, now()) ?? new Date(now() + RETRY_MS).toISOString();
-      changeState(root, s => { if (limits) s.limits[provider] = limits; s.paused[provider] = {until, reason: 'quota: ' + result.error.split('\n')[0].slice(0, 160)}; });
-      log(root, {event: 'paused', provider, until}, now());
-      tried.push({provider, reason: 'quota, paused until ' + until});
-    } else tried.push({provider, reason: result.error.split('\n').find(Boolean)?.slice(0, 300) ?? 'failed'});
-  }
+  } finally { if (iso) cleanup(iso); }
   const claude = TIERS[level].claude;
   log(root, {event: 'fallback', level, tried}, now());
-  return {provider: 'claude', fallback: true, level, agent: claude, tried,
+  return {status: 'fallback', provider: 'claude', fallback: true, level, agent: claude, tried,
     note: (order.length ? 'No external provider finished the task. ' : 'No external provider is on or has quota left. ')
       + 'Run it with the Agent tool: model "' + claude.model + '", effort "' + claude.effort + '".'};
+}
+
+// After the agent's answer: the done check (with one repair turn in the same conversation), the border gates,
+// the second provider's review, then the patch goes into the workspace. The chat gets a short record; the
+// full answer, patch, check output and review stay in the run's folder.
+async function finish(root: string, workspace: string, workdir: string, iso: Isolation | null, id: string, provider: Provider, model: string, level: Level,
+  first: Attempt, call: typeof attempt, options: RunOptions, tried: {provider: Provider; reason: string}[], now: () => number) {
+  const readOnly = !!options.readOnly, record = join(runsDir(root), id);
+  let result = first, seconds = first.seconds, check: Check | null = null, repaired = false;
+  if (options.check && !readOnly) {
+    check = await runCheck(options.check, workdir);
+    if (!check.ok && result.thread) {
+      const again = await call(provider, level, 'The orchestrator ran `' + options.check + '` and it failed:\n' + check.tail
+        + '\nFix the cause in the workspace, then end with at most 5 short lines as before.', workdir, false, result.thread, options.timeout ?? TIMEOUT_MS);
+      log(root, {event: 'repair', id, provider, ok: again.ok, seconds: again.seconds, usage: again.usage}, now());
+      if (again.ok) { result = {...again, thread: again.thread ?? result.thread}; seconds += again.seconds; repaired = true; check = await runCheck(options.check, workdir); }
+    }
+  }
+  const diff = iso ? collect(iso) : {patch: '', files: []};
+  const violations = iso ? gate(diff.patch, diff.files, {paths: options.paths, allow: options.allow}) : [];
+  // The other provider reads the change when the work is complex or the caller asks; findings come back, the change is not held.
+  let review: {by: string; findings: string[]} | {skipped: string} | null = null;
+  const wantReview = options.review ?? LEVELS.indexOf(level) >= LEVELS.indexOf('complex');
+  if (wantReview && diff.patch && !violations.length && (!check || check.ok)) {
+    const state = readState(root);
+    const other = choose(state).find(p => p !== provider);
+    if (!other) review = {skipped: 'no second provider'};
+    else {
+      const ask = 'Review this change, made for the task below. Reply `OK` if you find no defect; else list at most 5 defects, one line each: `file:line: problem`. No praise, no style remarks.\n## Task\n'
+        + options.task + '\n## Diff\n' + clip(diff.patch, REVIEW_DIFF_CHARS);
+      const read = await call(other, level, ask, workdir, true, null, options.timeout ?? TIMEOUT_MS);
+      log(root, {event: 'review', id, provider: other, ok: read.ok, seconds: read.seconds, usage: read.usage}, now());
+      const findings = read.answer.split('\n').map(line => line.trim()).filter(line => line && !/^`?OK`?\.?$/i.test(line)).slice(0, 5).map(line => line.slice(0, 240));
+      review = read.ok ? {by: LABEL[other], findings} : {skipped: LABEL[other] + ' failed'};
+      keep(record, {'review.md': read.answer});
+    }
+  }
+  let status: string, applyError = '';
+  if (readOnly) status = 'answered';
+  else if (!iso) status = 'changed_in_place';
+  else if (violations.length) status = 'held';
+  else if (check && !check.ok) status = 'check_failed';
+  else if (!diff.patch.trim()) status = 'no_change';
+  else { const applied = apply(iso.repo, diff.patch); status = applied.ok ? 'applied' : 'conflict'; applyError = applied.error; }
+  keep(record, {'answer.md': result.answer, 'patch.diff': diff.patch, 'check.txt': check ? check.command + '\nexit ' + check.exit + '\n' + check.tail : '',
+    'run.json': JSON.stringify({id, workspace, repo: iso?.repo ?? null, provider, model, level, status, task: options.task}, null, 2)});
+  const files = diff.files.map(f => f.path + (f.added === null ? ' (binary)' : ' +' + f.added + ' -' + f.removed));
+  // The work state keeps a line of what the run did, so a handoff carries it.
+  try {
+    noteResults(root, workspace, ['delegate ' + LABEL[provider] + ' (' + model + ', ' + seconds + ' s, ' + status + '): ' + options.task.split('\n')[0].slice(0, 120)
+      + (files.length ? '; ' + diff.files.slice(0, 5).map(f => f.path).join(', ') + (files.length > 5 ? ' +' + (files.length - 5) : '') : '')], now());
+  } catch { /* the work state is a convenience; the result still goes back */ }
+  const out = {
+    status, provider, model, level, seconds, ...(result.thread ? {thread: provider + ':' + result.thread} : {}),
+    ...(readOnly ? {answer: clip(result.answer, ANSWER_CHARS)} : {summary: clip(result.answer.trim(), SUMMARY_CHARS)}),
+    ...(files.length ? {files: files.slice(0, 20).concat(files.length > 20 ? ['+' + (files.length - 20) + ' more'] : [])} : {}),
+    ...(check ? {check: {command: check.command, ok: check.ok, ...(repaired ? {repaired: true} : {}), ...(check.ok ? {} : {tail: check.tail.slice(-800)})}} : {}),
+    ...(violations.length ? {violations} : {}), ...(review ? {review} : {}), ...(applyError ? {error: applyError} : {}),
+    ...(tried.length ? {tried} : {}),
+    ...(status === 'held' || status === 'check_failed' || status === 'conflict' ? {apply: 'orkestra delegate apply ' + id} : {}),
+    record,
+    ...(status === 'applied' && !check ? {note: 'No --check was given: nothing verified this change.'} : {}),
+    ...(status === 'changed_in_place' ? {note: 'Not a git workspace: the run changed files in place, unchecked at the border.'} : {}),
+  };
+  log(root, {event: 'result', id, provider, status, files: diff.files.length, check: check?.ok ?? null, repaired, findings: review && 'findings' in review ? review.findings.length : null,
+    violations: violations.length, return_chars: JSON.stringify(out).length}, now());
+  return out;
+}
+
+// `delegate apply ID`: a held, failed or conflicting run's patch, applied by the user's choice.
+export function applyRun(root: string, id: string) {
+  if (!/^[\w-]+$/.test(id)) throw new Error('delegate apply RUN_ID');
+  const record = join(runsDir(root), id);
+  if (!existsSync(join(record, 'run.json'))) throw new Error('no run ' + id + ' (records are kept ' + KEEP_MS / 86400_000 + ' days)');
+  const run = JSON.parse(readFileSync(join(record, 'run.json'), 'utf8'));
+  if (!run.repo) throw new Error('run ' + id + ' changed its workspace in place; nothing to apply');
+  const patch = existsSync(join(record, 'patch.diff')) ? readFileSync(join(record, 'patch.diff'), 'utf8') : '';
+  const applied = apply(run.repo, patch);
+  log(root, {event: 'apply', id, ok: applied.ok});
+  return {id, applied: applied.ok, ...(applied.ok ? {} : {error: applied.error})};
+}
+
+// `delegate report [--days N]`: what the runs did, for the keep-or-remove rule (docs/token-deneyleri.md).
+export function report(root: string, days = 7, now = Date.now()) {
+  const since = now - days * 86400_000;
+  const entries = existsSync(logFile(root)) ? readFileSync(logFile(root), 'utf8').split('\n').filter(Boolean).map(line => { try { return JSON.parse(line); } catch { return null; } })
+    .filter(e => e && Date.parse(e.at) >= since) : [];
+  const count = (pick: (e: any) => boolean) => entries.filter(pick).length;
+  const results = entries.filter(e => e.event === 'result');
+  const median = (xs: number[]) => xs.length ? [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)] : null;
+  const statuses: Record<string, number> = {};
+  for (const r of results) statuses[r.status] = (statuses[r.status] ?? 0) + 1;
+  return {days, runs: Object.fromEntries(PROVIDERS.map(p => [p, {ok: count(e => e.event === 'run' && e.provider === p && e.ok), failed: count(e => e.event === 'run' && e.provider === p && !e.ok)}])),
+    fallbacks: count(e => e.event === 'fallback'), statuses,
+    check: {given: results.filter(r => r.check !== null && r.check !== undefined).length, passed: results.filter(r => r.check === true).length, repaired: results.filter(r => r.repaired).length},
+    reviews: {done: results.filter(r => r.findings !== null && r.findings !== undefined).length, with_findings: results.filter(r => r.findings > 0).length},
+    median_seconds: median(entries.filter(e => e.event === 'run' && e.ok).map(e => e.seconds)),
+    median_return_chars: median(results.map(r => r.return_chars).filter(Number.isFinite))};
 }
 function nextReset(limits: Limits | null, now: number) {
   const times = [limits?.five_hour?.resets, limits?.weekly?.resets].filter((t): t is string => !!t).map(Date.parse).filter(t => t > now);
@@ -425,12 +518,17 @@ function view(state: DelegateState, now: number) {
   })).map(row => ({...row, ...(row.limits ? {age_minutes: Math.round((now - Date.parse(row.limits.at)) / 60000)} : {})}));
 }
 
-// `orkestra delegate status [--refresh] | on|off [gpt|gemini] | run --level L --task TEXT [--provider P] [--continue | --thread P:ID] [--read-only]`.
-export async function delegateCommand(root: string, cwd: string, action: string | undefined, target: string | undefined, options: Omit<RunOptions, 'level' | 'task'> & {level?: string; task?: string; refresh?: boolean}) {
+export const USAGE = 'delegate status [--refresh] | delegate on|off [gpt|gemini] | delegate run --level LEVEL --task TEXT [--check COMMAND] [--paths A,B] [--allow PATH] [--review | --no-review] [--provider gpt|gemini] [--continue | --thread gpt:ID|gemini:ID] [--read-only] | delegate apply RUN_ID | delegate report [--days N]';
+export async function delegateCommand(root: string, cwd: string, action: string | undefined, target: string | undefined, options: Omit<RunOptions, 'level' | 'task'> & {level?: string; task?: string; refresh?: boolean; days?: number}) {
   const now = Date.now();
   if (action === 'run') {
     if (target) throw new Error('excess arguments');
     return runDelegate(root, cwd, {...options, level: options.level ?? '', task: options.task ?? ''});
+  }
+  if (action === 'apply') return applyRun(root, target ?? '');
+  if (action === 'report') {
+    if (target) throw new Error('excess arguments');
+    return report(root, options.days ?? 7, now);
   }
   if (action === 'status') {
     if (target && !PROVIDERS.includes(target as Provider)) throw new Error('delegate status [gpt|gemini] [--refresh]');
@@ -449,5 +547,5 @@ export async function delegateCommand(root: string, cwd: string, action: string 
     return {action, providers: switched, ...(missing.length ? {not_installed: missing} : {}),
       note: action === 'on' ? 'Counts from the next chat; a provider that runs out of quota pauses itself until its window resets.' : 'External subagents off for these providers; work goes to Claude subagents.'};
   }
-  throw new Error('delegate status [--refresh] | delegate on|off [gpt|gemini] | delegate run --level LEVEL --task TEXT [--provider gpt|gemini] [--continue | --thread gpt:ID|gemini:ID] [--read-only]');
+  throw new Error(USAGE);
 }
