@@ -254,8 +254,9 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await view.ui.press({ key: 'outside' })
     await clock.settle()
     const open = (await view.ui.findAll({ type: 'Text' })).map((t: any) => t.text).join('')
-    // No labels and no Claude row; a reset already past shows no time; the age is always in minutes.
-    expect(open).toContain(`GPT: %5 · %8 (${hhmm}) · 54 dk`)
+    // No labels and no Claude row; the share left; only the weekly reset, as day and hour; the age in minutes.
+    const dayHour = `${['Paz', 'Pzt', 'Sal', 'Çar', 'Per', 'Cum', 'Cmt'][later.getDay()]} ${String(later.getHours()).padStart(2, '0')}`
+    expect(open).toContain(`GPT: %95 · %92 (${dayHour}) · 54 dk`)
     expect(open).not.toContain('Claude:')
     await view.ui.unmount()
 

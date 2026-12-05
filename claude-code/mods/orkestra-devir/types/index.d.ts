@@ -42,7 +42,7 @@ export type Band = {
 // time its quota pause ends (null: active) and when the figures were read (ms).
 export type Outside = {
   name: string; paused: string | null; five: number | null; week: number | null
-  fiveResets: string | null; weekResets: string | null; at: number | null
+  weekResets: string | null; at: number | null
 }
 
 // What still holds the chat open and, when git holds it, which kind.

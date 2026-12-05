@@ -620,7 +620,7 @@ async function outside($: any): Promise<Outside[]> {
       name: NAMES[key], paused: until && Date.parse(until) > now ? until : null,
       five: limits.five_hour?.used ?? null, week: limits.weekly?.used ?? null,
       // A reset time already past belongs to a window that has emptied (Codex keeps the old one): no time.
-      fiveResets: ahead(limits.five_hour?.resets, now), weekResets: ahead(limits.weekly?.resets, now),
+      weekResets: ahead(limits.weekly?.resets, now),
       at: limits.at ? Date.parse(limits.at) : null,
     }
   })
@@ -635,6 +635,10 @@ function at(iso: string | null, now: number) {
   return t.toDateString() === today.toDateString() ? clock : `${DAYS[t.getDay()]} ${clock}`
 }
 const percent = (value: number | null | undefined) => value == null ? '?' : `%${Math.round(value)}`
+// The share of a window still left, from the share used.
+const left = (used: number | null | undefined) => used == null ? '?' : `%${Math.max(0, 100 - Math.round(used))}`
+// A reset as day and hour only (user, 05.12.2026): "Per 15".
+const dayHour = (iso: string) => { const t = new Date(Date.parse(iso)); return `${DAYS[t.getDay()]} ${String(t.getHours()).padStart(2, '0')}` }
 
 async function refresh($: any, working = false, withLinked = true): Promise<void> {
   if (refreshing) { queued = [working, withLinked || (queued?.[1] ?? false)]; return }
@@ -877,10 +881,11 @@ export const register: Register = on => {
     const side = h(Box, { flexDirection: 'row' }, ...[...right, ...buttons].flatMap((item, i) => i ? [h(Text, {}, ' '), item] : [item]))
     const view = h(Box, { flexDirection: 'row', width: '100%', justifyContent: 'space-between' }, line, side)
     if (!out || !b.limitsOpen) return view as ReturnType<typeof next> extends Promise<infer R> ? R : never
-    // The limits rows above the band, one per provider (user, 05.12.2026: no labels, no Claude row): the
-    // five-hour then the weekly window used, when each resets, and how many minutes old the figures are.
+    // The limits rows above the band, one per provider (user, 05.12.2026: no labels, no Claude row, the share
+    // left rather than used, only the weekly reset as day and hour): the five-hour then the weekly window left,
+    // when the weekly one resets, and how many minutes old the figures are.
     const rows = providers.map(p => h(Text, p.paused ? { color: 'warning' } : { dimColor: true }, [
-      `${p.name}: ${percent(p.five)}${p.fiveResets ? ` (${at(p.fiveResets, now)})` : ''} · ${percent(p.week)}${p.weekResets ? ` (${at(p.weekResets, now)})` : ''}`,
+      `${p.name}: ${left(p.five)} · ${left(p.week)}${p.weekResets ? ` (${dayHour(p.weekResets)})` : ''}`,
       p.paused ? ` · ${at(p.paused, now)}'e dek duraklı` : '',
       p.at === null ? ' · okunmadı' : ` · ${Math.max(0, Math.round((now - p.at) / 60000))} dk`,
     ].join('')))
