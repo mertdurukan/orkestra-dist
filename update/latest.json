@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "stamp": "51e27ccb8f52",
-  "published": "2026-12-05T15:30:17Z",
+  "stamp": "526dcb063306",
+  "published": "2026-12-05T16:22:24Z",
   "product": {
     "agent-inputs.mts": "51384f77d88703522ea71f850b831d1f4f3883090ffc45075de2995f9a0f7223",
     "awaited.mts": "e0240afacf544ef7aa46f3ccfee8e6c279e85203f26fd960db3d0dd12d6e6116",
@@ -13,8 +13,8 @@
     "connectors.mts": "e6f74e53056b403bef03506b3ab173002546bc91842e9402b90bac44a18cdd53",
     "CONTRACT.md": "666f8f56a0e79084a15877d6ebd9e39acd26a4428092b1f6b201fa1565dd6a59",
     "credentials.mts": "04ea989bc9b9b67dfdfd1d89698d938da05fb59907d0b81874b1b9d1f0b46100",
-    "delegate-isolate.mts": "fe971646f6bb9e4c2a9e61040b9a3c069c24d4f1f78bdc891ef4921ff2427f28",
-    "delegate.mts": "f47a1898e99f89bebdb0d43cc4b70dbf834b7af234c1fc0ccbe5f115ebad740a",
+    "delegate-isolate.mts": "d3d0ab143405bd2a397378e80a8ee5955b2038496bcdf0e81982920f23373dfb",
+    "delegate.mts": "a430f340bb19a9d199f9ee7befbd41bd99032d911b833bbd221509f394b4e53b",
     "doc-audit.mts": "f1a93ec6f5873029d5bd5b92748170e5f520ac8f1c27e8d08e645bcaa66ee779",
     "doctor.mts": "f6690e0ca39bda6cb79f474933ab6de073cdf75cf04b37fc46270ffaf023452f",
     "environments.mts": "a3fdb03d5e77c74dd6ca5e2b12cd30e4a5f23cda75bad5c749288f790d061b4b",
@@ -132,8 +132,8 @@
   },
   "packages": {
     "claude-code": {
-      ".claude-plugin/marketplace.json": "28fcc5827259d4f0c299224e16b7c779deb6972341e5af09f8832e7facee78a7",
-      ".claude-plugin/plugin.json": "ae30eef8df8a8ee7d2d52a061ab05aab308cff0f0da3685aa8d855e5531b1f7e",
+      ".claude-plugin/marketplace.json": "63a123d0957dce4a7711625a5af7bde78641ffd163f9cdca30b0dbc1c66991a2",
+      ".claude-plugin/plugin.json": "9a2b445bf8b9b92d3310f9f3962828d3627ae75e1ae923f3360d114b4808dbf4",
       "commands/handoff.md": "ab844df2a47cd50e9ccda9dd060a3654ee21a101ff69a8fef0b287e80452d4cb",
       "commands/neredeyiz.md": "8bae8a1186aa75c7b77220ae35a104ac72eb3c99958a89f73a5a6ffb36769b6e",
       "commands/planla.md": "4f62c9ec191687171e04e6e95f8bd4a76962f2dabb55adea971d78e608daf418",
@@ -201,7 +201,7 @@
       "skills/saglik/SKILL.md": "083de7482c307af2d31adae193b9d85fcc6404c83844fc6d76d1901acb74f031"
     }
   },
-  "commit": "bc312d3daf2d1a91991b754c6c5d59a6de6beff9",
+  "commit": "af45f24c8d712106b876a0b08e4d89cad430f213",
   "source": "claude-code",
-  "signature": "PttwFfDaf/VL8/tHh7e69ffm2Do7X6BnVIpS2NntDN/G2zR5bnBLQcT83g0R8Ja5R7pBXtbr+J9P9nPNKVqkDg=="
+  "signature": "B+VraYlWb5a6js/uWKRQpxIXiIJ+Y7kinrlmOYAPLC+eIuT3pm/sOGCMiLF9Mw3ARJop+TIX7VtdFRfwBt2eAQ=="
 }
