@@ -1,19 +1,20 @@
 {
   "format": 1,
-  "stamp": "94b904214cdb",
-  "published": "2026-12-05T10:50:35Z",
+  "stamp": "51e27ccb8f52",
+  "published": "2026-12-05T14:10:28Z",
   "product": {
     "agent-inputs.mts": "51384f77d88703522ea71f850b831d1f4f3883090ffc45075de2995f9a0f7223",
     "awaited.mts": "e0240afacf544ef7aa46f3ccfee8e6c279e85203f26fd960db3d0dd12d6e6116",
     "background.mts": "c27a876cac40225073269fd1a3fdf7a3c6429ba88dbddf529652fca09c2643c4",
     "check.mts": "25bdf2b4b180b487fe0f7b4266bf097bac5a274aee227ab09436dd943bceba9c",
-    "cli.mts": "491ad83caed78167db1dbab645f3eefd76d1d8a021097cbe6f5a3c12ba4d6e34",
+    "cli.mts": "82531ae6197c6e98cff079e312f7167f611576e4ccd990e458bb996195f569db",
     "config-messages.mts": "93e03bf184b5d844a5832823a7b4c1c0c6f9dbca3c19b4fbd1a722e944d60b0b",
     "config-sync.mts": "08ab7bba52295507d3f39556a01854556927fff9b040e2ae667081e3dbd07ee1",
     "connectors.mts": "e6f74e53056b403bef03506b3ab173002546bc91842e9402b90bac44a18cdd53",
     "CONTRACT.md": "666f8f56a0e79084a15877d6ebd9e39acd26a4428092b1f6b201fa1565dd6a59",
     "credentials.mts": "04ea989bc9b9b67dfdfd1d89698d938da05fb59907d0b81874b1b9d1f0b46100",
-    "delegate.mts": "9bdbdc4aa7c0e53c120e99091412ccf479bda39a44e90d8a834e45429a556d32",
+    "delegate-isolate.mts": "fe971646f6bb9e4c2a9e61040b9a3c069c24d4f1f78bdc891ef4921ff2427f28",
+    "delegate.mts": "f47a1898e99f89bebdb0d43cc4b70dbf834b7af234c1fc0ccbe5f115ebad740a",
     "doc-audit.mts": "f1a93ec6f5873029d5bd5b92748170e5f520ac8f1c27e8d08e645bcaa66ee779",
     "doctor.mts": "f6690e0ca39bda6cb79f474933ab6de073cdf75cf04b37fc46270ffaf023452f",
     "environments.mts": "a3fdb03d5e77c74dd6ca5e2b12cd30e4a5f23cda75bad5c749288f790d061b4b",
@@ -31,7 +32,7 @@
     "location.mts": "43ba99df62bc92cec513f9fcbba125c89a1f77b7c5ed27578da86eefba4a7873",
     "mcp.mts": "881a1613b4be1ec072b48cfa28f99b08ac10b1d046faaebc38bc5d19c87b4a73",
     "memory.mts": "fb86d170795d362282074410e809544df657db04fe274860ec3da85f57b9106d",
-    "messages.mts": "73ccf119bccbaad61bdb1c3677930034a1e605af6c6f810d1649908d8f959a87",
+    "messages.mts": "e97bbb081885c90b253e2f5cd2466c2c47c99868ad96afc786819298eec4cbea",
     "migrate.mts": "9c608792c2eacbe56dd381601d0c5d0c3439b1cf2f246192454a35b37610d360",
     "model-guard.mts": "2c47f06aa8969d1607f876850dad4f0a6c9b78671f2973d95b95c56ad935a535",
     "models.json": "79100e53a00633d861783af044b25671aa7e1f90ee51dfad86d505aeabc1eba4",
@@ -131,8 +132,8 @@
   },
   "packages": {
     "claude-code": {
-      ".claude-plugin/marketplace.json": "d47e449ff00bccca860c2e895205d01ed6139befb96ce19f5d4e06300dc61a34",
-      ".claude-plugin/plugin.json": "a42cb2a4d5cba9f2ca8ae209cf510203cb8e0c0d327c9ff3c7a5fe64e729423c",
+      ".claude-plugin/marketplace.json": "d11effd1e8ae3ba3e26b00761eff216fab9a4019c24bfd7b6f35be3b9fb8677e",
+      ".claude-plugin/plugin.json": "ae30eef8df8a8ee7d2d52a061ab05aab308cff0f0da3685aa8d855e5531b1f7e",
       "commands/handoff.md": "ab844df2a47cd50e9ccda9dd060a3654ee21a101ff69a8fef0b287e80452d4cb",
       "commands/neredeyiz.md": "8bae8a1186aa75c7b77220ae35a104ac72eb3c99958a89f73a5a6ffb36769b6e",
       "commands/planla.md": "4f62c9ec191687171e04e6e95f8bd4a76962f2dabb55adea971d78e608daf418",
@@ -200,7 +201,7 @@
       "skills/saglik/SKILL.md": "083de7482c307af2d31adae193b9d85fcc6404c83844fc6d76d1901acb74f031"
     }
   },
-  "commit": "c9ba80035db202f14af10861d2f30235883c27a4",
+  "commit": "727aa5652a5e6f083f63dfa670341727938797ad",
   "source": "claude-code",
-  "signature": "uq2SLHX4vH2CU3GPGtEUMPjE+EMm8bCi1iZJlocP/k8QPng/YbmO688rQsfoiJQuJyJdOKPlK/H/eX22qfyHAQ=="
+  "signature": "6Y40WI+XH+uV1Zpxhdl/Eg2LLSYUkW9HVWP6ZzGJVSaPpe+AhYP/lj7kCLeS0z5dgLNB4Diqvc9gdHHgNlLqBg=="
 }
