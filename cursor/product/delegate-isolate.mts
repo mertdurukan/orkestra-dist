@@ -112,6 +112,9 @@ const OWN: Record<string, RegExp> = {gpt: /^(?:CODEX_|OPENAI_)/i, gemini: /^(?:G
 export function childEnv(who: 'gpt' | 'gemini' | 'check', env: NodeJS.ProcessEnv = process.env) {
   const out: NodeJS.ProcessEnv = {};
   for (const [name, value] of Object.entries(env)) if (!SECRET_NAME.test(name) || OWN[who].test(name)) out[name] = value;
+  // agy's own updater starts `agy --version` in a new console: a terminal window flashed on the screen
+  // (live 05.12.2026). Orkestra's agy calls run without it; the user's own agy still updates itself.
+  if (who === 'gemini') out.AGY_CLI_DISABLE_AUTO_UPDATE = 'true';
   return out;
 }
 

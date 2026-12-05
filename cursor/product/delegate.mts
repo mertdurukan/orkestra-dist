@@ -173,7 +173,7 @@ export function readLimits(provider: Provider, now = Date.now()): Limits | null 
   if (provider === 'gpt') return codexLimits(codexHome(), now);
   const agy = agyBinary();
   if (!agy) return null;
-  const result = spawnSync(agy, ['usage'], {encoding: 'utf8', timeout: 30_000, windowsHide: true});
+  const result = spawnSync(agy, ['usage'], {encoding: 'utf8', timeout: 30_000, windowsHide: true, env: childEnv('gemini')});
   if (result.status !== 0) throw new Error('agy usage: ' + (result.stderr || result.error?.message || 'exit ' + result.status).trim().slice(0, 300));
   return parseAgyUsage(result.stdout, now);
 }
