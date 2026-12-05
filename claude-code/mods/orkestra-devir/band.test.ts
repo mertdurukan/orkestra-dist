@@ -209,7 +209,8 @@ for (const surface of ['terminal', 'desktop'] as const) {
     const hhmm = `${String(later.getHours()).padStart(2, '0')}:${String(later.getMinutes()).padStart(2, '0')}`
     const DELEGATE = 'C:/home/.orkestra/state/delegate.json'
     world.files![DELEGATE] = JSON.stringify({ on: { gpt: true, gemini: false },
-      limits: { gpt: { five_hour: { used: 5, resets: null }, weekly: { used: 8, resets: null }, at: new Date(now).toISOString() } } })
+      limits: { gpt: { five_hour: { used: 5, resets: new Date(now - 3600000).toISOString() }, weekly: { used: 8, resets: later.toISOString() },
+        at: new Date(now - 54 * 60000).toISOString() } } })
     await $.turn.complete(END)
     await clock.settle()
     const view = await texts($, surface)
@@ -220,8 +221,9 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await view.ui.press({ key: 'outside' })
     await clock.settle()
     const open = (await view.ui.findAll({ type: 'Text' })).map((t: any) => t.text).join('')
-    expect(open).toContain('GPT: 5 saat %5 · hafta %8')
-    expect(open).toContain('Claude: 5 saat %3 · hafta %14')
+    // No labels and no Claude row; a reset already past shows no time; the age is always in minutes.
+    expect(open).toContain(`GPT: %5 · %8 (${hhmm}) · 54 dk`)
+    expect(open).not.toContain('Claude:')
     await view.ui.unmount()
 
     // A provider out of quota shows the time it comes back; off, it leaves the band.

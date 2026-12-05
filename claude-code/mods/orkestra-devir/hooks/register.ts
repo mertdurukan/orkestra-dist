@@ -617,11 +617,13 @@ async function outside($: any): Promise<Outside[]> {
     return {
       name: NAMES[key], paused: until && Date.parse(until) > now ? until : null,
       five: limits.five_hour?.used ?? null, week: limits.weekly?.used ?? null,
-      fiveResets: limits.five_hour?.resets ?? null, weekResets: limits.weekly?.resets ?? null,
+      // A reset time already past belongs to a window that has emptied (Codex keeps the old one): no time.
+      fiveResets: ahead(limits.five_hour?.resets, now), weekResets: ahead(limits.weekly?.resets, now),
       at: limits.at ? Date.parse(limits.at) : null,
     }
   })
 }
+const ahead = (iso: string | null | undefined, now: number) => iso && Date.parse(iso) > now ? iso : null
 const DAYS = ['Paz', 'Pzt', 'Sal', 'Çar', 'Per', 'Cum', 'Cmt']
 // A reset time as the clock shows it: "14:05" today, "Pzt 14:05" on another day.
 function at(iso: string | null, now: number) {
@@ -856,14 +858,13 @@ export const register: Register = on => {
     const side = h(Box, { flexDirection: 'row' }, ...[...right, ...buttons].flatMap((item, i) => i ? [h(Text, {}, ' '), item] : [item]))
     const view = h(Box, { flexDirection: 'row', width: '100%', justifyContent: 'space-between' }, line, side)
     if (!out || !b.limitsOpen) return view as ReturnType<typeof next> extends Promise<infer R> ? R : never
-    // The limits rows above the band, one per provider and Claude's own: the five-hour and the weekly
-    // window used, when each resets, and how old the figures are.
+    // The limits rows above the band, one per provider (user, 05.12.2026: no labels, no Claude row): the
+    // five-hour then the weekly window used, when each resets, and how many minutes old the figures are.
     const rows = providers.map(p => h(Text, p.paused ? { color: 'warning' } : { dimColor: true }, [
-      `${p.name}: 5 saat ${percent(p.five)}${p.fiveResets ? ` (${at(p.fiveResets, now)})` : ''} · hafta ${percent(p.week)}${p.weekResets ? ` (${at(p.weekResets, now)})` : ''}`,
+      `${p.name}: ${percent(p.five)}${p.fiveResets ? ` (${at(p.fiveResets, now)})` : ''} · ${percent(p.week)}${p.weekResets ? ` (${at(p.weekResets, now)})` : ''}`,
       p.paused ? ` · ${at(p.paused, now)}'e dek duraklı` : '',
-      p.at === null ? ' · henüz okunmadı' : now - p.at > 600000 ? ` · ${Math.round((now - p.at) / 60000)} dk önce okundu` : '',
+      p.at === null ? ' · okunmadı' : ` · ${Math.max(0, Math.round((now - p.at) / 60000))} dk`,
     ].join('')))
-    if (b.weekly != null || b.fiveHour != null) rows.push(h(Text, { dimColor: true }, `Claude: 5 saat ${percent(b.fiveHour)} · hafta ${percent(b.weekly)}`))
     const panel = h(Box, { flexDirection: 'column', width: '100%' }, ...rows, view)
     return panel as ReturnType<typeof next> extends Promise<infer R> ? R : never
   })
