@@ -22,6 +22,8 @@ type World ={
   files?: Record<string, string>; refuse?: string; dismiss?: string
   // The context fill the band shows, in percent (42 when unset).
   percent?: number
+  // The context's tokens (84000 when unset).
+  tokens?: number
   // The seven-day window's use, in percent (unset: off a subscription, no windows).
   weekly?: number
   // The model's own start_session calls: the initiation each reached the app with; `refuseStart`
@@ -49,7 +51,7 @@ const slash = (path: string) => path.replace(/\\/g, '/')
 
 function engine(on: any, world: World) {
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
-  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200000, tokens: 84000, percent: world.percent ?? 42 }, rateLimits: world.weekly === undefined ? [] : [{ kind: 'five_hour', percentUsed: 3 }, { kind: 'seven_day', percentUsed: world.weekly }] } }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 1000000, tokens: world.tokens ?? 84000, percent: world.percent ?? 42 }, rateLimits: world.weekly === undefined ? [] : [{ kind: 'five_hour', percentUsed: 3 }, { kind: 'seven_day', percentUsed: world.weekly }] } }))
   on('session.turns', () => ({ value: 3 }))
   on('session.id', () => ({ value: world.sid ?? 's1' }))
   on('command.run', (_: any, e: any) => {
@@ -173,6 +175,31 @@ for (const surface of ['terminal', 'desktop'] as const) {
       const ui = await $.ui.mount({ ...BAND, surface, props: props() })
       const [context] = await ui.findAll({ type: 'Text', text: /Bağlam/ })
       expect(context.text).toBe(`Bağlam %${percent}`)
+      expect(context.props.color).toBe(color)
+      await ui.unmount()
+    }
+  })
+
+  // ADR-0478, live a0b361c7 05.12.2026: red at 24% (1M window) told nothing; the chat handed off at its 210,570
+  // ceiling, or as a successor that read the work back in at 217,730, 30k before the 247,730 compaction.
+  test(`${surface}: the context turns red at the handoff point orkestra measured and names it`, async ($, on) => {
+    const world: World = { files: {} }
+    const clock = engine(on, world)
+    const cases = [
+      [180_000, { point: 210_570, exempt: false }, undefined, 'Bağlam %18 · devir 211k'],
+      [215_000, { point: 210_570, exempt: false }, 'error', 'Bağlam %21 · devir 211k'],
+      [215_000, { point: 217_730, exempt: true }, undefined, 'Bağlam %21 · devir 218k (yeniden okuma payı)'],
+      [230_000, { point: 217_730, exempt: true }, 'error', 'Bağlam %23 · devir 218k (yeniden okuma payı)'],
+    ] as const
+    for (const [tokens, point, color, text] of cases) {
+      world.tokens = tokens
+      world.percent = Math.floor(tokens / 10_000)
+      world.files!['C:/home/.orkestra/state/point/claude-code/s1.json'] = JSON.stringify({ context: tokens, ...point })
+      await $.turn.complete(END)
+      await clock.settle()
+      const ui = await $.ui.mount({ ...BAND, surface, props: props() })
+      const [context] = await ui.findAll({ type: 'Text', text: /Bağlam/ })
+      expect(context.text).toBe(text)
       expect(context.props.color).toBe(color)
       await ui.unmount()
     }

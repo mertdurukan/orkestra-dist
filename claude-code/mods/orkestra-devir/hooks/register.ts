@@ -646,6 +646,16 @@ async function refresh($: any, working = false, withLinked = true): Promise<void
     // An unreadable file keeps what the band last showed; its reason goes to the record.
     let providers: Outside[] | undefined
     try { providers = await outside($) } catch (error) { await recordCommit($, { ok: false, step: 'delegate', error: error instanceof Error ? error.message : String(error) }) }
+    // ADR-0478: the handoff point the orkestra hooks wrote at the last measurement; none: the band's own share.
+    let point: Band['point'] = null
+    try {
+      const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
+      const path = `${home}/.orkestra/state/point/claude-code/${String(await $.session.id()).replace(/[^\w.-]/g, '_')}.json`
+      if (await $.fs.exists(path)) {
+        const read = JSON.parse(await $.fs.read(path))
+        if (Number.isFinite(read.point) && read.point > 0) point = { point: read.point, exempt: !!read.exempt }
+      }
+    } catch { /* unreadable: the band's own share */ }
     let handedOff = false
     try {
       const taken = (await requestPath($)).replace(/\.json$/, '.taken.json')
@@ -654,7 +664,7 @@ async function refresh($: any, working = false, withLinked = true): Promise<void
     // Only the fields read here are written, onto the band as it is now: live 01.12.2026 a band read
     // before the awaits above was written back whole, dropping a background command started meanwhile.
     await update($, band, b => {
-      const next: Band = { ...b, ...linked, context: usage.context.percent ?? null, weekly: weekly(usage.rateLimits), fiveHour: fiveHour(usage.rateLimits), agents, handedOff, outside: providers ?? b.outside }
+      const next: Band = { ...b, ...linked, context: usage.context.percent ?? null, tokens: usage.context.tokens ?? null, point, weekly: weekly(usage.rateLimits), fiveHour: fiveHour(usage.rateLimits), agents, handedOff, outside: providers ?? b.outside }
       // Waiting on started chats ends when none of them is left, running or idle.
       if (withLinked && 'children' in linked && !next.children && !next.idleChildren) next.waits = false
       return next
@@ -768,8 +778,13 @@ export const register: Register = on => {
     const { Box, Text, Button } = $.ui.resolve(e)
     const parts: unknown[] = []
     const sep = () => h(Text, { dimColor: true }, ' · ')
+    // Red from the context orkestra hands the chat off at (ADR-0478), with that point beside it; the exemption
+    // of a successor that read the work back in is named. Without a measured point: red from 24 percent.
     if (b.context !== null) {
-      parts.push(h(Text, b.context >= 24 ? { color: 'error' } : { dimColor: true }, `Bağlam %${b.context}`))
+      const at = b.point && typeof b.tokens === 'number' ? b.point : null
+      const red = at ? b.tokens! >= at.point : b.context >= 24
+      parts.push(h(Text, red ? { color: 'error' } : { dimColor: true }, `Bağlam %${b.context}`
+        + (at ? ` · devir ${Math.round(at.point / 1000)}k${at.exempt ? ' (yeniden okuma payı)' : ''}` : '')))
     }
     const running = (e.props.isWorking && !b.asking) || b.agents > 0 || b.shells.length > 0 || b.children > 0
     // Red "Beklenen": the user owes an answer, a step or a decision; it outranks what git leaves open.

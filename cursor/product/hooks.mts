@@ -16,7 +16,7 @@ import yaml from './vendor/yaml/dist/index.js';
 import {approvalWord, digest, homeRoot, identifier, limitMode, present, readText, redact, rootPath, writeText, LOCATION_FILE, PLATFORMS, Store, transaction, UNKNOWN_MODEL} from './state.mts';
 import {branchMatches, findProject, loadProfile} from './policy.mts';
 export {findProject};
-import {calibration, ceilingFor, DEFAULTS, rehydrated, conversation, decideHandoff, decisionWindow, noteCompactions, handoffDirectory, handoffDocument, MARKER, noteBase, successorKey, performHandoff, readRecord, remainingCalls,
+import {calibration, compactionPoint, handoffPoint, conversation, decideHandoff, decisionWindow, noteCompactions, handoffDirectory, handoffDocument, MARKER, noteBase, successorKey, performHandoff, readRecord, remainingCalls,
   sessionKey, stateBlock, successorPrompt, writeRecord, type BaseSample, type Decision, type HandoffRecord, type Launch} from './handoff.mts';
 import {launchPrompt, openSuccessor, requestFile, type Open} from './successor.mts';
 import {endTurn, turnLine} from './integration.mts';
@@ -1922,7 +1922,7 @@ function stopHandoff(root: string, store: Store | null, task: Bag | null, event:
   // the cache again on every turn (C10 r8, handoff-dose-claude-resume.json), so its next call is cold.
   const decided = decideHandoff({context: state.context ?? 0, window: decisionWindow(root, event.platform, state.window ?? windowFor(null)),
     cold: headless(event.platform, state.entry), write: priced(root, event.platform, state), summary: summary && !asked && !stateBlock(event.message),
-    interactive: summary && !headless(event.platform, state.entry), settled: state.settled,
+    interactive: summary && !headless(event.platform, state.entry), reread: rereadOf(state, event.transcript), compaction: compactionPoint(root, event.platform),
     remaining: task ? remainingCalls(task as any, values.calls_per_criterion, values.min_calls) : null, ...values});
   const decision: Decision = asked ? {...decided, choice: 'handoff', reason: asked.reason} : decided;
   if (!asked && decision.choice === 'handoff' && summary && !stateBlock(event.message)) {
@@ -1978,6 +1978,45 @@ function lastContext(path: string, offset: number) {
   }
   return {context, model, offset: read.offset};
 }
+// ADR-0478: work, as opposed to reading: a commit or a write outside the temporary and scratch folders.
+const worked = (event: HookEvent) => (event.tool === 'shell' && /\bgit\s+commit\b/i.test(event.command ?? ''))
+  || (toolTargets(event)?.targets ?? []).some(target => !scratch(target));
+const WRITE_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+// A successor state from before ADR-0478 has only `settled`, its first turn's end: it counts as reading only when
+// that turn wrote nothing, else the context of the call that made the first write does. The Claude Code
+// transcript tells; one that cannot (none, another format) gives 0, no exemption.
+function rereadOf(state: HookState, transcript: string | undefined): number | undefined {
+  if (state.reread !== undefined || state.settled === undefined) return state.reread;
+  let reread = 0;
+  if (transcript && existsSync(transcript)) {
+    for (const line of readFileSync(transcript, 'utf8').split('\n')) {
+      if (!line.includes('"usage"')) continue;
+      let entry: Bag;
+      try { entry = JSON.parse(line); } catch { continue; }
+      const usage = entry?.message?.usage;
+      if (entry?.type !== 'assistant' || entry.isSidechain || !usage || typeof usage !== 'object') continue;
+      const count = (key: string) => Number.isSafeInteger(usage[key]) && usage[key] > 0 ? usage[key] : 0;
+      const context = count('input_tokens') + count('cache_creation_input_tokens') + count('cache_read_input_tokens');
+      const cwd = typeof entry.cwd === 'string' ? entry.cwd : process.cwd();
+      const wrote = (Array.isArray(entry.message.content) ? entry.message.content : []).some((part: Bag) => part?.type === 'tool_use' && (
+        WRITE_TOOLS.has(part.name) && typeof part.input?.file_path === 'string' && !scratch(resolve(cwd, part.input.file_path))
+        || typeof part.input?.command === 'string' && /^(?:Bash|PowerShell)$/.test(part.name) && (/\bgit\s+commit\b/i.test(part.input.command)
+          || (shellTargets(part.input.command, cwd)?.targets ?? []).some(target => !scratch(target)))));
+      if (wrote) { reread = context; break; }
+      if (context >= state.settled) { reread = state.settled; break; }
+    }
+  }
+  return state.reread = reread;
+}
+// The handoff point for the desktop band (ADR-0478): `state/point/<platform>/<session>.json`, the context now,
+// where this chat hands off and whether that is the successor exemption's limit.
+function notePoint(root: string, event: HookEvent, context: number | undefined, point: number, exempt: boolean) {
+  const folder = join(root, 'state', 'point', event.platform);
+  try {
+    mkdirSync(folder, {recursive: true});
+    writeText(join(folder, event.session.replace(/[^\w.-]/g, '_') + '.json'), JSON.stringify({context: context ?? null, point, exempt}));
+  } catch { /* the band keeps its own share */ }
+}
 // Runs after the tool call's own handling (its state is saved): reads only the new transcript lines.
 function windUp(platform: string, eventName: string, raw: Bag, options: Options): string | null {
   if (platform !== 'claude-code' || (PHASES[eventName] !== 'post' && PHASES[eventName] !== 'failed')) return null;
@@ -1993,12 +2032,13 @@ function windUp(platform: string, eventName: string, raw: Bag, options: Options)
     state.answering = read.model;
     state.window = windowFor(read.model, options.window ?? Number(env.ORKESTRA_CONTEXT_WINDOW));
   }
-  const ceiling = ceilingFor(decisionWindow(root, platform, state.window ?? windowFor(null)));
+  const {point, exempt} = handoffPoint(root, platform, state.window ?? windowFor(null), rereadOf(state, event.transcript));
+  notePoint(root, event, state.context, point, exempt);
   let note: string | null = null;
-  if ((state.context ?? 0) < ceiling || (rehydrated(state.settled, ceiling) && (state.context ?? 0) < DEFAULTS.ceiling)) state.wrap = undefined;
+  if ((state.context ?? 0) < point) state.wrap = undefined;
   else if (state.wrap === undefined) {
     state.wrap = 0;
-    note = message('en', 'wrap_up', JSON.stringify({context: state.context, ceiling, grace: GRACE}));
+    note = message('en', 'wrap_up', JSON.stringify({context: state.context, ceiling: point, grace: GRACE}));
   }
   try { writeText(file, JSON.stringify(state)); } catch { mkdirSync(join(root, 'state', 'hooks'), {recursive: true}); writeText(file, JSON.stringify(state)); }
   return note;
@@ -2107,7 +2147,7 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
     const values = calibration(store, root, platform);
     if (!active || remainingCalls(active, values.calls_per_criterion) === 0) {
       const decision = decideHandoff({context: state.context, window: decisionWindow(root, platform, state.window ?? windowFor(null)), remaining: null,
-        cold, write: priced(root, platform, state), summary, interactive: summary, settled: state.settled, ...values});
+        cold, write: priced(root, platform, state), summary, interactive: summary, reread: rereadOf(state, event.transcript), compaction: compactionPoint(root, platform), ...values});
       if (decision.choice !== 'handoff') return null;
       if (summary) return ask(decision.reason, null, prompt);
       const finished = active?.status === 'open' ? active : null;
@@ -2125,7 +2165,7 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
     const task = active;
     if (!task || task.status !== 'open') return null;
     const decision = decideHandoff({context: state.context, window: decisionWindow(root, platform, state.window ?? windowFor(null)), cold: true, write: priced(root, platform, state),
-      remaining: remainingCalls(task, values.calls_per_criterion, values.min_calls), settled: state.settled, ...values});
+      remaining: remainingCalls(task, values.calls_per_criterion, values.min_calls), reread: rereadOf(state, event.transcript), compaction: compactionPoint(root, platform), ...values});
     if (decision.choice !== 'handoff') return null;
     const done = performHandoff({store, taskId: task.id, session: event.session, decision, workspace: found!.workspace,
       transcript: event.transcript, name: chatTitle(event, state), headless: false, pending: prompt, root, platform, ...opener(options, state, env, event.cwd)});
@@ -2477,8 +2517,11 @@ type HookState = {question: boolean; approved: boolean; settings: boolean; promp
   // lifetime; the record key when this chat was handed off; the record this chat succeeded.
   entry?: string; context?: number; window?: number; lastAt?: number; ttl?: number; handoff?: string;
   successorOf?: string; successorDocument?: string; baseRecorded?: boolean; answering?: string;
-  // ADR-0471: a successor's context when its first turn ended: how much reading the work back in took.
+  // ADR-0471: a successor's context when its first turn ended.
   settled?: number;
+  // ADR-0478: how much reading the work back in took: the context before the successor's first write, its
+  // first turn's end when that turn wrote nothing; 0 when it cannot be told (no exemption).
+  reread?: number;
   // Claude Code: the open task went into this session's context with its first prompt (SessionStart is async).
   opened?: boolean;
   // ADR-0396: the project's environment contract (or its absence) went into this session's context.
@@ -2830,11 +2873,11 @@ function antigravityMidTurn(raw: Bag, options: Options): Outcome {
       state.answering = usage.model;
       state.window = windowFor(usage.model, options.window ?? Number(env.ORKESTRA_CONTEXT_WINDOW));
     }
-    const ceiling = ceilingFor(decisionWindow(root, 'antigravity', state.window ?? windowFor(null)));
-    if ((state.context ?? 0) < ceiling || (rehydrated(state.settled, ceiling) && (state.context ?? 0) < DEFAULTS.ceiling)) state.wrap = undefined;
+    const {point} = handoffPoint(root, 'antigravity', state.window ?? windowFor(null), rereadOf(state, event.transcript));
+    if ((state.context ?? 0) < point) state.wrap = undefined;
     else if (state.wrap === undefined) {
       state.wrap = 0;
-      notes.push(message('en', 'wrap_up', JSON.stringify({context: state.context, ceiling, grace: GRACE})));
+      notes.push(message('en', 'wrap_up', JSON.stringify({context: state.context, ceiling: point, grace: GRACE})));
     }
   }
   const text = JSON.stringify(state);
@@ -2896,6 +2939,13 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
   }
   // ADR-0473: a subagent's summary of a `Document: <path>` its prompt named goes into the work state document.
   if (event.phase === 'post' && isAgentTool(event.name)) { noteSummary(root, event, raw.tool_response ?? raw.result, state, now); save(); return {}; }
+  // ADR-0478: a successor's reading ends where its work starts: the context of the call that made its first write.
+  if ((event.phase === 'post' || event.phase === 'failed') && !event.agent && state.successorOf && state.reread === undefined
+    && event.transcript && existsSync(event.transcript) && worked(event)) {
+    const context = platform === 'antigravity' ? antigravityUsage(event.transcript, state.offset, []).context
+      : platform === 'claude-code' ? lastContext(event.transcript, state.offset).context : null;
+    if (context) { state.reread = context; save(); }
+  }
   if (event.phase === 'prompt') {
     turn(state, event.prompt ?? '', now);
     if (state.background?.length) state.background = state.background.filter(item => item.until > now && !(event.prompt ?? '').includes(item.id));
@@ -3205,7 +3255,12 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
           if (usage.model) state.answering = usage.model;
           state.window = windowFor(usage.model ?? task?.model ?? state.model ?? null, options.window ?? Number(env.ORKESTRA_CONTEXT_WINDOW));
           if (usage.context !== null) state.context = usage.context;
-          if (state.successorOf && state.settled === undefined && usage.context) state.settled = usage.context;
+          // ADR-0478: a first turn that wrote nothing was all reading; a write in it set `reread` already.
+          if (state.successorOf && state.settled === undefined && usage.context) { state.settled = usage.context; state.reread ??= usage.context; }
+          if (platform === 'claude-code') {
+            const {point, exempt} = handoffPoint(root, platform, state.window, rereadOf(state, event.transcript));
+            notePoint(root, event, state.context, point, exempt);
+          }
         }
         state.lastAt = now;
       }

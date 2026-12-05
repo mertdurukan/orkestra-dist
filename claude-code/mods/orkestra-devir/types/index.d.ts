@@ -1,6 +1,10 @@
 // The status band above the prompt: what this chat still has in flight and whether it can be archived.
 export type Band = {
   context: number | null
+  // Tokens in the context now, as the app counts them.
+  tokens?: number | null
+  // Where orkestra hands this chat off (ADR-0478): its ceiling, or the successor exemption's limit (`exempt`).
+  point?: { point: number; exempt: boolean } | null
   // The subscription's seven-day window used, in percent; null off a subscription.
   weekly?: number | null
   // The subscription's five-hour window used, in percent; null off a subscription.

@@ -7,13 +7,13 @@
     {
       "name": "orkestra",
       "source": "./",
-      "version": "1.1.0+526dcb063306",
+      "version": "1.1.0+bbdffd94bf26",
       "description": "Orkestra yerel görev girişi ve çevrimdışı kılavuzlar"
     },
     {
       "name": "orkestra-devir",
       "source": "./mods/orkestra-devir",
-      "version": "0.7.0+25f6e2e83927",
+      "version": "0.7.0+02a11bf9a700",
       "description": "Orkestra bağlam devrinde yeni oturumu açar, eski oturumu arşivler (ADR-0374), işi başlattığı sohbetlerde süren sohbeti tur sonunda arşivler (ADR-0401) ve istemin üstünde sohbetin durum bandını gösterir; bant commit edilmemiş değişikliği tek tıkla bu dalda commit'ler (git, konu satırı tek küçük model çağrısıyla)."
     }
   ]

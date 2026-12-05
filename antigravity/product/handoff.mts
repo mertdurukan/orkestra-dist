@@ -143,9 +143,27 @@ export function remainingCalls(task: {criteria: string[]; status?: string}, perC
 // ADR-0471: a successor whose first turn ended at or above this share of the ceiling rebuilt the work by
 // reading it again, and its own successor would do the same: the chain handed off every 5-25 minutes at
 // 211k-240k (RNV, 04.12.2026: 12 handoffs in two hours, successors back at ~180k of a 209k ceiling).
+// ADR-0478: the share is taken of `reread`, the context before the successor's first write (its first turn's
+// end when that turn wrote nothing), not of the first turn's end: a successor that took up the open work in
+// its first turn ended it at 164k of a 210k ceiling after reading only to 99k (a0b361c7, 05.12.2026).
 export const REHYDRATE_SHARE = 0.75;
-export const rehydrated = (settled: number | undefined, ceiling: number) =>
-  settled !== undefined && Number.isFinite(settled) && settled >= ceiling * REHYDRATE_SHARE;
+export const rehydrated = (reread: number | undefined, ceiling: number) =>
+  reread !== undefined && Number.isFinite(reread) && reread >= ceiling * REHYDRATE_SHARE;
+// ADR-0478: the exemption ends where the wind-up still fits before the platform's own compaction: past the
+// ceiling the turn gets GRACE more calls and then the state block call, and nine calls added at most 30.2k in
+// 95% of 40,413 runs (150k-260k, 14 days of Claude Code transcripts to 05.12.2026; median 13.5k, p99 43.5k).
+// The 1M compaction window the exemption once relied on did not hold: the desktop app compacted at 272,670.
+// Only without a measured compaction point does the 400k quality ceiling stay the limit.
+export const WIND_UP = 30000;
+export const rehydrateLimit = (ceiling: number, compaction: number | null | undefined, cap: number = DEFAULTS.ceiling) =>
+  compaction && Number.isFinite(compaction) ? Math.max(ceiling, Math.min(cap, compaction - WIND_UP)) : cap;
+// The context the chat hands off at: the ceiling, or the exemption's limit for a successor that read the work back.
+export function handoffPoint(root: string, platform: string, window: number, reread: number | undefined, cap: number = DEFAULTS.ceiling) {
+  const compaction = compactionPoint(root, platform);
+  const ceiling = ceilingFor(Math.min(window, compaction ?? Infinity), cap);
+  const exempt = rehydrated(reread, ceiling);
+  return {ceiling, compaction, exempt, point: exempt ? rehydrateLimit(ceiling, compaction, cap) : ceiling};
+}
 export type Decision = {choice: 'continue' | 'handoff'; reason: 'done' | 'floor' | 'ceiling' | 'cost' | 'cheaper' | 'unpriced' | 'user' | 'warm' | 'rehydrate';
   context: number; ceiling: number; remaining: number; continue_units: number; handoff_units: number; cold: boolean};
 // Continue: N calls over context C (the first one writes C to the cache again when it went cold).
@@ -158,7 +176,7 @@ export type Decision = {choice: 'continue' | 'handoff'; reason: 'done' | 'floor'
 // summary (ADR-0434): the old chat writes the handoff state first, one more call that reads C from the cache.
 export function decideHandoff(input: {context: number; window: number; remaining: number | null; cold?: boolean;
   base?: number; shared?: number; ceiling?: number; floor?: number; margin?: number; min_calls?: number; write?: number | null;
-  summary?: boolean; interactive?: boolean; settled?: number}): Decision {
+  summary?: boolean; interactive?: boolean; reread?: number; compaction?: number | null}): Decision {
   const C = input.context, N = input.remaining ?? (input.min_calls ?? DEFAULTS.min_calls);
   const cold = !!input.cold, B = input.base ?? DEFAULTS.base, W = input.write ?? null;
   // The system prefix stays cached across sessions of one setup: a first call writes only the rest.
@@ -169,10 +187,11 @@ export function decideHandoff(input: {context: number; window: number; remaining
   const result = (choice: Decision['choice'], reason: Decision['reason']): Decision =>
     ({choice, reason, context: C, ceiling, remaining: N, continue_units: continueUnits, handoff_units: handoffUnits, cold});
   if (!(N > 0) || !Number.isFinite(C)) return result('continue', 'done');
-  // settled: this chat is a successor and its first turn ended at that context (ADR-0471). A handoff would
-  // leave the next chat no room after it reads the work again; the platform's compaction keeps this one.
-  // Never past the quality ceiling (400k): a larger compaction window must not let the chat run on to it.
-  if (rehydrated(input.settled, ceiling) && C < (input.ceiling ?? DEFAULTS.ceiling)) return result('continue', 'rehydrate');
+  // reread: this chat is a successor and reading the work back in took it to that context (ADR-0471,
+  // ADR-0478). A handoff would leave the next chat no room after it reads the work again, so it goes on, but
+  // only while the wind-up still fits before the measured compaction (`rehydrateLimit`); then it hands off
+  // warm with its state block, which a compaction would lose.
+  if (rehydrated(input.reread, ceiling) && C < rehydrateLimit(ceiling, input.compaction, input.ceiling)) return result('continue', 'rehydrate');
   if (C >= ceiling) return result('handoff', 'ceiling');
   // ADR-0445: an interactive chat whose cache is warm hands off only at the ceiling. Every handoff loses what
   // the document does not carry (replay of 13 real handoffs: 23-24 losses whichever document), and the
