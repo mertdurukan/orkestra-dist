@@ -1525,6 +1525,17 @@ export function shellReads(command: string, cwd: string): string[] {
 }
 const isReadTool = (name: string) => name === 'Read' || name === 'read_file';
 const isAgentTool = (name: string) => name === 'Agent' || name === 'Task' || name === 'invoke_subagent';
+function delegateRedirect(root: string, args: Bag | undefined, state: HookState): string | null {
+  const kind = typeof args?.subagent_type === 'string' ? args.subagent_type : 'general-purpose';
+  const prompt = typeof args?.prompt === 'string' ? args.prompt : '';
+  if (kind !== 'general-purpose' || /^Document: /m.test(prompt)) return null;
+  const on = delegateNote(root);
+  if (!on) return null;
+  const key = digest(prompt).slice(0, 16);
+  if (state.redirected?.includes(key)) return null;
+  state.redirected = [...(state.redirected ?? []), key].slice(-20);
+  return message('en', 'delegate_redirect', on);
+}
 const readPath = (args: Bag | undefined) => typeof args?.file_path === 'string' ? args.file_path : typeof args?.Path === 'string' ? args.Path : null;
 // `own`: the handoff document this session took over; the successor is told to read it whole (`handoff_document`).
 function largeReadRefusal(root: string, event: HookEvent, policy: Bag | undefined, own?: string): string | null {
@@ -2474,6 +2485,8 @@ type HookState = {question: boolean; approved: boolean; settings: boolean; promp
   environed?: boolean;
   // ADR-0474: the external subagent note went into this session's context.
   delegated?: boolean;
+  // ADR-0476: digests of Agent prompts already sent back once for the delegate command.
+  redirected?: string[];
   // Write lock (ADR-0378): this session holds a lock (its events renew it); trees it held when its
   // turns ended, checked at the next prompt for another session's writes.
   locked?: boolean; watched?: string[];
@@ -2730,7 +2743,10 @@ function handleCall(platform: string, eventName: string, raw: Bag, options: Opti
     // The summary carries every request of the chat (Request A/B/C, ADR-0402): only the anchor is the scope.
     const scope = anchor ? message(languageOf(root, event.cwd, env), 'compact_scope', anchor) : null;
     const roles = environmentContext(root, event.cwd, env);
-    const context = [behaviorRules(env, languageOf(root, event.cwd, env)), projectRules(root, event.cwd, env), scope, roles, outcome.context].filter(Boolean).join('\n\n');
+    // ADR-0476: the summary drops the once-per-session note on external subagents; it goes in again.
+    const on = delegateNote(root);
+    const delegation = on ? message('en', 'delegate', on) : null;
+    const context = [behaviorRules(env, languageOf(root, event.cwd, env)), projectRules(root, event.cwd, env), scope, roles, delegation, outcome.context].filter(Boolean).join('\n\n');
     if (context) return {...outcome, context};
   }
   return withViewable(platform, eventName, raw, options, outcome);
@@ -2933,10 +2949,10 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       // External subagents (ADR-0474): the note once per session while a provider is on; stale quota
       // figures are read again in the background for the next choice and the status band.
       let delegation: string | null = null;
+      // ADR-0476: a session that began with every provider off learns of them at its first prompt after `on`.
       if (!state.delegated) {
-        state.delegated = true;
         const on = delegateNote(root);
-        delegation = on ? message('en', 'delegate', on) : null;
+        if (on) { state.delegated = true; delegation = message('en', 'delegate', on); }
       }
       if (env.ORKESTRA_DELEGATE_REFRESH !== '0') refreshIfStale(root, now);
       // Another session wrote to a tree this session worked in since its last turn: one line (ADR-0378).
@@ -3121,6 +3137,13 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       if ((platform === 'claude-code' || platform === 'antigravity') && !context.model && isAgentTool(event.name)) {
         const refused = agentInputRefusal(event.args, profile.policy, event.cwd, root, now);
         if (refused) return {decision:'deny', reason:message('en', 'agent_inputs', refused)};
+      }
+      // ADR-0476: the choice of a Claude subagent is where external work is lost; a general-purpose call
+      // while a provider is on is sent back once, with the delegate command. Named agents, Explore and
+      // `Document:` reads (ADR-0473) keep their own path; the same call again goes through.
+      if (platform === 'claude-code' && !event.agent && isAgentTool(event.name)) {
+        const redirect = delegateRedirect(root, event.args, state);
+        if (redirect) return {decision:'deny', reason:redirect};
       }
       const outcome = gate(event, context);
       const overlap = outcome.decision !== 'deny' ? writeOverlap(root, platform, event, state, profile.policy?.language, store, task, now, options) : null;
