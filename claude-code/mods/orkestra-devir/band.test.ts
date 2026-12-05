@@ -182,14 +182,15 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
   // ADR-0478, live a0b361c7 05.12.2026: red at 24% (1M window) told nothing; the chat handed off at its 210,570
   // ceiling, or as a successor that read the work back in at 217,730, 30k before the 247,730 compaction.
-  test(`${surface}: the context turns red at the handoff point orkestra measured and names it`, async ($, on) => {
+  // User, 06.12.2026: the handoff point itself is not shown.
+  test(`${surface}: the context turns red at the handoff point orkestra measured`, async ($, on) => {
     const world: World = { files: {} }
     const clock = engine(on, world)
     const cases = [
-      [180_000, { point: 210_570, exempt: false }, undefined, 'Bağlam %18 · devir 211k'],
-      [215_000, { point: 210_570, exempt: false }, 'error', 'Bağlam %21 · devir 211k'],
-      [215_000, { point: 217_730, exempt: true }, undefined, 'Bağlam %21 · devir 218k (yeniden okuma payı)'],
-      [230_000, { point: 217_730, exempt: true }, 'error', 'Bağlam %23 · devir 218k (yeniden okuma payı)'],
+      [180_000, { point: 210_570, exempt: false }, undefined, 'Bağlam %18'],
+      [215_000, { point: 210_570, exempt: false }, 'error', 'Bağlam %21'],
+      [215_000, { point: 217_730, exempt: true }, undefined, 'Bağlam %21'],
+      [230_000, { point: 217_730, exempt: true }, 'error', 'Bağlam %23'],
     ] as const
     for (const [tokens, point, color, text] of cases) {
       world.tokens = tokens

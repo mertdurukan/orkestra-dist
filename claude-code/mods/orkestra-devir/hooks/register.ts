@@ -782,13 +782,12 @@ export const register: Register = on => {
     const { Box, Text, Button } = $.ui.resolve(e)
     const parts: unknown[] = []
     const sep = () => h(Text, { dimColor: true }, ' · ')
-    // Red from the context orkestra hands the chat off at (ADR-0478), with that point beside it; the exemption
-    // of a successor that read the work back in is named. Without a measured point: red from 24 percent.
+    // Red from the context orkestra hands the chat off at (ADR-0478); the point itself is not shown (user,
+    // 06.12.2026). Without a measured point: red from 24 percent.
     if (b.context !== null) {
       const at = b.point && typeof b.tokens === 'number' ? b.point : null
       const red = at ? b.tokens! >= at.point : b.context >= 24
-      parts.push(h(Text, red ? { color: 'error' } : { dimColor: true }, `Bağlam %${b.context}`
-        + (at ? ` · devir ${Math.round(at.point / 1000)}k${at.exempt ? ' (yeniden okuma payı)' : ''}` : '')))
+      parts.push(h(Text, red ? { color: 'error' } : { dimColor: true }, `Bağlam %${b.context}`))
     }
     const running = (e.props.isWorking && !b.asking) || b.agents > 0 || b.shells.length > 0 || b.children > 0
     // Red "Beklenen": the user owes an answer, a step or a decision; it outranks what git leaves open.

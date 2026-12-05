@@ -13,7 +13,7 @@
     {
       "name": "orkestra-devir",
       "source": "./claude-code/mods/orkestra-devir",
-      "version": "0.7.0+8e557573bd88",
+      "version": "0.7.0+f10f8b21f139",
       "description": "Orkestra bağlam devrinde yeni oturumu açar, eski oturumu arşivler (ADR-0374), işi başlattığı sohbetlerde süren sohbeti tur sonunda arşivler (ADR-0401) ve istemin üstünde sohbetin durum bandını gösterir; bant commit edilmemiş değişikliği tek tıkla bu dalda commit'ler (git, konu satırı tek küçük model çağrısıyla)."
     }
   ]
