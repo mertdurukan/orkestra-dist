@@ -605,6 +605,8 @@ const fiveHour = (limits: { kind: string; percentUsed: number }[] | undefined) =
 // orkestra CLI writes (switches, quota pauses, quota windows read at most every 10 minutes). A pause whose
 // time has passed shows as active: the CLI clears it at its next look.
 const NAMES: Record<string, string> = { gpt: 'GPT', gemini: 'Gemini' }
+// Pale tints, readable on a light and a dark theme.
+const OUTSIDE_TINT = { working: '#8fc79a', stopped: '#e0a872' }
 async function outside($: any): Promise<Outside[]> {
   const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
   const path = `${home}/.orkestra/state/delegate.json`
@@ -835,11 +837,13 @@ export const register: Register = on => {
     // the time its quota comes back. A press opens the limits rows above the band, or closes them.
     const now = await $.clock.now()
     const providers = b.outside ?? []
+    // A faint green while a provider can take work, a faint orange when every one is paused (user, 05.12.2026).
+    // A Button takes no color; its Text child carries it.
+    const label = 'Dış: ' + providers.map(p => p.paused ? `${p.name} ${at(p.paused, now)}'e dek duraklı` : p.name).join(', ')
     const out = providers.length ? h(Button, {
-      key: 'outside', plain: true, dimColor: providers.every(p => p.paused),
-      label: 'Dış: ' + providers.map(p => p.paused ? `${p.name} ${at(p.paused, now)}'e dek duraklı` : p.name).join(', '),
+      key: 'outside', plain: true, label,
       onPress: async () => { await update($, band, s => ({ ...s, limitsOpen: !s.limitsOpen })) },
-    }) : null
+    }, h(Text, { color: providers.every(p => p.paused) ? OUTSIDE_TINT.stopped : OUTSIDE_TINT.working }, label)) : null
     const right = [out, week].filter(Boolean)
     if (!parts.length && !buttons.length && !right.length) return next(e)
     // With the weekly use shown, the archive button leaves the state line and stands with the other

@@ -1,5 +1,8 @@
 import { expect, mock, test } from 'claude-code/testing'
 
+// The external providers' faint tints (register.ts `OUTSIDE_TINT`).
+const WORKING = '#8fc79a', STOPPED = '#e0a872'
+
 const BAND = { plugin: 'orkestra-devir', component: 'AbovePrompt', requestId: 'band' } as const
 const props = (isWorking = false) => ({
   hasSurvey: false, isCollapsed: false, isWorking, maxRows: 10, bodyColumns: 120, scroll: { offset: 0, bodyRows: 10 },
@@ -217,6 +220,9 @@ for (const surface of ['terminal', 'desktop'] as const) {
     const buttons = await view.ui.findAll({ type: 'Button' })
     expect(buttons.map((b: any) => b.key)).toEqual(['outside', 'archive'])
     expect(buttons[0].props.label).toBe('Dış: GPT')
+    // User, 05.12.2026: a faint green while a provider can take work, a faint orange when none can.
+    const tint = async (ui: any) => (await ui.findAll({ type: 'Text' })).find((t: any) => t.text.startsWith('Dış: '))?.props.color
+    expect(await tint(view.ui)).toBe(WORKING)
     expect(view.line).not.toContain('5 saat')
     await view.ui.press({ key: 'outside' })
     await clock.settle()
@@ -233,6 +239,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
     const paused = await texts($, surface)
     const [button] = await paused.ui.findAll({ type: 'Button' })
     expect(button.props.label).toBe(`Dış: GPT ${hhmm}'e dek duraklı`)
+    expect(await tint(paused.ui)).toBe(STOPPED)
     await paused.ui.unmount()
     world.files![DELEGATE] = JSON.stringify({ on: { gpt: false } })
     await $.turn.complete(END)
