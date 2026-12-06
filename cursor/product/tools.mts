@@ -4,23 +4,36 @@
 // session measured 06.12.2026: none of the groups below appeared, prefix 56,039 -> 48,075 tokens).
 // The default list is here; the user's own choices (`tools on|off`) live in `<root>/state/tools.json`,
 // so the session-start sync keeps them and `tools default` is the one way back to the default list.
-// Deny rules Orkestra does not manage (the user's own) are never touched.
+// A group's skills whose tools it blocks are set to "off" in `skillOverrides` (a deny rule does not take a
+// skill out of the listing; measured 06.12.2026). Deny rules and skill overrides Orkestra does not manage
+// (the user's own) are never touched.
 import {existsSync, readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {atomicWrite} from './lean.mts';
 
-// Name -> deny rules. The Claude Docs connector is named by its claude.ai id (assumption: the same id
-// on every account; a rule for a missing server does nothing).
+// Name -> deny rules. The desktop app and the terminal name a claude.ai connector differently, so both
+// names are listed. The Claude Docs connector is named in the app by its claude.ai id (assumption: the
+// same id on every account; a rule for a missing server does nothing).
 export const DEFAULT_BLOCKED: Record<string, string[]> = {
   artifacts: ['Artifact', 'mcp__claude-artifacts'],
   workflow: ['Workflow'],
   designsync: ['DesignSync'],
   browser: ['mcp__Claude_Browser'],
-  docs: ['mcp__1a59c906-04da-521d-bda7-7f71b9f9e01c'],
+  docs: ['mcp__1a59c906-04da-521d-bda7-7f71b9f9e01c', 'mcp__claude_ai_Claude_Docs'],
   context7: ['mcp__context7'],
-  atlassian: ['mcp__atlassian'],
+  atlassian: ['mcp__atlassian', 'mcp__claude_ai_Atlassian_MCP'],
   visualize: ['mcp__visualize'],
   'computer-use': ['mcp__computer-use'],
+  chrome: ['mcp__claude-in-chrome'],
+};
+// Name -> skills that only serve the group's tools; they leave the listing while the group is blocked.
+export const GROUP_SKILLS: Record<string, string[]> = {
+  artifacts: ['artifact-design', 'artifact-diagramming', 'artifact-capabilities'],
+  workflow: ['workflow-authoring'],
+  browser: ['anthropic-skills:built-in-browser'],
+  docs: ['anthropic-skills:docs'],
+  'computer-use': ['anthropic-skills:computer-use'],
+  chrome: ['anthropic-skills:chrome-browser'],
 };
 const ALIASES: Record<string, string> = {aç: 'on', ac: 'on', kapat: 'off', varsayılan: 'default', varsayilan: 'default', liste: 'status', durum: 'status'};
 
@@ -41,6 +54,15 @@ export function plan(deny: string[], choices: Choices, managedBefore: string[] =
   return unique([...deny.filter(rule => !managed.has(rule)), ...want]);
 }
 
+// The skill overrides the choices call for: a blocked group's skills are "off", an open group's are left out.
+export function skillPlan(overrides: Record<string, string>, choices: Choices) {
+  const next = {...overrides};
+  for (const [name, skills] of Object.entries(GROUP_SKILLS)) for (const skill of skills) {
+    if (choices.enabled.includes(name)) { if (next[skill] === 'off') delete next[skill]; } else next[skill] = 'off';
+  }
+  return next;
+}
+
 // Session start: the deny list follows the default list and the user's choices; written only when it differs.
 export function syncBlockedTools(root: string, claudeDir: string, apply = false, managedBefore: string[] = []) {
   const file = join(claudeDir, 'settings.json'), choicesFile = join(root, 'state', 'tools.json');
@@ -49,9 +71,11 @@ export function syncBlockedTools(root: string, claudeDir: string, apply = false,
   const deny: string[] = Array.isArray(settings.permissions?.deny) ? settings.permissions.deny : [];
   const choices = loadChoices(choicesFile);
   const next = plan(deny, choices, managedBefore);
-  const changed = JSON.stringify(next) !== JSON.stringify(deny);
-  if (apply && changed) atomicWrite(file, JSON.stringify({...settings, permissions: {...settings.permissions, deny: next}}, null, 2) + '\n');
-  return {file, changed, deny: next, choices};
+  const overrides = settings.skillOverrides && typeof settings.skillOverrides === 'object' ? settings.skillOverrides : {};
+  const skills = skillPlan(overrides, choices);
+  const changed = JSON.stringify(next) !== JSON.stringify(deny) || JSON.stringify(skills) !== JSON.stringify(overrides);
+  if (apply && changed) atomicWrite(file, JSON.stringify({...settings, permissions: {...settings.permissions, deny: next}, skillOverrides: skills}, null, 2) + '\n');
+  return {file, changed, deny: next, skillOverrides: skills, choices};
 }
 
 // `orkestra tools [status] | tools on|off NAME... | tools default`; Turkish words (aç, kapat, varsayılan) too.
