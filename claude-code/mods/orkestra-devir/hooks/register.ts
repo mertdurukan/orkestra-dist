@@ -636,7 +636,7 @@ function at(iso: string | null, now: number) {
 }
 const percent = (value: number | null | undefined) => value == null ? '?' : `%${Math.round(value)}`
 // The share of a window still left, from the share used.
-const left = (used: number | null | undefined) => used == null ? '?' : `%${Math.max(0, 100 - Math.round(used))}`
+const remaining = (used: number | null | undefined) => used == null ? '?' : `%${Math.max(0, 100 - Math.round(used))}`
 // A reset as day and hour only (user, 05.12.2026): "Per 15".
 const dayHour = (iso: string) => { const t = new Date(Date.parse(iso)); return `${DAYS[t.getDay()]} ${String(t.getHours()).padStart(2, '0')}` }
 
@@ -884,7 +884,7 @@ export const register: Register = on => {
     // left rather than used, only the weekly reset as day and hour): the five-hour then the weekly window left,
     // when the weekly one resets, and how many minutes old the figures are.
     const rows = providers.map(p => h(Text, p.paused ? { color: 'warning' } : { dimColor: true }, [
-      `${p.name}: ${left(p.five)} · ${left(p.week)}${p.weekResets ? ` (${dayHour(p.weekResets)})` : ''}`,
+      `${p.name}: ${remaining(p.five)} · ${remaining(p.week)}${p.weekResets ? ` (${dayHour(p.weekResets)})` : ''}`,
       p.paused ? ` · ${at(p.paused, now)}'e dek duraklı` : '',
       p.at === null ? ' · okunmadı' : ` · ${Math.max(0, Math.round((now - p.at) / 60000))} dk`,
     ].join('')))
