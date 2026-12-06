@@ -32,6 +32,7 @@ import {projectRules, pullInBackground} from './config-sync.mts';
 import {MIN_STEMS, repositoryFile, repositoryOf, stems, topicConfig, topicKeys, TOUCH_MS, withTopics} from './topics.mts';
 import {cacheLifetime, noteUnpriced, profileFor, windowFor, writeUnits} from './models.mts';
 import {modelRefusal, syncClaudeSettings} from './model-guard.mts';
+import {syncBlockedTools} from './tools.mts';
 import {delegateNote, refreshIfStale} from './delegate.mts';
 import {commandKey, LONG_MS, predicted, recordDuration} from './background.mts';
 
@@ -3362,6 +3363,12 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       const claudeDir = process.env.CLAUDE_CONFIG_DIR || (home ? join(home, '.claude') : '');
       if (claudeDir && home && within(home, claudeDir)) syncClaudeSettings(rootPath(), claudeDir, true);
     } catch (error) { console.error('orkestra model defaults: ' + (error instanceof Error ? error.message : 'failed')); }
+    // Blocked tools (ADR-0481): the default list and the user's `tools on|off` choices, on every computer.
+    try {
+      const home = process.env.USERPROFILE || process.env.HOME;
+      const claudeDir = process.env.CLAUDE_CONFIG_DIR || (home ? join(home, '.claude') : '');
+      if (claudeDir && home && within(home, claudeDir)) syncBlockedTools(rootPath(), claudeDir, true);
+    } catch (error) { console.error('orkestra blocked tools: ' + (error instanceof Error ? error.message : 'failed')); }
   }
   // ADR-0469: the Cursor plugin has no session start hook; its prompt hook writes the command instead
   // (an unchanged file is only compared), so `/planla` can open the task from the agent's shell.

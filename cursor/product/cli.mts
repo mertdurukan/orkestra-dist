@@ -14,6 +14,9 @@ import { connectorsCommand } from './connectors.mts';
 import { workCommand } from './work-state.mts';
 import { delegateCommand } from './delegate.mts';
 import { decisionCommand } from './memory.mts';
+import { toolsCommand } from './tools.mts';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { ensureShortcut, moveRoot } from './location.mts';
 import { serveSettings } from './settings-ui.mts';
 import { turkish } from './config-messages.mts';
@@ -24,7 +27,7 @@ import { CATALOG_SQL, compareSchemas } from './environments.mts';
 // usage and the actual model are recorded by the platform hooks; diagnosis is `summary --field teshis`.
 const commands = ['init', 'doctor', 'settings-path', 'settings-export', 'settings-import', 'settings-set', 'settings-location', 'settings-ui', 'profile',
   'start', 'status', 'checkpoint', 'close', 'handoff', 'archive',
-  'pause', 'resume', 'cancel', 'replan', 'approve', 'summary', 'continuation', 'metrics', 'migrate', 'finding', 'gate-verdict', 'mcp', 'lean', 'connectors', 'env-check', 'credential', 'decision', 'work', 'delegate'];
+  'pause', 'resume', 'cancel', 'replan', 'approve', 'summary', 'continuation', 'metrics', 'migrate', 'finding', 'gate-verdict', 'mcp', 'lean', 'connectors', 'env-check', 'credential', 'decision', 'work', 'delegate', 'tools'];
 
 // One syntax line per command: `--help` returns them and a malformed call names its own line, so a
 // model never has to guess the form (25.11.2026: 42 of 58 launcher failures were guessed forms).
@@ -50,6 +53,7 @@ export const USAGE: Record<string, string> = {
   credential: 'credential list --project ID | credential show|set NAME --project ID | credential import --project ID [--apply]',
   decision: 'decision add TEXT [--reason TEXT] [--supersedes K-N] [--topic FOLDER]',
   work: 'work show | work add result|open TEXT [--where PATH] | work done N [--topic FOLDER]',
+  tools: 'tools [status] | tools on|off NAME... | tools default (aç|kapat|varsayılan)',
   delegate: 'delegate status [gpt|gemini] [--refresh] | delegate on|off [gpt|gemini] | delegate run --level simple|standard|moderate|complex|very-complex|critical --task TEXT [--check COMMAND] [--paths A,B] [--allow PATH] [--review | --no-review] [--provider gpt|gemini] [--continue | --thread gpt:ID|gemini:ID] [--read-only] | delegate apply RUN_ID | delegate report [--days N]',
 };
 export const HELP = {
@@ -89,7 +93,7 @@ async function command(argv: string[], root: string) {
   } });
   const [command, subject, stage, ...extra] = positionals;
   if (values.help) return HELP;
-  if (!commands.includes(command) || extra.length > (command === 'work' ? 1 : 0) || (stage !== undefined && !['settings-set','finding','mcp','credential','decision','connectors','work','delegate'].includes(command)))
+  if (!commands.includes(command) || (command !== 'tools' && extra.length > (command === 'work' ? 1 : 0)) || (stage !== undefined && !['settings-set','finding','mcp','credential','decision','connectors','work','delegate','tools'].includes(command)))
     throw new Error('unknown command or excess arguments');
   if (command === 'continuation') {
     // Continue, compact or hand off: measured options in, one choice out. Malformed adapter JSON
@@ -161,6 +165,11 @@ async function command(argv: string[], root: string) {
     // Work state document (ADR-0473): the work's open items and results, kept in one file.
     return workCommand(root, process.cwd(), subject, {kind: subject === 'add' ? stage : undefined,
       text: subject === 'done' ? stage : extra[0] ?? undefined, where: values.where, topic: values.topic});
+  }
+  if (command === 'tools') {
+    // Blocked tools (ADR-0481): tool groups left out of every session's prompt, by the user settings' deny list.
+    const claudeDir = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
+    return toolsCommand(root, claudeDir, subject, [stage, ...extra].filter((name): name is string => !!name));
   }
   if (command === 'delegate') {
     // External subagents (ADR-0474): GPT and Gemini CLIs while their quota lasts, then Claude.
