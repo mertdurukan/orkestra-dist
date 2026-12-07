@@ -851,17 +851,20 @@ export const register: Register = on => {
     }
     // The weekly use stands last, at the band's right end.
     const week = b.weekly == null ? null : h(Text, { dimColor: true }, `Haftalık %${Math.round(b.weekly)}`)
-    // External subagents (ADR-0474) left of the weekly use: the switched-on providers, a paused one with
-    // the time its quota comes back. A press opens the limits rows above the band, or closes them.
+    // External subagents (ADR-0474) left of the weekly use: the switched-on providers by name. A press opens
+    // the limits rows above the band, with a paused one's return time, or closes them.
     const now = await $.clock.now()
     const providers = b.outside ?? []
-    // A faint green while a provider can take work, a faint orange when every one is paused (user, 05.12.2026).
-    // A Button takes no color; its Text child carries it.
-    const label = 'Dış: ' + providers.map(p => p.paused ? `${p.name} ${at(p.paused, now)}'e dek duraklı` : p.name).join(', ')
+    // Each name a faint green while it can take work, a faint orange while paused (user, 07.12.2026).
+    // A Button takes no color; its Text children carry it.
+    const label = 'Dış: ' + providers.map(p => p.name).join(', ')
     const out = providers.length ? h(Button, {
       key: 'outside', plain: true, label,
       onPress: async () => { await update($, band, s => ({ ...s, limitsOpen: !s.limitsOpen })) },
-    }, h(Text, { color: providers.every(p => p.paused) ? OUTSIDE_TINT.stopped : OUTSIDE_TINT.working }, label)) : null
+    }, 'Dış: ', ...providers.flatMap((p, i) => [
+      ...(i ? [', '] : []),
+      h(Text, { color: p.paused ? OUTSIDE_TINT.stopped : OUTSIDE_TINT.working }, p.name),
+    ])) : null
     const right = [out, week].filter(Boolean)
     if (!parts.length && !buttons.length && !right.length) return next(e)
     // With the weekly use shown, the archive button leaves the state line and stands with the other

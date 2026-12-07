@@ -248,8 +248,8 @@ for (const surface of ['terminal', 'desktop'] as const) {
     const buttons = await view.ui.findAll({ type: 'Button' })
     expect(buttons.map((b: any) => b.key)).toEqual(['outside', 'archive'])
     expect(buttons[0].props.label).toBe('Dış: GPT')
-    // User, 05.12.2026: a faint green while a provider can take work, a faint orange when none can.
-    const tint = async (ui: any) => (await ui.findAll({ type: 'Text' })).find((t: any) => t.text.startsWith('Dış: '))?.props.color
+    // User, 07.12.2026: each name a faint green while it can take work, a faint orange while paused.
+    const tint = async (ui: any) => (await ui.findAll({ type: 'Text' })).find((t: any) => t.text === 'GPT')?.props.color
     expect(await tint(view.ui)).toBe(WORKING)
     expect(view.line).not.toContain('5 saat')
     await view.ui.press({ key: 'outside' })
@@ -261,13 +261,13 @@ for (const surface of ['terminal', 'desktop'] as const) {
     expect(open).not.toContain('Claude:')
     await view.ui.unmount()
 
-    // A provider out of quota shows the time it comes back; off, it leaves the band.
+    // A provider out of quota keeps its bare name, tinted orange; off, it leaves the band.
     world.files![DELEGATE] = JSON.stringify({ on: { gpt: true }, paused: { gpt: { until: later.toISOString(), reason: 'quota' } } })
     await $.turn.complete(END)
     await clock.settle()
     const paused = await texts($, surface)
     const [button] = await paused.ui.findAll({ type: 'Button' })
-    expect(button.props.label).toBe(`Dış: GPT ${hhmm}'e dek duraklı`)
+    expect(button.props.label).toBe('Dış: GPT')
     expect(await tint(paused.ui)).toBe(STOPPED)
     await paused.ui.unmount()
     world.files![DELEGATE] = JSON.stringify({ on: { gpt: false } })
