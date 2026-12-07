@@ -89,6 +89,8 @@ export const MESSAGES: Record<string, Record<string, Text>> = {
     tree_changed: arg => 'The working tree was changed by another session since your last turn: ' + arg + '. Read the change before writing (git status, git diff).',
     // ADR-0414: Stop continues a turn that left the user a sign-in or manual step without a capability search.
     search_tools_first: () => 'Before leaving the user a sign-in or manual step, search connected tools for the capability: ToolSearch with keywords (a select: load is not a search) and the MCP server\'s own discovery (e.g. discover). Use what you find; if nothing fits, say what you searched. Your previous answer stays on screen: do not repeat it, write only what the search found or changed.',
+    // ADR-0482: the Stop continue for an answer that asks leave for work the agent can do.
+    no_leave_ask: () => 'Your answer asks leave for work you can do. Do it now: a work request needs no plan approval, and hooks and the project profile ask for risky or outward operations themselves. Keep the question only for a conflict with a recorded user decision or an ambiguity with irreversible outcomes, or work outside the request. Your previous answer stays on screen: do not repeat it.',
     finding: arg => 'Out-of-scope work is not developed here; record it as a separate task:\n' + arg,
     scope_change: () => 'Scope change: replan needs a verbatim quote of at least 3 words from the prompt of this turn (--quote "...").',
     credential: () => 'Credential values stay out of the conversation: use a credential by its connection name (Orkestra resolves it); `orkestra credential list --project ID` shows names. Only the user reads or sets a value, in their own terminal.',

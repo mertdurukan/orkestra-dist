@@ -2511,7 +2511,7 @@ type Failure = {command: string; exit: number};
 type Pending = {command: string; step: number; transcript: string};
 // Loop budget counters (ADR-0358): calls and start of the user turn, calls since the last progress,
 // working-tree states seen in this session and the gates already recorded in this turn.
-type HookState = {question: boolean; approved: boolean; settings: boolean; prompt: string | null; promptText: string | null;
+type HookState = {question: boolean; plan?: boolean; approved: boolean; settings: boolean; prompt: string | null; promptText: string | null;
   offset: number; seen: string[]; failures: Record<string, Failure>; pending: Pending[];
   calls: number; idle: number; turnStart: number; trees: string[]; reported: string[]; model?: string;
   // Handoff (ADR-0367): platform entry point, last measured context, its window, time and cache
@@ -2587,7 +2587,7 @@ const automated = (prompt: string) => AUTOMATED_PROMPT.test(prompt.trim()) || AU
 // last user prompt (the turn-end commit message, the scope quote: ADR-0466).
 function turn(state: HookState, prompt: string, now: number) {
   if (!automated(prompt)) state.promptText = prompt.slice(0, 20000);
-  state.prompt = digest(prompt); state.question = isQuestion(prompt); state.approved = approvalWord(prompt);
+  state.prompt = digest(prompt); state.question = isQuestion(prompt); state.plan = planRequest(prompt); state.approved = approvalWord(prompt);
   state.settings = settingsRequest(prompt);
   state.calls = 0; state.idle = 0; state.turnStart = now; state.reported = []; state.searched = undefined;
   // The loop gate holds within a turn only (ADR-0358 revision 1): a user who changed something outside
@@ -2859,6 +2859,18 @@ function handed(answer: string) {
 export function capabilityGap(answer: string | undefined) {
   return !!answer && awaited(answer) !== null && GAP.test(handed(answer));
 }
+// ADR-0482: an answer that asks leave for work the agent can do ("yapayım mı?", "İstersen …", "onay verirsen",
+// "want me to", a recommended option list). Measured 2026-11-27..12-07: 10-16% of turns, against 3-5% before.
+const LEAVE = /(?<!\p{L})[İIiı]sterse(?:n|niz)(?!\p{L})|(?<!\p{L})[İIiı]ster mis(?:in|iniz)(?!\p{L})|\p{L}(?:ayım|eyim)\s+m[ıi](?!\p{L})|(?<!\p{L})onay(?:\s+ver|lars)\p{L}*|\b(?:shall|should) I\b|\b(?:want|would you like) me to\b/iu;
+export function leaveAsk(answer: string | undefined) {
+  if (!answer) return false;
+  return awaited(answer) === 'karar bekliyor' || LEAVE.test(handed(answer));
+}
+// A plan request (user, 07.12.2026: "plan istediğimde direkt işi yapmaya başlamasın") gets only the plan,
+// so its closing question is no leave to ask; "uygula", "başla" or "devam" makes it a work request.
+export function planRequest(prompt: unknown) {
+  return typeof prompt === 'string' && /(?<!\p{L})plan\p{L}*/iu.test(prompt) && !/(?<!\p{L})(uygula|başla|devam|implement)\p{L}*/iu.test(prompt);
+}
 function antigravityMidTurn(raw: Bag, options: Options): Outcome {
   const root = options.root ?? rootPath(), env = options.env ?? process.env;
   const event = normalize('antigravity', 'PreInvocation', raw);
@@ -3063,6 +3075,12 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
     state.wrap = wrapped;
     save();
     return {block: true, reason: message('en', 'search_tools_first')};
+  }
+  // ADR-0482: a work turn that ends asking leave goes on once; a question or plan turn ends as it is.
+  if (event.phase === 'stop' && !event.repeat && state.prompt && !state.question && !state.plan && leaveAsk(event.message)) {
+    state.wrap = wrapped;
+    save();
+    return {block: true, reason: message('en', 'no_leave_ask')};
   }
   const found = findProject(root, event.cwd, env);
   const project = found?.project ?? 'default';
