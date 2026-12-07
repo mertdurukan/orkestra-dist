@@ -2864,7 +2864,8 @@ export function capabilityGap(answer: string | undefined) {
 const LEAVE = /(?<!\p{L})[İIiı]sterse(?:n|niz)(?!\p{L})|(?<!\p{L})[İIiı]ster mis(?:in|iniz)(?!\p{L})|\p{L}(?:ayım|eyim)\s+m[ıi](?!\p{L})|(?<!\p{L})onay(?:\s+ver|lars)\p{L}*|\b(?:shall|should) I\b|\b(?:want|would you like) me to\b/iu;
 export function leaveAsk(answer: string | undefined) {
   if (!answer) return false;
-  return awaited(answer) === 'karar bekliyor' || LEAVE.test(handed(answer));
+  // A quoted phrase names an ask, it does not make one (live 07.12.2026: 'answer "yapayım mı?" diye biterse').
+  return awaited(answer) === 'karar bekliyor' || LEAVE.test(handed(answer).replace(/"[^"\n]*"|“[^”\n]*”/g, ''));
 }
 function antigravityMidTurn(raw: Bag, options: Options): Outcome {
   const root = options.root ?? rootPath(), env = options.env ?? process.env;
