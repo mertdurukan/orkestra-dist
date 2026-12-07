@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "stamp": "aa5df8e615d0",
-  "published": "2026-12-07T06:05:00Z",
+  "stamp": "7b11d1c24b70",
+  "published": "2026-12-07T06:08:16Z",
   "product": {
     "agent-inputs.mts": "51384f77d88703522ea71f850b831d1f4f3883090ffc45075de2995f9a0f7223",
     "awaited.mts": "e0240afacf544ef7aa46f3ccfee8e6c279e85203f26fd960db3d0dd12d6e6116",
@@ -24,7 +24,7 @@
     "handoff.mts": "f4509b0072a356f330d1a90468fc9b2b9ab7aa520963008e589f9145d19388c1",
     "health.mts": "3a861a0bf72ae8da506777057fcbbf420f266d6e8397d8ebdc4b41cae26609ba",
     "hook-server.mts": "51aa5174a528aa84b5f39913024793d61b0b64e003ebfc33ab164b3ce6ca671f",
-    "hooks.mts": "d4bf7e59207e2c722b38cb6475aebe11b483ebae6ab719c781826603a5a52cd8",
+    "hooks.mts": "232e75b8242bd1069278a553a2375a4f7c2d920c7be7ff0dac4772bb6a041d89",
     "integration.mts": "c39f7dbe286a3b6f46a77c800f3b569812ce486ed77215eacda3b01a97228268",
     "KURALLAR.md": "15827533bd8d867b9816b82b3cd78b225ad4951b356828057a8c036e0a882412",
     "large-reads.mts": "e7c378924bfaf15b1b3513f508956db7883083e5fbc2c920d898b2ce386676da",
@@ -133,8 +133,8 @@
   },
   "packages": {
     "claude-code": {
-      ".claude-plugin/marketplace.json": "60149f1f9e3d627355e85cf52c8c5943541ae0633d5f0d453621a8b3e021ce7a",
-      ".claude-plugin/plugin.json": "1cef1ea9a1457b97966eb8d6436eb7d20b75b2ca305e8dccec2af8c5c8c73666",
+      ".claude-plugin/marketplace.json": "dd31fd4ebf04b78d9370ad572c3cfed381443403d6683c6cc6e5f4fe3fdde908",
+      ".claude-plugin/plugin.json": "e18a2f06cc0f2b34998ec8800948ec288513f720cfc7e0f21f4eadffab1a367a",
       "commands/araclar.md": "c412ba5ccd61c1233c8b3c7adb49389fd22eafe41b4e838b8e35443e5ccd2500",
       "commands/architect-review.md": "2cf4d722443797d0c2dc8da0f58e322f91d34ee65aefa9fea4ccb37fb1589ea9",
       "commands/caveman-commit.md": "9d4960db1a6124087ef6694fb45593cf7ebc518b5cf4e4f151bd63b2e92dd707",
@@ -230,7 +230,7 @@
       "skills/textual/SKILL.md": "19c954caa477dec54e7ab936865b1d125eda10d5caff1855011af1aa878ad45b"
     }
   },
-  "commit": "3e0252cd80776bd12d5f29291b8256847be93a62",
+  "commit": "3528db005683be69370a64523fdde3a79094e968",
   "source": "claude-code",
-  "signature": "+wFKshOkTZdNcjWokKD7UFZtJwcwXfE9/vNSgmavtwb8dUQ4vsL1Huw1WSNSyHalAqIw17PmsDE2LvoMYkyBCg=="
+  "signature": "XrLBUOhBfgc95PDhPGZp0WfVh+9NoxDDTCtx8sNrcBWFuwVv+K8KYsVoVMfwu10MOL6hXnUHaamuakF3Pn6IBw=="
 }
