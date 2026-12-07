@@ -124,6 +124,9 @@ export const MESSAGES: Record<string, Record<string, Text>> = {
     handed_off_tool: arg =>'This chat was handed off; tools do not run. Stop and remind the user of the new chat (' + arg + ').',
     topic_taken: arg => { const c = JSON.parse(arg); return 'This topic (' + shownKey(c.key) + ') is open in another chat: ' + named(c) + ', last active ' + ago(c, false)
       + '. Your message was not sent to the model. Continue there; to continue here, write "continue here" in your message (the topic moves to this chat).'; },
+    // ADR-0484: arg is JSON {path, command}: the new file and the command that adds its record.
+    knowledge_block: arg => { const c = JSON.parse(arg); return 'New file in an indexed folder without its knowledge record: ' + c.path + '. Add the record first, then write: ' + c.command; },
+    knowledge_warn: arg => { const c = JSON.parse(arg); return 'New file in an indexed folder has no knowledge record: ' + c.path + '. Add it so later chats find it: ' + c.command; },
     topic_similar: arg => { const c = JSON.parse(arg); return 'A similar topic may be open in another chat: ' + named(c) + ', last active ' + ago(c, false) + '. If it is the same work, continue there.'; },
     topic_overlap: arg => { const c = JSON.parse(arg); return 'The same file is changing in another chat too: ' + c.path + ' — ' + named(c) + ', ' + ago(c, false) + '. Keep the work in one chat so the merge does not conflict.'; },
     approval_ask: arg => 'Orkestra: ' + arg + ' needs approval in the project profile.',

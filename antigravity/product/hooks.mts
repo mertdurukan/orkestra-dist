@@ -24,6 +24,7 @@ import {awaited, SENDEN} from './awaited.mts';
 import {agentInputRefusal} from './agent-inputs.mts';
 import {agentResult, documentLines, largeDocuments, largeReadRules, MAX_BYTES, wholeRead} from './large-reads.mts';
 import {knownSummary, noteDocument, workFolder} from './work-state.mts';
+import {enforcement, findIndex, missingRecord, noteKnowledgeRead, recordFor, settlePending} from './knowledge.mts';
 import {checkout, decisionBlock, ledgers, projectMemory, recall, recordDecision} from './memory.mts';
 import {message, STATE_HEADING} from './messages.mts';
 import {viewableCopy, viewableMentions} from './viewable.mts';
@@ -1564,6 +1565,8 @@ function noteRead(root: string, env: Bag, event: HookEvent, state: HookState) {
   // and transcripts filled the work state of the home folder).
   const inside = (parent: string) => { const at = relative(parent, path!); return !at.startsWith('..') && !isAbsolute(at); };
   if (!path || inside(root) || inside(join(homedir(), '.claude', 'projects'))) return;
+  // ADR-0484: an opened file of an indexed folder goes into the knowledge read log.
+  try { noteKnowledgeRead(root, path, event.session); } catch (error) { console.error('orkestra knowledge: ' + (error instanceof Error ? error.message : String(error))); }
   try {
     const policy = loadProfile(root, findProject(root, event.cwd, env)?.project ?? 'default').policy;
     const {max, extensions} = largeReadRules(policy);
@@ -1589,6 +1592,34 @@ function noteSummary(root: string, event: HookEvent, response: unknown, state: H
       rememberWork(state, workFolder(root, path).folder);
     } catch (error) { console.error('orkestra work state: ' + (error instanceof Error ? error.message : String(error))); }
   }
+}
+const writePath = (event: HookEvent) => { const path = typeof event.args?.file_path === 'string' ? event.args.file_path : typeof event.args?.notebook_path === 'string' ? event.args.notebook_path : null; return path ? resolve(event.cwd, path) : null; };
+const KNOWLEDGE_ADD = (path: string) => 'orkestra knowledge add "' + path + '" --type document|finding|decision|script --tags A,B --line "…" --summary "…" [--env test|prod|none] [--depends R-n,K-n] [--source PATH]';
+// ADR-0484: before a write, a new file of an indexed folder without its record. Block mode refuses it; warn mode
+// remembers it for the note after the write; off does nothing.
+function knowledgeGate(event: HookEvent, policy: Bag | undefined, state: HookState): string | null {
+  const path = writePath(event), mode = enforcement(policy);
+  if (!path || mode === 'off') return null;
+  let missing: ReturnType<typeof missingRecord> = null;
+  try { missing = missingRecord(path); } catch (error) { console.error('orkestra knowledge: ' + (error instanceof Error ? error.message : String(error))); }
+  if (!missing) return null;
+  if (mode === 'block') return message('en', 'knowledge_block', JSON.stringify({path, command: KNOWLEDGE_ADD(path)}));
+  state.unindexed = [...(state.unindexed ?? []).filter(item => item !== path), path].slice(-20);
+  return null;
+}
+// After a write: a record added before its file existed takes the file's md5; a remembered new file that still
+// has no record gets the warning.
+function knowledgeNote(event: HookEvent, state: HookState): string | null {
+  const path = writePath(event);
+  if (!path) return null;
+  try {
+    settlePending(path);
+    if (!state.unindexed?.includes(path)) return null;
+    state.unindexed = state.unindexed.filter(item => item !== path);
+    const index = findIndex(path);
+    if (!index || recordFor(index, path)) return null;
+    return message('en', 'knowledge_warn', JSON.stringify({path, command: KNOWLEDGE_ADD(path)}));
+  } catch (error) { console.error('orkestra knowledge: ' + (error instanceof Error ? error.message : String(error))); return null; }
 }
 // `git [-C dir] [-c key=value] [--git-dir=..] push ...` → 'push'.
 function gitIndex(words: Word[]) {
@@ -2531,6 +2562,8 @@ type HookState = {question: boolean; approved: boolean; settings: boolean; promp
   delegated?: boolean;
   // ADR-0476: digests of Agent prompts already sent back once for the delegate command.
   redirected?: string[];
+  // ADR-0484: new files of indexed folders written without a record, warned after the write.
+  unindexed?: string[];
   // Write lock (ADR-0378): this session holds a lock (its events renew it); trees it held when its
   // turns ended, checked at the next prompt for another session's writes.
   locked?: boolean; watched?: string[];
@@ -3194,6 +3227,11 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
           ...(targets.length > 8 ? {targets_more: targets.length - 8} : {}), reason: violation.reason,
           scope: task.scope ?? [], ...(event.command ? {command: clip(redact(event.command.trim()), 240)} : {})});
       }
+      // ADR-0484: a new file in an indexed folder needs its knowledge record: block refuses the write, warn notes it after.
+      if ((platform === 'claude-code' || platform === 'antigravity') && event.tool === 'write') {
+        const refused = knowledgeGate(event, profile.policy, state);
+        if (refused) return {decision:'deny', reason:refused};
+      }
       // ADR-0473: a whole read of a large document in the main chat goes to a subagent instead.
       if ((platform === 'claude-code' || platform === 'antigravity') && !event.agent && event.tool === 'shell') {
         const refused = largeReadRefusal(root, event, profile.policy);
@@ -3244,7 +3282,8 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
     }
     if ((event.phase === 'post' || event.phase === 'failed') && (event.tool === 'write' || event.tool === 'delete')) {
       if (watching) progressed(treeFingerprint(workspace));
-      return {};
+      const note = event.phase === 'post' && event.tool === 'write' ? knowledgeNote(event, state) : null;
+      return note && platform === 'claude-code' ? {context: note} : {};
     }
     // Context measurement at turn end (ADR-0367); also without a store or a task, so the quality
     // ceiling can hand off such a chat at its next request (revision 3).

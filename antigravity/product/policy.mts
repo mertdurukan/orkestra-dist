@@ -153,13 +153,16 @@ export function validateConfig(data: unknown) {
   if (settings.defaults!==undefined) entries.push(['defaults',settings.defaults]);
   for (const [name,v] of entries) within(name, () => {
     identifier(name);
-    const p=object(v,['mode','imported_mode','language','allowed_models','models','limits','integration','environments','agent_inputs','large_reads',...Object.keys(fields),
+    const p=object(v,['mode','imported_mode','language','allowed_models','models','limits','integration','environments','agent_inputs','large_reads','knowledge',...Object.keys(fields),
       ...REMOVED_SECTIONS]);
     for (const section of REMOVED_SECTIONS) delete p[section];
     if (p.limits!==undefined) validateLimits(p.limits);
     if (p.environments!==undefined) validateEnvironments(p.environments);
     if (p.agent_inputs!==undefined) validateAgentInputs(p.agent_inputs);
     if (p.large_reads!==undefined) validateLargeReads(p.large_reads);
+    // ADR-0484: the write gate of an indexed folder: warn (default), block or off.
+    if (p.knowledge!==undefined) for (const [key,item] of Object.entries(object(p.knowledge,['enforce'])))
+      if (key!=='enforce' || !['warn','block','off'].includes(item as string)) throw new Error('invalid setting: knowledge.' + key);
     if (p.integration!==undefined)
       for (const [key,item] of Object.entries(object(p.integration,Object.keys(INTEGRATION))))
         if (!INTEGRATION[key].includes(item as string)) throw new Error('invalid integration setting: integration.' + key);
