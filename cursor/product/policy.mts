@@ -39,7 +39,8 @@ export const ACTIONS: Record<string, string[]> = {
 };
 // The OS sandbox for local processes was removed (ADR-0371); an older configuration may still carry
 // its `local` section. It granted nothing else, so it is dropped on load instead of failing the file.
-const REMOVED_SECTIONS=['local'];
+// ADR-0371 `local`; ADR-0485 `integration` (turn-end commit and merge; the agent delivers by the project's rules).
+const REMOVED_SECTIONS=['local','integration'];
 const fields: Record<string,string[]> = {
   github:['repository','default_branch','allowed_push_branches','actions'],
   jira:['site','project_key','actions'],
@@ -47,10 +48,6 @@ const fields: Record<string,string[]> = {
   standards:['branch','commit','pr_title','pr_body'],
 };
 export const MODES=['control','monitor'];
-// Local integration at turn end (ADR-0380): `commit: turn` commits the session's work tree on its own
-// branch, `merge: default_branch` then brings that branch into the default branch locally, `base_branch`
-// into the branch it was cut from (ADR-0411). No push.
-export const INTEGRATION: Record<string,string[]>={commit:['off','turn'],merge:['off','default_branch','base_branch']};
 export const LANGUAGES=['tr','en'];
 // Model defaults per platform (ADR-0403): `model` is the main agent's default; on Claude Code `effort`
 // is the default and the ceiling of the main agent and its subagents, `subagent_model` the subagents' default.
@@ -78,7 +75,6 @@ export const DEFAULT_PROFILE: Mapping=Object.freeze({
   jira:{actions:{read:'allow',issue_create:'deny',issue_edit:'deny',issue_transition:'deny',issue_comment:'deny'}},
   postgresql:{environment:'production',actions:{read:'allow',create:'deny',update:'deny',delete:'deny',
     inspect_roles:'deny',manage_roles:'deny',ddl:'deny'}},
-  integration:{commit:'off',merge:'off'},
   limits:{rejections:2,idle_calls:40,turn_calls:200,turn_minutes:90,task_tokens:0,enforce:[]},
   standards:{branch:'feature/{task}-{slug}',commit:'{task}: {summary}',pr_title:'{task}: {summary}',
     pr_body:'## Özet\n{summary}\n\n## Test\n{tests}'},
@@ -153,7 +149,7 @@ export function validateConfig(data: unknown) {
   if (settings.defaults!==undefined) entries.push(['defaults',settings.defaults]);
   for (const [name,v] of entries) within(name, () => {
     identifier(name);
-    const p=object(v,['mode','imported_mode','language','allowed_models','models','limits','integration','environments','agent_inputs','large_reads','knowledge',...Object.keys(fields),
+    const p=object(v,['mode','imported_mode','language','allowed_models','models','limits','environments','agent_inputs','large_reads','knowledge',...Object.keys(fields),
       ...REMOVED_SECTIONS]);
     for (const section of REMOVED_SECTIONS) delete p[section];
     if (p.limits!==undefined) validateLimits(p.limits);
@@ -163,9 +159,6 @@ export function validateConfig(data: unknown) {
     // ADR-0484: the write gate of an indexed folder: warn (default), block or off.
     if (p.knowledge!==undefined) for (const [key,item] of Object.entries(object(p.knowledge,['enforce'])))
       if (key!=='enforce' || !['warn','block','off'].includes(item as string)) throw new Error('invalid setting: knowledge.' + key);
-    if (p.integration!==undefined)
-      for (const [key,item] of Object.entries(object(p.integration,Object.keys(INTEGRATION))))
-        if (!INTEGRATION[key].includes(item as string)) throw new Error('invalid integration setting: integration.' + key);
     if (p.mode!==undefined && !MODES.includes(p.mode)) throw new Error('invalid mode');
     if (p.imported_mode!==undefined && !MODES.includes(p.imported_mode)) throw new Error('invalid mode');
     if (p.language!==undefined && !LANGUAGES.includes(p.language)) throw new Error('invalid language');

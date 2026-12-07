@@ -336,7 +336,7 @@ async function git($: any, args: string[]) {
 }
 
 // ---- shared: awaited (ADR-0411) ----
-// The same block is in `awaited.mts` (the turn-end integration reads it) and in the desktop mod's
+// The same block is in `awaited.mts` (the hook's Stop checks read it) and in the desktop mod's
 // `register.ts` (the status band); hooks.test keeps the two copies identical. Change both or neither.
 // Phrases that hand the user a step, an approval or a decision (Turkish and English).
 const ASKS = [

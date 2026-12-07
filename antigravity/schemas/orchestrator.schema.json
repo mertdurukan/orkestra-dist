@@ -243,23 +243,8 @@
         },
         "integration": {
           "type": "object",
-          "properties": {
-            "commit": {
-              "enum": [
-                "off",
-                "turn"
-              ],
-              "default": "off"
-            },
-            "merge": {
-              "enum": [
-                "off",
-                "default_branch"
-              ],
-              "default": "off"
-            }
-          },
-          "additionalProperties": false
+          "deprecated": true,
+          "description": "Kaldırıldı (ADR-0485): commit, main'e alma ve push'u ajan proje kurallarıyla yapar; bölüm yok sayılır, silebilirsiniz."
         },
         "environments": {
           "type": "object",
@@ -619,23 +604,8 @@
           },
           "integration": {
             "type": "object",
-            "properties": {
-              "commit": {
-                "enum": [
-                  "off",
-                  "turn"
-                ],
-                "default": "off"
-              },
-              "merge": {
-                "enum": [
-                  "off",
-                  "default_branch"
-                ],
-                "default": "off"
-              }
-            },
-            "additionalProperties": false
+            "deprecated": true,
+            "description": "Kaldırıldı (ADR-0485): commit, main'e alma ve push'u ajan proje kurallarıyla yapar; bölüm yok sayılır, silebilirsiniz."
           },
           "environments": {
             "type": "object",

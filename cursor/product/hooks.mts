@@ -19,7 +19,7 @@ export {findProject};
 import {calibration, compactionPoint, handoffPoint, conversation, decideHandoff, decisionWindow, noteCompactions, handoffDirectory, handoffDocument, MARKER, noteBase, successorKey, performHandoff, readRecord, remainingCalls,
   sessionKey, stateBlock, successorPrompt, writeRecord, type BaseSample, type Decision, type HandoffRecord, type Launch} from './handoff.mts';
 import {launchPrompt, openSuccessor, requestFile, type Open} from './successor.mts';
-import {endTurn, turnLine} from './integration.mts';
+import {archiveMerged} from './branch-archive.mts';
 import {awaited, SENDEN} from './awaited.mts';
 import {agentInputRefusal} from './agent-inputs.mts';
 import {agentResult, documentLines, largeDocuments, largeReadRules, MAX_BYTES, wholeRead} from './large-reads.mts';
@@ -2358,59 +2358,30 @@ function backgrounded(root: string, project: string, event: HookEvent, state: Ho
   if (expected === null || expected < LONG_MS) return null;
   return {input: {...event.args, run_in_background: true}, context: message('en', 'background', String(Math.round(expected / 1000)))};
 }
-// The call ended: a foreground run records its time; a background start holds the turn-end integration
-// until the task is reported finished (its id in a task notification) or three expected runs passed.
+// The call ended: a foreground run records its time.
 function shellEnded(root: string, project: string, event: HookEvent, state: HookState, now: number) {
   if (!event.toolUseId || !event.command) return;
   const started = state.shellAt?.[event.toolUseId];
   if (started === undefined) return;
   delete state.shellAt![event.toolUseId];
-  const key = commandKey(project, event.command);
-  if (event.backgroundId) {
-    const hold = Math.max(3 * (predicted(root, key) ?? 0), 10 * 60_000);
-    state.background = [...(state.background ?? []).filter(item => item.until > now), {id: event.backgroundId, until: now + hold}].slice(-10);
-  } else if (event.args?.run_in_background !== true && !(event.platform === 'antigravity' && Number(event.args?.WaitMsBeforeAsync) <= 500)) {
-    recordDuration(root, key, now - started);
-  }
+  if (!event.backgroundId && event.args?.run_in_background !== true && !(event.platform === 'antigravity' && Number(event.args?.WaitMsBeforeAsync) <= 500))
+    recordDuration(root, commandKey(project, event.command), now - started);
 }
 
-// ---- turn-end integration (ADR-0380) -----------------------------------------------------------
-// The profile's `integration` runs at the end of every turn of a registered project: commit on the
-// session's branch, then a local merge into the default branch. Stage 1 (analysis) writes no commit,
-// a handed-off chat does nothing (the handoff commits itself). The result is one user-only line.
-function integrateTurn(root: string, found: {project: string} | null, holder: string, event: HookEvent, task: Bag | null,
-  state: HookState, store: Store | null, now: number, wound = false): Outcome | null {
-  // A turn wound up at the ceiling, or one that writes the handoff state, hands off: its work stays on its
-  // branch (live 05.12.2026: WIP commits with failing tests were merged into main at 5 handoffs).
-  if (!found || state.handoff || wound || state.summary || stateBlock(event.message) || task?.phase === 'analysis') return null;
-  // ADR-0465: a background command (a test, a build) is still running; its result decides the work.
-  if (state.background?.some(item => item.until > now)) return null;
-  let policy: Bag;
-  try { policy = loadProfile(root, found.project).policy; } catch { return null; }
-  const settings = policy.integration ?? {};
-  if (settings.commit !== 'turn' && settings.merge !== 'default_branch' && settings.merge !== 'base_branch') return null;
+// ---- merged session branches (ADR-0427, ADR-0485) ----------------------------------------------
+// Turn-end commit and merge are gone (ADR-0485): the agent delivers by the project's rules. At the end
+// of a registered project's turn, session branches whose work already reached the default branch move
+// to refs/arsiv/birlesti; nothing is said, a failure goes to the hook log.
+function archiveTurn(root: string, found: {project: string} | null, event: HookEvent) {
+  if (!found) return;
   const tree = workTree(event.cwd);
-  if (!tree) return null;
-  const prompt = automated(state.promptText ?? '') ? '' : userWords(state.promptText ?? '');
-  const summary = clip(redact((task?.title || prompt).split('\n').map(line => line.trim()).find(Boolean) ?? ''), 72) || 'tur sonu';
-  const template = typeof policy.standards?.commit === 'string' ? policy.standards.commit : '{task}: {summary}';
-  const commitMessage = task ? template.replaceAll('{task}', task.short ?? task.id).replaceAll('{summary}', summary) : 'Tur sonu: ' + summary;
+  if (!tree) return;
+  let policy: Bag;
+  try { policy = loadProfile(root, found.project).policy; } catch { return; }
   const target = typeof policy.github?.default_branch === 'string' ? policy.github.default_branch : 'main';
-  // Finished work only (ADR-0411): an answer that leaves the user a step, a decision or a question keeps
-  // the work on its branch. A platform that sends no final answer keeps the earlier every-turn merge.
-  const done = typeof event.message !== 'string' || awaited(event.message) === null;
-  const result = endTurn(tree, settings, target, commitMessage, other => lockedBy(root, other, holder, now), done);
-  if (store && task && (result.commit !== 'off' && result.commit !== 'clean' || !['off', 'none', 'contained'].includes(result.merge)
-    || result.archived || result.archiveFailed))
-    store.event(task.id, 'turn_integration', {commit: result.commit, merge: result.merge, branch: result.branch ?? null,
-      target: result.target ?? null, head: result.head ?? null, done, ...(result.reason ? {reason: result.reason} : {}),
-      ...(result.archived ? {archived: result.archived} : {}), ...(result.archiveFailed ? {archive_failed: result.archiveFailed} : {})});
-  const line = turnLine(result);
-  return line ? {notice: line} : null;
+  const swept = archiveMerged(tree, target);
+  if (swept.failed.length) console.error('orkestra branch archive: ' + swept.failed.join(', '));
 }
-// Two user-only lines at turn end (integration, handoff) are shown together.
-const withNotice = (outcome: Outcome, extra: Outcome | null): Outcome =>
-  !extra?.notice ? outcome : {...outcome, notice: outcome.notice ? extra.notice + '\n' + outcome.notice : extra.notice};
 
 // The holder's turn ended (ADR-0378) or it was handed off (ADR-0367 revision 8): all of its locks go
 // at once (files and trees, ADR-0438). The rows stay with until=0, a tree row as the tree's last
@@ -2592,9 +2563,8 @@ type HookState = {question: boolean; approved: boolean; settings: boolean; promp
   // The session's notes (rules, task, scope, environments, memory, handoff) wait until delivered; the
   // turn's notes (tree change, diagnosis, question) last one turn.
   carry?: string; carryTurn?: string;
-  // ADR-0465: start of each running shell call; background tasks not yet reported finished, each with
-  // a time after which it no longer holds the turn-end integration.
-  shellAt?: Record<string, number>; background?: {id: string; until: number}[];
+  // ADR-0465: start of each running shell call.
+  shellAt?: Record<string, number>;
   // ADR-0473: the work folders whose work state document this chat updated (newest last).
   works?: string[]};
 const EMPTY: HookState = {question:false, approved:false, settings:false, prompt:null, promptText:null, offset:0, seen:[], failures:{}, pending:[],
@@ -2990,7 +2960,6 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
   }
   if (event.phase === 'prompt') {
     turn(state, event.prompt ?? '', now);
-    if (state.background?.length) state.background = state.background.filter(item => item.until > now && !(event.prompt ?? '').includes(item.id));
     // ADR-0447, ADR-0448: the user's answer to the last answer's choice question goes into the topic's decision ledger.
     // A successor's handoff prompt answers no choice (K-27: it was recorded as K-1 and recalled with the document).
     if (state.asked && !automated(event.prompt ?? '') && !successorKey(event.prompt)) {
@@ -3096,7 +3065,7 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
   // ADR-0447: the answer's choice question, kept for the next prompt (the user's answer).
   if (event.phase === 'stop' && event.message !== undefined) state.asked = decisionBlock(event.message) ?? undefined;
   // ADR-0414: a turn that leaves the user a sign-in or manual step without searching connected tools
-  // continues once with the search rule; the turn is not over, so nothing below (integration) runs.
+  // continues once with the search rule; the turn is not over, so nothing below (branch archive) runs.
   if (event.phase === 'pre' && capabilitySearch(event)) state.searched = true;
   if (event.phase === 'stop' && !event.repeat && !state.searched && capabilityGap(event.message)) {
     // The turn goes on, so a wind-up stays for its next Stop (live 01.12.2026: forgotten here, the
@@ -3122,7 +3091,7 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       store.update(task.id, 'model', {model:event.model});
       task = store.task(task.id);
     }
-    const integrated = event.phase === 'stop' ? integrateTurn(root, found, holder, event, task, state, store, now, wound) : null;
+    if (event.phase === 'stop') archiveTurn(root, found, event);
     // Progress for the watchdog: a working-tree state this session has not seen yet.
     const progressed = (tree: string | null) => {
       if (!tree || state.trees.includes(tree)) return;
@@ -3340,7 +3309,7 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       if (event.phase === 'stop' || event.phase === 'compact') measure();
       if (wound) {
         const handed = stopHandoff(root, store, task, event, state, workspace, options);
-        if (handed) return withNotice(handed, integrated);
+        if (handed) return handed;
       }
       // Compaction of a chat without a task (revision 5): the same backup document, built without a
       // task, goes back in after the summary (SessionStart `compact`), so the requests stay verbatim.
@@ -3354,7 +3323,7 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
         const backup = recordDirectories(root, platform, store).map(directory => join(directory, backupName)).find(path => existsSync(path));
         if (backup) return {context: readFileSync(backup, 'utf8')};
       }
-      return integrated ?? {};
+      return {};
     }
     if (event.phase === 'start') {
       const context = taskContext(task);
@@ -3371,7 +3340,7 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
     }
     measure();
     const outcome = stopHandoff(root, store, task, event, state, workspace, options);
-    return withNotice(outcome ?? {}, integrated);
+    return outcome ?? {};
   } finally {
     if (!options.stores) store?.close();
     save();

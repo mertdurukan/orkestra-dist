@@ -84,23 +84,14 @@ fixture injections are evidence for simulation only.
   configuration holds a reference only. This build has no verified OS-enforced secret boundary or
   platform-managed chat transfer.
 
-## Turn-end integration (ADR-0380, 2026-11-27)
+## Turn-end integration removed (ADR-0485, 2026-12-07)
 
-- Profile field `integration: {commit: off|turn, merge: off|default_branch}`, both `off` by default.
-  At Stop of a registered project, `commit: turn` commits the session's work tree on its branch
-  (message from `standards.commit`; secret-looking files are never staged; nothing in stage 1, during
-  a merge/rebase or in a handed-off chat). `merge: default_branch` then brings the committed branch
-  into `github.default_branch` (else `main`) locally: fast-forward, or a merge commit built with
-  `merge-tree`. A checked-out default branch moves with its tree (`merge --ff-only`) only when that
-  tree is clean and no other session holds its write lock; otherwise the ref moves by
-  compare-and-swap. A conflict, a dirty or locked default tree leaves it untouched. No push; no model
-  call; the result is one user-only `systemMessage` line and a `turn_integration` task event.
-- ADR-0410/0411 (2026-11-29): `merge` is `off|default_branch|base_branch`; `base_branch` targets the
-  branch the session branch was cut from (reflog creation entry; unknown: the work stays on its
-  branch). The target first follows its upstream (behind: fast-forward; diverged with nothing of its
-  own: replaced by it; diverged with own changes: nothing merged). The work is taken over only when
-  the final answer leaves the user nothing (`awaited.mts`, the status band's rule), by rebase and
-  fast-forward; commits already on a remote get a merge commit instead of being rewritten.
+- The hook no longer commits, merges or reports at Stop (ADR-0380, ADR-0410, ADR-0411, ADR-0466 are
+  superseded). The agent commits, takes work onto its target and pushes by the project's own rules;
+  Orkestra keeps only the boundary (`github.actions.push`, `allowed_push_branches`, force push and
+  protected branches). An older profile's `integration` section is ignored on load.
+- At Stop of a registered project, `claude/…` session branches already contained in the default
+  branch and checked out nowhere move to `refs/arsiv/birlesti/<branch>` silently (ADR-0427, ADR-0459).
 
 ## Proven done removed (ADR-0369, 2026-11-26)
 

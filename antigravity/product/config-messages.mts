@@ -1,7 +1,7 @@
 // Turkish wording of configuration errors for people (settings page, settings commands). The core
 // keeps its English messages: tests, logs and hook reasons match on them. A message may carry the
 // field after `: ` and the project in a trailing `[name]`; both are kept in the Turkish text.
-import { EFFORTS, INTEGRATION, LIMIT_GATES } from './policy.mts';
+import { EFFORTS, LIMIT_GATES } from './policy.mts';
 
 const RULES = 'allow (izin ver), deny (engelle) ya da require_approval (onay iste)';
 const TEXT: [RegExp, (detail: string, more: string) => string][] = [
@@ -19,7 +19,6 @@ const TEXT: [RegExp, (detail: string, more: string) => string][] = [
   [/^invalid model setting: (.+)$/, key => `${key} bir model adı olmalı, ör. claude-opus-5-5.`],
   [/^invalid limit gate$/, () => `limits.enforce yalnız şunları içerebilir: ${LIMIT_GATES.join(', ')}.`],
   [/^invalid limit value$/, () => 'limits değerleri 0 ya da pozitif tam sayı olmalı (0 o sınırı kapatır).'],
-  [/^invalid integration setting: integration\.(\w+)$/, key => `integration.${key} yalnız ${(INTEGRATION[key] ?? []).join(', ').replace(/, ([^,]+)$/, ' ya da $1')} olabilir.`],
   [/^invalid action rule: (\w+)\.actions\.(\w+)$/, (service, action) => `${service}.actions.${action} yalnız ${RULES} olabilir.`],
   [/^invalid action rule$/, () => `İşlem kuralı yalnız ${RULES} olabilir.`],
   [/^invalid branch patterns(?:: .+)?$/, () => 'allowed_push_branches dal adlarından bir liste olmalı, ör. [main, "feature/*"]; boş ad ve ".." olamaz.'],
