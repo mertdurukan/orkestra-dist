@@ -34,7 +34,7 @@ import {MIN_STEMS, repositoryFile, repositoryOf, stems, topicConfig, topicKeys, 
 import {cacheLifetime, noteUnpriced, profileFor, windowFor, writeUnits} from './models.mts';
 import {modelRefusal, syncClaudeSettings} from './model-guard.mts';
 import {syncBlockedTools} from './tools.mts';
-import {delegateNote, refreshIfStale} from './delegate.mts';
+import {delegateNote, log as logDelegate, quotaView, refreshIfStale} from './delegate.mts';
 import {commandKey, LONG_MS, predicted, recordDuration} from './background.mts';
 
 type Bag = Record<string, any>;
@@ -1527,16 +1527,18 @@ export function shellReads(command: string, cwd: string): string[] {
 }
 const isReadTool = (name: string) => name === 'Read' || name === 'read_file';
 const isAgentTool = (name: string) => name === 'Agent' || name === 'Task' || name === 'invoke_subagent';
-function delegateRedirect(root: string, args: Bag | undefined, state: HookState): string | null {
+// ADR-0486: a call goes to Claude only when no provider has quota left, or with a `Needs Claude:` line that names
+// what only this chat has (MCP tools, connectors), recorded; any other call is sent back, every time.
+const NEEDS_CLAUDE = /^\s*Needs Claude:\s*(.{20,}?)\s*$/im;
+function delegateRedirect(root: string, args: Bag | undefined, now: number): string | null {
   const kind = typeof args?.subagent_type === 'string' ? args.subagent_type : 'general-purpose';
   const prompt = typeof args?.prompt === 'string' ? args.prompt : '';
   if (kind !== 'general-purpose' || /^Document: /m.test(prompt)) return null;
-  const on = delegateNote(root);
-  if (!on) return null;
-  const key = digest(prompt).slice(0, 16);
-  if (state.redirected?.includes(key)) return null;
-  state.redirected = [...(state.redirected ?? []), key].slice(-20);
-  return message('en', 'delegate_redirect', on);
+  const {ready, status} = quotaView(root, now);
+  if (!ready.length) return null;
+  const needs = NEEDS_CLAUDE.exec(prompt);
+  if (needs) { logDelegate(root, {event: 'claude_exemption', reason: needs[1].slice(0, 300)}, now); return null; }
+  return message('en', 'delegate_redirect', status);
 }
 const readPath = (args: Bag | undefined) => typeof args?.file_path === 'string' ? args.file_path : typeof args?.Path === 'string' ? args.Path : null;
 // `own`: the handoff document this session took over; the successor is told to read it whole (`handoff_document`).
@@ -2532,7 +2534,6 @@ type HookState = {question: boolean; approved: boolean; settings: boolean; promp
   // ADR-0474: the external subagent note went into this session's context.
   delegated?: boolean;
   // ADR-0476: digests of Agent prompts already sent back once for the delegate command.
-  redirected?: string[];
   // ADR-0484: new files of indexed folders written without a record, warned after the write.
   unindexed?: string[];
   // Write lock (ADR-0378): this session holds a lock (its events renew it); trees it held when its
@@ -3212,10 +3213,10 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
         if (refused) return {decision:'deny', reason:message('en', 'agent_inputs', refused)};
       }
       // ADR-0476: the choice of a Claude subagent is where external work is lost; a general-purpose call
-      // while a provider is on is sent back once, with the delegate command. Named agents, Explore and
-      // `Document:` reads (ADR-0473) keep their own path; the same call again goes through.
+      // while a provider has quota left is sent back with the delegate command and the quota (ADR-0486). Named
+      // agents, Explore and `Document:` reads (ADR-0473) keep their own path.
       if (platform === 'claude-code' && !event.agent && isAgentTool(event.name)) {
-        const redirect = delegateRedirect(root, event.args, state);
+        const redirect = delegateRedirect(root, event.args, now);
         if (redirect) return {decision:'deny', reason:redirect};
       }
       const outcome = gate(event, context);

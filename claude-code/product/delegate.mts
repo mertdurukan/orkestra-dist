@@ -38,6 +38,16 @@ export type DelegateState = {
   limits: Partial<Record<Provider, Limits>>;
   // The last conversation per workspace, for `--continue`.
   threads: Record<string, Partial<Record<Provider, {id: string; at: string}>>>;
+  // Runs in flight: their cost is held from the window until they end (ADR-0486).
+  running: Record<string, {provider: Provider; level: Level; at: string}>;
+};
+
+// What one run of a level takes from a window, in percent (ADR-0486): the largest single GPT run per level
+// in the Codex session files of 05–08.12.2026 (window before and after the run; parallel runs count in, so
+// it errs high). Gemini has no per-run figure; it takes the same table.
+export const COST: Record<Level, {five_hour: number; weekly: number}> = {
+  simple: {five_hour: 1, weekly: 1}, standard: {five_hour: 2, weekly: 1}, moderate: {five_hour: 8, weekly: 1},
+  complex: {five_hour: 13, weekly: 2}, 'very-complex': {five_hour: 14, weekly: 2}, critical: {five_hour: 20, weekly: 3},
 };
 
 // A refusal for quota, in the CLI's error text (never in the agent's answer).
@@ -58,7 +68,7 @@ export const logFile = (root: string) => join(root, 'state', 'delegate', 'log.nd
 export function readState(root: string): DelegateState {
   const file = stateFile(root);
   const raw = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
-  return {on: raw.on ?? {}, paused: raw.paused ?? {}, limits: raw.limits ?? {}, threads: raw.threads ?? {}};
+  return {on: raw.on ?? {}, paused: raw.paused ?? {}, limits: raw.limits ?? {}, threads: raw.threads ?? {}, running: raw.running ?? {}};
 }
 // Read, change and write at once, so a background refresh never drops a switch set meanwhile.
 export function changeState(root: string, change: (state: DelegateState) => void) {
@@ -197,6 +207,8 @@ export function settle(state: DelegateState, now = Date.now()) {
     const full = spent(state.limits[provider], now);
     if (full && !state.paused[provider]) state.paused[provider] = {until: full, reason: 'quota window full'};
   }
+  // A run that never said it ended (its process died) holds nothing past the run timeout.
+  for (const [id, run] of Object.entries(state.running ?? {})) if (now - Date.parse(run.at) >= TIMEOUT_MS) delete state.running[id];
 }
 // The reset time of a window at FULL, or null.
 export function spent(limits: Limits | undefined, now = Date.now()): string | null {
@@ -212,6 +224,37 @@ export const headroom = (limits: Limits | undefined) =>
 export function choose(state: DelegateState, prefer?: Provider): Provider[] {
   const ready = enabled(state).filter(p => !state.paused[p]);
   return ready.sort((a, b) => (b === prefer ? 1 : 0) - (a === prefer ? 1 : 0) || headroom(state.limits[b]) - headroom(state.limits[a]));
+}
+
+// Why a run of this level does not fit the provider's quota left, after the runs in flight; null when it fits.
+// An unknown window does not hold a run back.
+const WINDOW = {five_hour: '5-hour', weekly: 'weekly'} as const;
+export function shortfall(state: DelegateState, provider: Provider, level: Level, now = Date.now()): string | null {
+  const held = Object.values(state.running).filter(r => r.provider === provider && now - Date.parse(r.at) < TIMEOUT_MS);
+  for (const key of ['five_hour', 'weekly'] as const) {
+    const window = state.limits[provider]?.[key];
+    if (!window) continue;
+    const left = 100 - window.used - held.reduce((sum, r) => sum + COST[r.level][key], 0);
+    if (left < COST[level][key]) return WINDOW[key] + ' window ' + Math.max(0, left) + '% left'
+      + (held.length ? ' after ' + held.length + ' run(s) in flight' : '') + ', a ' + level + ' run takes ~' + COST[level][key] + '%';
+  }
+  return null;
+}
+
+// The providers a Claude subagent should give way to, and a line on each provider's quota (ADR-0486).
+export function quotaView(root: string, now = Date.now()) {
+  let state: DelegateState;
+  try { state = readState(root); } catch { return {ready: [] as Provider[], status: ''}; }
+  settle(state, now);
+  const ready = choose(state).filter(p => !shortfall(state, p, 'simple', now));
+  const time = (at: string) => new Date(at).toISOString().slice(11, 16) + ' UTC';
+  const status = enabled(state).map(p => {
+    const paused = state.paused[p], limits = state.limits[p];
+    if (paused) return LABEL[p] + ' out of quota until ' + time(paused.until);
+    const windows = (['five_hour', 'weekly'] as const).filter(key => limits?.[key]).map(key => WINDOW[key] + ' ' + limits![key]!.used + '% used');
+    return LABEL[p] + ' ' + (windows.length ? windows.join(', ') : 'quota unknown');
+  }).join('; ');
+  return {ready, status};
 }
 
 // What the external agent is told: the task, the limits of its role and the work's state. Its final message
@@ -348,8 +391,14 @@ export async function runDelegate(root: string, cwd: string, options: RunOptions
   const iso = order.length && !readOnly ? isolate(workspace, join(worksDir(root), id)) : null;
   const workdir = iso?.workdir ?? workspace;
   const prompt = brief(root, workdir, options.task, level, readOnly, options.check);
+  let ran = false;
   try {
     for (const provider of order) {
+      // The quota left after the runs in flight must hold this level (ADR-0486); else the next provider, then Claude.
+      const short = shortfall(readState(root), provider, level, now());
+      if (short) { tried.push({provider, reason: short}); continue; }
+      changeState(root, s => { s.running[id] = {provider, level, at: new Date(now()).toISOString()}; });
+      ran = true;
       const known = options.continue ? state.threads[workspace]?.[provider] : undefined;
       const thread = named ? (named[1] === provider ? named[2] : null) : known && now() - Date.parse(known.at) < THREAD_MS ? known.id : null;
       const result = await call(provider, level, prompt, workdir, readOnly, thread, options.timeout ?? TIMEOUT_MS);
@@ -372,11 +421,14 @@ export async function runDelegate(root: string, cwd: string, options: RunOptions
       if (!options.attempt) refreshInBackground(root, [provider]);
       return await finish(root, workspace, workdir, iso, id, provider, model, level, result, call, options, tried, now);
     }
-  } finally { if (iso) cleanup(iso); }
+  } finally {
+    if (iso) cleanup(iso);
+    if (ran) changeState(root, s => { delete s.running[id]; });
+  }
   const claude = TIERS[level].claude;
   log(root, {event: 'fallback', level, tried}, now());
   return {status: 'fallback', provider: 'claude', fallback: true, level, agent: claude, tried,
-    note: (order.length ? 'No external provider finished the task. ' : 'No external provider is on or has quota left. ')
+    note: (ran ? 'No external provider finished the task. ' : 'No external provider is on or has quota left for this level. ')
       + 'Run it with the Agent tool: model "' + claude.model + '", effort "' + claude.effort + '".'};
 }
 

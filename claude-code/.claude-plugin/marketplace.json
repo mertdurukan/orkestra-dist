@@ -7,7 +7,7 @@
     {
       "name": "orkestra",
       "source": "./",
-      "version": "1.1.0+c12d392b5e59",
+      "version": "1.1.0+b7efd2ed5f35",
       "description": "Orkestra yerel görev girişi ve çevrimdışı kılavuzlar"
     },
     {
