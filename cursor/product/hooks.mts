@@ -19,7 +19,7 @@ export {findProject};
 import {calibration, compactionPoint, handoffPoint, conversation, decideHandoff, decisionWindow, noteCompactions, handoffDirectory, handoffDocument, MARKER, noteBase, successorKey, performHandoff, readRecord, remainingCalls,
   sessionKey, stateBlock, successorPrompt, writeRecord, type BaseSample, type Decision, type HandoffRecord, type Launch} from './handoff.mts';
 import {launchPrompt, openSuccessor, requestFile, type Open} from './successor.mts';
-import {archiveMerged} from './branch-archive.mts';
+import {sweepInBackground} from './branch-archive.mts';
 import {saveTrees} from './session-save.mts';
 import {awaited, SENDEN} from './awaited.mts';
 import {agentInputRefusal} from './agent-inputs.mts';
@@ -2387,16 +2387,16 @@ function shellEnded(root: string, project: string, event: HookEvent, state: Hook
 // ---- merged session branches (ADR-0427, ADR-0485) ----------------------------------------------
 // Turn-end commit and merge are gone (ADR-0485): the agent delivers by the project's rules. At the end
 // of a registered project's turn, session branches whose work already reached the default branch move
-// to refs/arsiv/birlesti; nothing is said, a failure goes to the hook log.
-function archiveTurn(root: string, found: {project: string} | null, event: HookEvent) {
+// to refs/arsiv/birlesti; nothing is said, a failure goes to state/branch-archive.log.
+// ADR-0488: the sweep runs outside this process; the hook returns without waiting on git.
+function archiveTurn(root: string, found: {project: string} | null, event: HookEvent, options: Options) {
   if (!found) return;
   const tree = workTree(event.cwd);
   if (!tree) return;
   let policy: Bag;
   try { policy = loadProfile(root, found.project).policy; } catch { return; }
   const target = typeof policy.github?.default_branch === 'string' ? policy.github.default_branch : 'main';
-  const swept = archiveMerged(tree, target);
-  if (swept.failed.length) console.error('orkestra branch archive: ' + swept.failed.join(', '));
+  (options.sweep ?? sweepInBackground)(root, tree, target);
 }
 
 // The holder's turn ended (ADR-0378) or it was handed off (ADR-0367 revision 8): all of its locks go
@@ -2785,7 +2785,9 @@ function openTaskContext(root: string, platform: string, event: HookEvent, env: 
 // from a request header Claude Code fills from the session's environment).
 export type Options = {root?: string; env?: Bag; launch?: Launch; window?: number; now?: number; stores?: Map<string, Store>; entry?: string;
   // ADR-0374: opens the successor of an interactive chat; the entry points pass the real one, tests a stub.
-  open?: Open};
+  open?: Open;
+  // ADR-0488: starts the turn-end branch sweep; by default a detached process, so the hook never waits on git.
+  sweep?: (root: string, tree: string, target: string) => void};
 export function handle(platform: string, eventName: string, raw: Bag, options: Options = {}): Outcome {
   return dialect(raw.tool_name, () => handleCall(platform, eventName, raw, options));
 }
@@ -3118,7 +3120,7 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       store.update(task.id, 'model', {model:event.model});
       task = store.task(task.id);
     }
-    if (event.phase === 'stop') archiveTurn(root, found, event);
+    if (event.phase === 'stop') archiveTurn(root, found, event, options);
     // Progress for the watchdog: a working-tree state this session has not seen yet.
     const progressed = (tree: string | null) => {
       if (!tree || state.trees.includes(tree)) return;

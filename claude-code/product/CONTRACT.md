@@ -92,6 +92,11 @@ fixture injections are evidence for simulation only.
   protected branches). An older profile's `integration` section is ignored on load.
 - At Stop of a registered project, `claude/…` session branches already contained in the default
   branch and checked out nowhere move to `refs/arsiv/birlesti/<branch>` silently (ADR-0427, ADR-0459).
+  The sweep runs in a detached, below-normal-priority process, one per repository at a time (a pid
+  lock; a dead sweep's lock is taken over), on the common git directory from a neutral folder; Stop
+  returns without waiting on git. A branch found open is not checked again while its tip and the
+  target's tip stay; a reused archived name gets `<branch>-<tip:12>`; failures go to
+  `state/branch-archive.log`. `ORKESTRA_BRANCH_SWEEP=off` disables it (tests, CI) (ADR-0488).
 
 ## Proven done removed (ADR-0369, 2026-11-26)
 
