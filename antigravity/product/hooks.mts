@@ -22,6 +22,7 @@ import {desktopRequests, launchPrompt, openSuccessor, requestFile, type Open} fr
 import {sweepInBackground} from './branch-archive.mts';
 import {saveTrees} from './session-save.mts';
 import {awaited, SENDEN} from './awaited.mts';
+import {chainIds, foreignAsks, noteForeign, responseText} from './foreign-asks.mts';
 import {agentInputRefusal} from './agent-inputs.mts';
 import {agentResult, documentLines, largeDocuments, largeReadRules, MAX_BYTES, wholeRead} from './large-reads.mts';
 import {knownSummary, noteDocument, workFolder} from './work-state.mts';
@@ -2588,6 +2589,8 @@ type HookState = {question: boolean; approved: boolean; settings: boolean; promp
   locked?: boolean; watched?: string[];
   // ADR-0414: this turn searched connected tools for a capability (keyword ToolSearch or a server's discovery).
   searched?: boolean;
+  // ADR-0493: step lines of other chats' `Senden:` blocks this turn's tool results carried.
+  foreign?: string[];
   // ADR-0377: the first meaningful prompt was recorded, last liveness write, files and chats already
   // checked or reported, the chat title as label, the predecessor's topics taken over.
   topicFirst?: boolean; topicAt?: number; topicFiles?: string[]; topicWarned?: string[]; topicLabel?: string; topicInherited?: boolean;
@@ -2639,7 +2642,7 @@ function turn(state: HookState, prompt: string, now: number) {
   if (!automated(prompt)) state.promptText = prompt.slice(0, 20000);
   state.prompt = digest(prompt); state.question = isQuestion(prompt); state.approved = approvalWord(prompt);
   state.settings = settingsRequest(prompt);
-  state.calls = 0; state.idle = 0; state.turnStart = now; state.reported = []; state.searched = undefined;
+  state.calls = 0; state.idle = 0; state.turnStart = now; state.reported = []; state.searched = undefined; state.foreign = undefined;
   // The loop gate holds within a turn only (ADR-0358 revision 1): a user who changed something outside
   // the tree (a stored credential) and asks for a retry gets it. An automated message keeps them.
   // A fault report brings the root-cause note (ADR-0381, no lock: ADR-0422); an automated message keeps the turn's state.
@@ -2999,6 +3002,10 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
   } else if (state.locked) {
     renewLocks(root, holder, now, event.phase === 'pre' && event.tool === 'shell' ? LOCK_INFLIGHT_MS : LOCK_TTL_MS);
   }
+  // ADR-0493: a tool result carrying another chat's `Senden:` block; reads of this chat's own chain do not count.
+  if (event.phase === 'post' && !event.agent)
+    state.foreign = noteForeign(state.foreign, event.output ?? responseText(raw.tool_response ?? raw.result),
+      JSON.stringify(event.args ?? {}) + (event.command ?? ''), () => chainIds(event.session, state.successorDocument));
   // Read comes for the viewable copy (ADR-0409, `handle`) and the work state document (ADR-0473); it moves no counter.
   if (event.phase === 'post' && isReadTool(event.name)) { noteRead(root, env, event, state); save(); return {}; }
   // ADR-0473: Read reaches PreToolUse only for the large document gate; it counts toward no budget.
@@ -3134,6 +3141,13 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
     state.wrap = wrapped;
     save();
     return {block: true, reason: message('en', 'search_tools_first')};
+  }
+  // ADR-0493: an answer whose `Senden:` block repeats another chat's steps goes on once to move them into the body.
+  const foreign = event.phase === 'stop' && !event.repeat ? foreignAsks(event.message, state.foreign) : [];
+  if (foreign.length) {
+    state.wrap = wrapped;
+    save();
+    return {block: true, reason: message('en', 'foreign_asks', foreign.slice(0, 3).map(line => '«' + line.slice(0, 120) + '»').join(', '))};
   }
   // ADR-0482, ADR-0483: an answer that ends asking leave goes on once; the model judges whether the user asked
   // for a plan (the answer stands) or for work (do it now). A question turn ends as it is.
