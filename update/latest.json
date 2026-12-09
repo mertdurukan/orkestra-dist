@@ -1,7 +1,7 @@
 {
   "format": 1,
   "stamp": "a03c5a6ea5fb",
-  "published": "2026-12-09T11:48:44Z",
+  "published": "2026-12-09T12:03:16Z",
   "product": {
     "agent-inputs.mts": "51384f77d88703522ea71f850b831d1f4f3883090ffc45075de2995f9a0f7223",
     "awaited.mts": "34eede60652e90cc8637548531e89cc3d49e5d7f9f0102f7731e8d5288013c37",
@@ -145,7 +145,7 @@
       "commands/frontend-design.md": "34ebaf899de75083d98112e2d5d0e020f71ef58557fcec47d121871d43c59d0a",
       "commands/grill-me.md": "d400211f889e804725b1cdb36eeeab3016c33bb65b05c99419662d9063717812",
       "commands/handoff.md": "ab844df2a47cd50e9ccda9dd060a3654ee21a101ff69a8fef0b287e80452d4cb",
-      "commands/neredeyiz.md": "8bae8a1186aa75c7b77220ae35a104ac72eb3c99958a89f73a5a6ffb36769b6e",
+      "commands/neredeyiz.md": "f86167a332174a7abd07472f7132d1bb17dc0c7a63218831a3d02f5eebbc0883",
       "commands/planla.md": "4f62c9ec191687171e04e6e95f8bd4a76962f2dabb55adea971d78e608daf418",
       "commands/saglik.md": "bb754037de69f5abd0f1b66e9e985b5a9eed914bc6198830e4f4f5d0fb662203",
       "commands/scientific-brainstorming.md": "eef8e19df790ad5865e31e7a7ff1dda08b4e4601e7a5bc0277e4a36661d2d2ce",
@@ -180,7 +180,7 @@
       "commands/competitive-analysis.md": "97133af7f993d789f461d673d5bc215b7edc7eae3e8f861b07f307814c2b726b",
       "commands/frontend-design.md": "34ebaf899de75083d98112e2d5d0e020f71ef58557fcec47d121871d43c59d0a",
       "commands/grill-me.md": "d400211f889e804725b1cdb36eeeab3016c33bb65b05c99419662d9063717812",
-      "commands/neredeyiz.md": "8bae8a1186aa75c7b77220ae35a104ac72eb3c99958a89f73a5a6ffb36769b6e",
+      "commands/neredeyiz.md": "f86167a332174a7abd07472f7132d1bb17dc0c7a63218831a3d02f5eebbc0883",
       "commands/planla.md": "4f62c9ec191687171e04e6e95f8bd4a76962f2dabb55adea971d78e608daf418",
       "commands/scientific-brainstorming.md": "eef8e19df790ad5865e31e7a7ff1dda08b4e4601e7a5bc0277e4a36661d2d2ce",
       "commands/software-architecture.md": "727ee2e8f192d5dceac2655259e00f3a0904da45c5409856087f168fc82185c5",
@@ -224,7 +224,7 @@
       "skills/competitive-analysis/SKILL.md": "30046959db0ade317a0d9be16915c138e2f7ea48e028e8f554803c2480bfc46f",
       "skills/frontend-design/SKILL.md": "ccb9637dfca829281f032bc9dfb087ad1c4de29e8d12f9803f9658b20cd33e9d",
       "skills/grill-me/SKILL.md": "b8d73a6e51637f68817d4f3662e4bd5f4771ea54dacb3343e4635cba2524ef7e",
-      "skills/neredeyiz/SKILL.md": "eb71fd5b7a50bef8a29357bcd15f3768a4773446fe3814ddd7c49ea217ead020",
+      "skills/neredeyiz/SKILL.md": "528642b1e095925486fc61b91d5f66c844ddd4010344e61d7535dc9ee8690376",
       "skills/planla/SKILL.md": "09f1038f722432a8c4efa6b2ad3276ccf6822d04125157ff05607d48e9994c19",
       "skills/saglik/SKILL.md": "083de7482c307af2d31adae193b9d85fcc6404c83844fc6d76d1901acb74f031",
       "skills/scientific-brainstorming/SKILL.md": "9124ee3f2b04e50eeea30099f39a249e99a14897c40f7f26c4ca7b28918c9ba5",
@@ -232,7 +232,7 @@
       "skills/textual/SKILL.md": "19c954caa477dec54e7ab936865b1d125eda10d5caff1855011af1aa878ad45b"
     }
   },
-  "commit": "806826c39391d4cc18d023156b86e38bdeef7f50",
+  "commit": "f0ab8e90a2f58088cb6bccd6d012b227142019db",
   "source": "claude-code",
-  "signature": "soA3kli8g9ESslnFPhjY6SbSs2ko7pdXiK1CSSD5QtUEA96D+UfKbYK/4y2VeEHA0EOLNSoe2wcKh+WULjtRBw=="
+  "signature": "uBCQFqgyv3YVtKB1Qqsx/fU1/qktzK++TyHRpfkGgX7m1Mdyxnv0nEW86ciMho7+pyTRhzLoEYTyIO7zItA5Dg=="
 }
