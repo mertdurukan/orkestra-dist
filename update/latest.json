@@ -1,18 +1,18 @@
 {
   "format": 1,
-  "stamp": "5eaca9c97d24",
-  "published": "2026-12-09T11:02:36Z",
+  "stamp": "adc2e7f0bdda",
+  "published": "2026-12-09T11:44:55Z",
   "product": {
     "agent-inputs.mts": "51384f77d88703522ea71f850b831d1f4f3883090ffc45075de2995f9a0f7223",
     "awaited.mts": "34eede60652e90cc8637548531e89cc3d49e5d7f9f0102f7731e8d5288013c37",
     "background.mts": "c27a876cac40225073269fd1a3fdf7a3c6429ba88dbddf529652fca09c2643c4",
-    "branch-archive.mts": "32ddec02e144b078012b4261d0a2ed0bc82910dc1e9e9ce9b2d48a863e38405f",
+    "branch-archive.mts": "4a4c4978c4e3d52830124bdcea43e682044b81335461b05de572bf602014ba09",
     "check.mts": "25bdf2b4b180b487fe0f7b4266bf097bac5a274aee227ab09436dd943bceba9c",
     "cli.mts": "6bedd4384f7aaf52d48d18500485b0e9cdb54055c956818734617b7691ce93d0",
     "config-messages.mts": "07fb6659dbf1f2834b9a25d7a16011e14877b0024f1debbb842a3eac9109ceac",
     "config-sync.mts": "08ab7bba52295507d3f39556a01854556927fff9b040e2ae667081e3dbd07ee1",
     "connectors.mts": "e6f74e53056b403bef03506b3ab173002546bc91842e9402b90bac44a18cdd53",
-    "CONTRACT.md": "49edd0a1635aefe2671e4b82f326d798a9f2b0dcd5933d041c71d246f48289c0",
+    "CONTRACT.md": "e96229d7ca0044dbd88fb2627d9693443439128d8d5729b755dfd20ba09f68e0",
     "credentials.mts": "04ea989bc9b9b67dfdfd1d89698d938da05fb59907d0b81874b1b9d1f0b46100",
     "delegate-isolate.mts": "d3d0ab143405bd2a397378e80a8ee5955b2038496bcdf0e81982920f23373dfb",
     "delegate.mts": "073dbb95dd4fc691c96a50a291b68e772cff5204ea558efbc6482c6a886e119b",
@@ -25,7 +25,7 @@
     "handoff.mts": "c57c95f8044f08bdc9b2f552f378f430d0014545633d744460398f87655cea64",
     "health.mts": "3a861a0bf72ae8da506777057fcbbf420f266d6e8397d8ebdc4b41cae26609ba",
     "hook-server.mts": "9a5bf28eb2e3b98238dc5b6f28d0211a1cd4b571c693e4f1ca734e3daff81308",
-    "hooks.mts": "58f2489a75cae4dbef4ed61aaec7b9f8f8e4fd13a2f09dc190f3bb62511e5931",
+    "hooks.mts": "49ece0119f23d9e62da05d13fe3a19fb106f9ea08151d40437b5f29f46a85773",
     "knowledge.mts": "4eda8aafacf0d3431d0cc2a7b025150beedf4ca82890e3b191e43d4c6b8d4da0",
     "KURALLAR.md": "15827533bd8d867b9816b82b3cd78b225ad4951b356828057a8c036e0a882412",
     "large-reads.mts": "e7c378924bfaf15b1b3513f508956db7883083e5fbc2c920d898b2ce386676da",
@@ -135,8 +135,8 @@
   },
   "packages": {
     "claude-code": {
-      ".claude-plugin/marketplace.json": "1378a154768ff15e0511d4e897d611433660432956ce1ecfc165b26e3911aeec",
-      ".claude-plugin/plugin.json": "683d465977222c7e12fb9a4537b8c62f6a174266f17da2d69b8b74b1db7d9c82",
+      ".claude-plugin/marketplace.json": "e4ad63b08a1f829d9861ff1b82628dfc5fe9c0e082b9691fafb17ae69422052c",
+      ".claude-plugin/plugin.json": "4796c72bd577d8d00076c1015f0206cbc9a862fcbeb51c6b08f2ca46e7c504cd",
       "commands/araclar.md": "c412ba5ccd61c1233c8b3c7adb49389fd22eafe41b4e838b8e35443e5ccd2500",
       "commands/architect-review.md": "2cf4d722443797d0c2dc8da0f58e322f91d34ee65aefa9fea4ccb37fb1589ea9",
       "commands/caveman-commit.md": "9d4960db1a6124087ef6694fb45593cf7ebc518b5cf4e4f151bd63b2e92dd707",
@@ -232,7 +232,7 @@
       "skills/textual/SKILL.md": "19c954caa477dec54e7ab936865b1d125eda10d5caff1855011af1aa878ad45b"
     }
   },
-  "commit": "6c802374f1bf8915c0612ff4ae8cec951d26ec51",
+  "commit": "ec6c5ed1050d841dbb13d018cefc96c2fc1ae872",
   "source": "claude-code",
-  "signature": "jzfAZb3QWTe92iTQNxDg631THRZjb/eMYE48YWzosk5qZybRYg0MZ5uAygRcru9JD1ml9TaESEEd8h3E/yyEDQ=="
+  "signature": "EUcP/Q8ey+7HFdPbiiyCAgSpEnOzMDOb8+H+tyUF8rYZMWYkqlOi9tHeX0cYkEU1BIFZ0Ef/gbzTVJ1wbmQRBg=="
 }
