@@ -1,7 +1,7 @@
 {
   "format": 1,
   "stamp": "a03c5a6ea5fb",
-  "published": "2026-12-09T12:03:16Z",
+  "published": "2026-12-09T12:14:27Z",
   "product": {
     "agent-inputs.mts": "51384f77d88703522ea71f850b831d1f4f3883090ffc45075de2995f9a0f7223",
     "awaited.mts": "34eede60652e90cc8637548531e89cc3d49e5d7f9f0102f7731e8d5288013c37",
@@ -139,6 +139,7 @@
       ".claude-plugin/plugin.json": "0d197faa217baa3cf40c546575bdb0bb6404e5fcee5977b244959413a7b1d430",
       "commands/araclar.md": "c412ba5ccd61c1233c8b3c7adb49389fd22eafe41b4e838b8e35443e5ccd2500",
       "commands/architect-review.md": "2cf4d722443797d0c2dc8da0f58e322f91d34ee65aefa9fea4ccb37fb1589ea9",
+      "commands/catchup.md": "f86167a332174a7abd07472f7132d1bb17dc0c7a63218831a3d02f5eebbc0883",
       "commands/caveman-commit.md": "9d4960db1a6124087ef6694fb45593cf7ebc518b5cf4e4f151bd63b2e92dd707",
       "commands/caveman-review.md": "e0f3358c64bf40087d30ecbe5d921bd21482ea9b652c016fb3273979c95ebf80",
       "commands/competitive-analysis.md": "97133af7f993d789f461d673d5bc215b7edc7eae3e8f861b07f307814c2b726b",
@@ -175,6 +176,7 @@
     "cursor": {
       ".cursor-plugin/plugin.json": "7131ee1249122a0a2f818192939ce8dfd8e15d401dbf70aae8a85d9b9843a2ca",
       "commands/architect-review.md": "2cf4d722443797d0c2dc8da0f58e322f91d34ee65aefa9fea4ccb37fb1589ea9",
+      "commands/catchup.md": "f86167a332174a7abd07472f7132d1bb17dc0c7a63218831a3d02f5eebbc0883",
       "commands/caveman-commit.md": "9d4960db1a6124087ef6694fb45593cf7ebc518b5cf4e4f151bd63b2e92dd707",
       "commands/caveman-review.md": "e0f3358c64bf40087d30ecbe5d921bd21482ea9b652c016fb3273979c95ebf80",
       "commands/competitive-analysis.md": "97133af7f993d789f461d673d5bc215b7edc7eae3e8f861b07f307814c2b726b",
@@ -219,6 +221,7 @@
       "schemas/orchestrator.schema.json": "463428b4c7d2e144d8991146e8f1a99c29851eb383054e8b7bd67902e7f3c47d",
       "selection.mjs": "607cd11f4fec803dab9bea5f97006529746d7aef30a4c88c906b14ddd9f2c94f",
       "skills/architect-review/SKILL.md": "2a9d26c393901aac5fa6b9eb8e8b0336025bcc3779e3ac79492fb023db813305",
+      "skills/catchup/SKILL.md": "a508be7ec7830c7c28ae0edee6fdd0f3b939a3f33ff48085a2f578cd628cca06",
       "skills/caveman-commit/SKILL.md": "09a7f4e5b4d1fa4c1145898efd9edc85cdc4aa2faa3e78bde9abd4f9b699df0a",
       "skills/caveman-review/SKILL.md": "03050972de28bdf9776ccb97a381d5f8bcdecc039165a7c86320dcb9e50ec400",
       "skills/competitive-analysis/SKILL.md": "30046959db0ade317a0d9be16915c138e2f7ea48e028e8f554803c2480bfc46f",
@@ -232,7 +235,7 @@
       "skills/textual/SKILL.md": "19c954caa477dec54e7ab936865b1d125eda10d5caff1855011af1aa878ad45b"
     }
   },
-  "commit": "f0ab8e90a2f58088cb6bccd6d012b227142019db",
+  "commit": "9938532e9309260752142fbb2ccdd1d0c2bbcd50",
   "source": "claude-code",
-  "signature": "uBCQFqgyv3YVtKB1Qqsx/fU1/qktzK++TyHRpfkGgX7m1Mdyxnv0nEW86ciMho7+pyTRhzLoEYTyIO7zItA5Dg=="
+  "signature": "esXleZ2y1WWVGFhaG3iJH46TIsE72KKNUUyXAk82ZSRQh4LUmJ11QrmUBuNBjRo72F7y1/POn54VmXPWxLr/BQ=="
 }
