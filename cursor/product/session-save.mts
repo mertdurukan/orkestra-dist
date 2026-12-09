@@ -1,0 +1,286 @@
+// Session-end save and unsaved work listing (ADR-0487, K-3/K-4).
+// At session end (or interactive handoff), Orkestra commits uncommitted work on feature branches and
+// pushes when the project's GitHub push policy allows the branch; on the default branch or detached
+// HEAD it writes a snapshot ref without touching the working tree or checked-out branch. `orkestra
+// unsaved` lists every work tree known to the write-locks DB (and its repository's git worktrees)
+// that still has uncommitted files or commits not on any remote.
+import {appendFileSync, copyFileSync, existsSync, mkdirSync, rmSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
+import {randomBytes} from 'node:crypto';
+import {tmpdir} from 'node:os';
+import {join, resolve} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+
+export type SaveState = 'clean' | 'committed' | 'snapshot' | 'failed';
+export type PushState = true | false | 'closed';
+export type SaveRecord = {
+  at: string;
+  session: string;
+  label: string;
+  tree: string;
+  branch: string;
+  state: SaveState;
+  head: string;
+  pushed: PushState;
+  error?: string;
+};
+export type SaveOptions = {
+  label: string;
+  session: string;
+  push?: (branch: string) => boolean;
+  root?: string;
+};
+export type UnsavedTree = {
+  tree: string;
+  branch: string;
+  uncommitted: number;
+  unpushed: number;
+  label: string;
+};
+
+const foldKey = (path: string) => process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path);
+const lockPath = (root: string) => join(root, 'state', 'write-locks-v1.sqlite3');
+const logPath = (root: string) => join(root, 'state', 'session-save.jsonl');
+
+function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv) {
+  const result = spawnSync('git', args, {cwd, encoding: 'utf8', windowsHide: true, timeout: 30000, ...(env ? {env} : {})});
+  return {
+    ok: result.status === 0,
+    out: (result.stdout ?? '').trim(),
+    raw: result.stdout ?? '',
+    err: ((result.stderr ?? '') + (result.stdout ?? '')).trim().slice(0, 300),
+  };
+}
+
+const TURKISH: Record<string, string> = {ç: 'c', ğ: 'g', ı: 'i', İ: 'i', ö: 'o', ş: 's', ü: 'u', Ç: 'c', Ğ: 'g', Ö: 'o', Ş: 's', Ü: 'u'};
+function slug(label: string): string {
+  const folded = label.replace(/[çğıİöşüÇĞÖŞÜ]/g, ch => TURKISH[ch] ?? ch).toLowerCase();
+  return folded.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'oturum';
+}
+function shortSession(session: string): string {
+  return session.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 8) || '00000000';
+}
+
+function defaultBranches(tree: string): Set<string> {
+  const ref = git(tree, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']);
+  if (ref.ok && ref.out) {
+    const name = ref.out.replace(/^origin\//, '');
+    if (name) return new Set([name]);
+  }
+  return new Set(['main', 'master']);
+}
+
+// A repository without an origin has nothing to push to: its commits are not "unpushed" work.
+const hasOrigin = (tree: string) => git(tree, ['remote', 'get-url', 'origin']).ok;
+
+function hasUnpushed(tree: string, branch: string): boolean {
+  if (!hasOrigin(tree)) return false;
+  const upstream = git(tree, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']);
+  if (upstream.ok && upstream.out) {
+    const count = git(tree, ['rev-list', '--count', `${upstream.out}..HEAD`]);
+    return count.ok && Number(count.out) > 0;
+  }
+  const remoteRef = `refs/remotes/origin/${branch}`;
+  if (git(tree, ['rev-parse', '--verify', '--quiet', remoteRef]).ok) {
+    const count = git(tree, ['rev-list', '--count', `${remoteRef}..HEAD`]);
+    return count.ok && Number(count.out) > 0;
+  }
+  const count = git(tree, ['rev-list', '--count', 'HEAD', '--not', '--remotes']);
+  return count.ok && Number(count.out) > 0;
+}
+
+function appendRecord(root: string | undefined, record: SaveRecord): SaveRecord {
+  if (!root) return record;
+  try {
+    mkdirSync(join(root, 'state'), {recursive: true});
+    appendFileSync(logPath(root), JSON.stringify(record) + '\n', 'utf8');
+  } catch { /* never throw from session-save logging */ }
+  return record;
+}
+
+export function saveTree(tree: string, options: SaveOptions): SaveRecord | null {
+  if (!tree || !existsSync(tree)) return null;
+  const inside = git(tree, ['rev-parse', '--is-inside-work-tree']);
+  if (!inside.ok || inside.out !== 'true') return null;
+
+  const at = new Date().toISOString();
+  const {label, session, root} = options;
+  const headOf = () => git(tree, ['rev-parse', '--short', 'HEAD']).out;
+  const branch = git(tree, ['branch', '--show-current']).out;
+  const finish = (state: SaveState, pushed: PushState, extras: {branch?: string; head?: string; error?: string} = {}) =>
+    appendRecord(root, {
+      at, session, label, tree,
+      branch: extras.branch ?? (branch || 'HEAD'),
+      state,
+      head: extras.head ?? headOf(),
+      pushed,
+      ...(extras.error ? {error: extras.error} : {}),
+    });
+
+  const status = git(tree, ['status', '--porcelain']);
+  if (!status.ok) return finish('failed', false, {error: status.err || 'git status'});
+  const dirty = status.out.length > 0;
+  const isDefault = !branch || defaultBranches(tree).has(branch);
+
+  if (!isDefault) {
+    let state: SaveState = 'clean';
+    if (dirty) {
+      const add = git(tree, ['add', '-A']);
+      if (!add.ok) return finish('failed', false, {error: add.err || 'git add'});
+      const commit = git(tree, ['commit', '-m', `Oturum sonu otomatik commit (${label})`]);
+      if (!commit.ok) return finish('failed', false, {error: commit.err || 'git commit'});
+      state = 'committed';
+    }
+    if (!hasUnpushed(tree, branch)) return finish(state, false);
+    if (!options.push?.(branch)) return finish(state, 'closed');
+    const pushed = git(tree, ['push', '-u', 'origin', branch]);
+    return pushed.ok ? finish(state, true) : finish(state, false, {error: pushed.err || 'git push'});
+  }
+
+  // Default branch or detached HEAD: snapshot via a temporary index without touching HEAD or working tree.
+  if (!dirty) return finish('clean', false);
+  const idx = git(tree, ['rev-parse', '--git-path', 'index']);
+  if (!idx.ok || !idx.out) return finish('failed', false, {error: idx.err || 'git rev-parse --git-path index'});
+  const indexPath = resolve(tree, idx.out);
+  const tmpIndex = join(tmpdir(), 'orkestra-session-index-' + randomBytes(6).toString('hex'));
+  try {
+    if (existsSync(indexPath)) copyFileSync(indexPath, tmpIndex);
+    const env = {...process.env, GIT_INDEX_FILE: tmpIndex};
+    const add = git(tree, ['add', '-A'], env);
+    if (!add.ok) return finish('failed', false, {error: add.err || 'git add'});
+    const wrote = git(tree, ['write-tree'], env);
+    if (!wrote.ok || !wrote.out) return finish('failed', false, {error: wrote.err || 'git write-tree'});
+    const parent = git(tree, ['rev-parse', '--verify', 'HEAD']);
+    const commitArgs = ['commit-tree', wrote.out, ...(parent.ok && parent.out ? ['-p', parent.out] : []),
+      '-m', `Oturum sonu otomatik commit (${label})`];
+    const created = git(tree, commitArgs, env);
+    if (!created.ok || !created.out) return finish('failed', false, {error: created.err || 'git commit-tree'});
+    const snapBranch = `orkestra/oturum/${slug(label)}-${shortSession(session)}`;
+    const updated = git(tree, ['update-ref', `refs/heads/${snapBranch}`, created.out]);
+    if (!updated.ok) return finish('failed', false, {error: updated.err || 'git update-ref'});
+    const head = created.out.slice(0, 7);
+    if (!hasOrigin(tree)) return finish('snapshot', false, {branch: snapBranch, head});
+    if (!options.push?.(snapBranch)) return finish('snapshot', 'closed', {branch: snapBranch, head});
+    const pushed = git(tree, ['push', 'origin', `refs/heads/${snapBranch}:refs/heads/${snapBranch}`]);
+    return pushed.ok
+      ? finish('snapshot', true, {branch: snapBranch, head})
+      : finish('snapshot', false, {branch: snapBranch, head, error: pushed.err || 'git push'});
+  } catch (error) {
+    return finish('failed', false, {error: error instanceof Error ? error.message : String(error)});
+  } finally {
+    rmSync(tmpIndex, {force: true});
+  }
+}
+
+export function saveTrees(
+  root: string,
+  trees: string[],
+  options: {label: string; session: string; push?: (tree: string, branch: string) => boolean},
+): SaveRecord[] {
+  const unique = new Map<string, string>();
+  for (const tree of trees) {
+    if (!tree) continue;
+    const key = foldKey(tree);
+    if (!unique.has(key)) unique.set(key, tree);
+  }
+  const results: SaveRecord[] = [];
+  for (const tree of unique.values()) {
+    const rec = saveTree(tree, {
+      label: options.label,
+      session: options.session,
+      root,
+      push: options.push ? (branch: string) => options.push!(tree, branch) : undefined,
+    });
+    if (rec) results.push(rec);
+  }
+  return results;
+}
+
+// Handoff workspace push (ADR-0487): the workspace keeps its ADR-0374 commitWorkspace commit; push it if allowed.
+export function pushCommittedTree(
+  root: string,
+  tree: string,
+  branch: string,
+  state: 'clean' | 'committed',
+  options: {label: string; session: string; push?: (branch: string) => boolean},
+): SaveRecord | null {
+  if (!tree || !branch || !existsSync(tree)) return null;
+  if (!hasUnpushed(tree, branch)) return null;
+  const at = new Date().toISOString();
+  const head = git(tree, ['rev-parse', '--short', 'HEAD']).out;
+  if (!options.push?.(branch)) {
+    return appendRecord(root, {at, session: options.session, label: options.label, tree, branch, state, head, pushed: 'closed'});
+  }
+  const pushed = git(tree, ['push', '-u', 'origin', branch]);
+  return appendRecord(root, {
+    at, session: options.session, label: options.label, tree, branch, state, head,
+    pushed: pushed.ok ? true : false,
+    ...(pushed.ok ? {} : {error: pushed.err || 'git push'}),
+  });
+}
+
+// ---- unsaved work listing (`orkestra unsaved`) -------------------------------------------------
+export function unsavedTrees(root: string): UnsavedTree[] {
+  const file = lockPath(root);
+  if (!existsSync(file)) return [];
+  const writers = new Map<string, {path: string; label: string}>();
+  const db = new DatabaseSync(file, {open: true});
+  try {
+    const table = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='locks'").get();
+    if (!table) return [];
+    for (const row of db.prepare('SELECT tree, label FROM locks').all() as any[]) {
+      const candidate = String(row.tree ?? '');
+      if (!candidate || !existsSync(candidate) || !existsSync(join(candidate, '.git'))) continue;
+      writers.set(foldKey(candidate), {path: candidate, label: String(row.label ?? 'unknown')});
+    }
+  } finally {
+    db.close();
+  }
+  if (!writers.size) return [];
+
+  // Expand each known work tree with `git worktree list` of its repository.
+  const candidates = new Map<string, string>();
+  for (const [key, entry] of writers) {
+    if (!candidates.has(key)) candidates.set(key, entry.path);
+    const listed = git(entry.path, ['worktree', 'list', '--porcelain']);
+    if (!listed.ok) continue;
+    for (const line of listed.raw.split(/\r?\n/)) {
+      if (!line.startsWith('worktree ')) continue;
+      const wt = resolve(line.slice('worktree '.length).trim());
+      if (!existsSync(wt) || !existsSync(join(wt, '.git'))) continue;
+      // Prefer git's canonical casing for display.
+      candidates.set(foldKey(wt), wt);
+    }
+  }
+
+  const items: UnsavedTree[] = [];
+  for (const [key, tree] of candidates) {
+    const status = git(tree, ['status', '--porcelain']);
+    if (!status.ok) continue;
+    const uncommitted = status.raw.split(/\r?\n/).filter(line => line.length > 0).length;
+    const hasHead = git(tree, ['rev-parse', '--verify', '--quiet', 'HEAD']).ok;
+    let unpushed = 0;
+    if (hasHead && hasOrigin(tree)) {
+      const count = git(tree, ['rev-list', '--count', 'HEAD', '--not', '--remotes']);
+      if (count.ok) unpushed = Number(count.out) || 0;
+    }
+    if (uncommitted === 0 && unpushed === 0) continue;
+    const branch = git(tree, ['branch', '--show-current']).out || 'HEAD';
+    const label = writers.get(key)?.label ?? 'unknown';
+    items.push({tree, branch, uncommitted, unpushed, label});
+  }
+  return items.sort((a, b) => a.tree.localeCompare(b.tree));
+}
+
+export function formatUnsaved(items: UnsavedTree[]): string {
+  if (!items.length) return 'No unsaved work.';
+  return items
+    .map(i => `${i.tree} · ${i.branch} · ${i.uncommitted} files uncommitted · ${i.unpushed} commits not pushed · last writer: ${i.label}`)
+    .join('\n');
+}
+
+export function unsavedCommand(root: string, options: {json?: boolean} = {}) {
+  const items = unsavedTrees(root);
+  if (options.json) return {items};
+  return {ok: true, report: formatUnsaved(items), items};
+}

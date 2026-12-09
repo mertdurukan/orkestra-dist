@@ -8,6 +8,7 @@ import {spawn, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {limitMode, redact, type Store} from './state.mts';
 import {commitWorkspace, type CommitResult, type Open, type OpenState} from './successor.mts';
+import {pushCommittedTree, saveTrees} from './session-save.mts';
 import {STATE_HEADING} from './messages.mts';
 import {noteOpenWork, noteResults, workFile, workFolder, workView} from './work-state.mts';
 
@@ -611,7 +612,9 @@ export function performHandoff(input: {store: Store | null; taskId: string | nul
   // ADR-0440: the turn-end answer the user had not seen (a Stop handoff without a pending request).
   unseen?: string | null;
   // ADR-0473: the work folders whose work state document the chat updated; the session folder is always one.
-  works?: string[]}) {
+  works?: string[];
+  // ADR-0487: other work trees this session wrote to, and the per-tree GitHub push policy check.
+  watched?: string[]; push?: (tree: string, branch: string) => boolean}) {
   const {store, taskId, session, decision} = input;
   const key = sessionKey(session);
   const directory = handoffDirectory(input.root, input.platform, store);
@@ -624,6 +627,20 @@ export function performHandoff(input: {store: Store | null; taskId: string | nul
   const name = nextName(input.name ?? task?.title ?? '');
   const tree = input.cwd || input.workspace;
   const commit = input.commit === false ? undefined : commitWorkspace(tree, name);
+  if (!input.headless && input.commit !== false) {
+    if (commit && (commit.state === 'committed' || commit.state === 'clean') && commit.branch && input.push) {
+      pushCommittedTree(input.root, tree, commit.branch, commit.state,
+        {label: name, session, push: branch => input.push!(tree, branch)});
+    }
+    const norm = (path: string) => process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path);
+    let ownTree = norm(tree);
+    for (let dir = resolve(tree); ; dir = dirname(dir)) {
+      if (existsSync(join(dir, '.git'))) { ownTree = norm(dir); break; }
+      if (dirname(dir) === dir) break;
+    }
+    const others = (input.watched ?? []).filter(other => norm(other) !== ownTree && norm(other) !== norm(tree));
+    if (others.length) saveTrees(input.root, others, {label: name, session, push: input.push});
+  }
   const previous = previousHandoff([directory, handoffDirectory(input.root, input.platform, null)], input.transcript);
   const unseen = input.unseen?.trim() ? redact(clip(input.unseen.trim(), UNSEEN_CHARS)) : undefined;
   // ADR-0473: the open work of the block the chat wrote goes into the work state document first; the

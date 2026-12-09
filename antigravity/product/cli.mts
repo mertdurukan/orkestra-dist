@@ -23,12 +23,13 @@ import { serveSettings } from './settings-ui.mts';
 import { turkish } from './config-messages.mts';
 import { readFileSync } from 'node:fs';
 import { CATALOG_SQL, compareSchemas } from './environments.mts';
+import { unsavedCommand } from './session-save.mts';
 
 // Record commands (attempt, diagnose, claim, renew, transfer) are gone: loops, locks, receipts,
 // usage and the actual model are recorded by the platform hooks; diagnosis is `summary --field teshis`.
 const commands = ['init', 'doctor', 'settings-path', 'settings-export', 'settings-import', 'settings-set', 'settings-location', 'settings-ui', 'profile',
   'start', 'status', 'checkpoint', 'close', 'handoff', 'archive',
-  'pause', 'resume', 'cancel', 'replan', 'approve', 'summary', 'continuation', 'metrics', 'migrate', 'finding', 'gate-verdict', 'mcp', 'lean', 'connectors', 'env-check', 'credential', 'decision', 'work', 'delegate', 'tools', 'knowledge'];
+  'pause', 'resume', 'cancel', 'replan', 'approve', 'summary', 'continuation', 'metrics', 'migrate', 'finding', 'gate-verdict', 'mcp', 'lean', 'connectors', 'env-check', 'credential', 'decision', 'work', 'delegate', 'tools', 'knowledge', 'unsaved'];
 
 // One syntax line per command: `--help` returns them and a malformed call names its own line, so a
 // model never has to guess the form (25.11.2026: 42 of 58 launcher failures were guessed forms).
@@ -57,6 +58,7 @@ export const USAGE: Record<string, string> = {
   work: 'work show | work add result|open TEXT [--where PATH] | work done N [--topic FOLDER]',
   tools: 'tools [status] | tools on|off NAME... | tools default (aç|kapat|varsayılan)',
   delegate: 'delegate status [gpt|gemini] [--refresh] | delegate on|off [gpt|gemini] | delegate run --level simple|standard|moderate|complex|very-complex|critical --task TEXT [--check COMMAND] [--paths A,B] [--allow PATH] [--review | --no-review] [--provider gpt|gemini] [--continue | --thread gpt:ID|gemini:ID] [--read-only] | delegate apply RUN_ID | delegate report [--days N]',
+  unsaved: 'unsaved [--json]',
 };
 export const HELP = {
   usage: 'node cli.mts --platform ID --project ID COMMAND ...; in a package: node launcher.mjs --surface cli task --project PROJECT [--model MODEL] COMMAND ...',
@@ -94,6 +96,7 @@ async function command(argv: string[], root: string) {
     check: { type: 'string' }, paths: { type: 'string' }, allow: { type: 'string', multiple: true }, review: { type: 'boolean' }, 'no-review': { type: 'boolean' }, days: { type: 'string' },
     type: { type: 'string' }, tags: { type: 'string' }, line: { type: 'string' }, summary: { type: 'string' }, env: { type: 'string' },
     depends: { type: 'string' }, source: { type: 'string', multiple: true }, db: { type: 'string' }, schema: { type: 'string' }, folder: { type: 'string' }, hops: { type: 'string' },
+    json: { type: 'boolean' },
   } });
   const [command, subject, stage, ...extra] = positionals;
   if (values.help) return HELP;
@@ -186,6 +189,11 @@ async function command(argv: string[], root: string) {
       continue: !!values.continue, thread: values.thread, readOnly: !!values['read-only'], refresh: !!values.refresh,
       check: values.check, paths: values.paths?.split(',').map(p => p.trim()).filter(Boolean), allow: values.allow,
       review: values['no-review'] ? false : values.review ? true : undefined, days: values.days ? Number(values.days) : undefined});
+  }
+  if (command === 'unsaved') {
+    // Unsaved work across all work trees known to the write-locks DB (ADR-0487).
+    if (subject) throw new Error('excess arguments');
+    return unsavedCommand(root, {json: !!values.json});
   }
   // Environment contract (ADR-0396): the catalog query both databases answer read-only.
   if (command === 'env-check' && values.sql) {

@@ -21,7 +21,7 @@ export const DEFAULT_PORT = 47821;
 export const SERVICE = 'orkestra-hooks';
 // Events served over HTTP. Claude Code runs SessionStart only as a command hook; its background
 // command (`session-start`, ADR-0373) makes sure the server runs and forwards the event here.
-export const HTTP_EVENTS = ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'Stop', 'PreCompact'];
+export const HTTP_EVENTS = ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'Stop', 'PreCompact', 'SessionEnd'];
 // The session's CLAUDE_CODE_ENTRYPOINT; Claude Code fills it from the session's own environment.
 export const ENTRY_HEADER = 'x-orkestra-entry';
 const ENTRY_VALUE = /^[A-Za-z0-9_.-]{1,64}$/;

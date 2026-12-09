@@ -204,7 +204,13 @@ not enforced.
   (`sdk-*` entry point) starts it with `claude -n NAME -p` (on Windows the npm `.cmd` shim is
   resolved to its `.exe`; a successor that cannot start is recorded `manual`). Every handed-off
   session gives up its working-tree write lock at once. Before the document is written the hook
-  commits the working tree (`Devir öncesi otomatik commit (NAME)`; ADR-0374) and, for an interactive
+  commits the working tree (`Devir öncesi otomatik commit (NAME)`; ADR-0374), pushes it when the
+  project's GitHub push policy allows the branch, and saves any other work trees the session wrote
+  to in the same way (`session-save.mts`, ADR-0487). Claude Code's `SessionEnd` hook runs the same
+  save over the session's watched trees and cwd with empty hook output (on the default branch or
+  detached HEAD it writes a snapshot ref under `refs/heads/orkestra/oturum/…` without touching the
+  checked-out branch or working tree); `orkestra unsaved` lists every known tree and git worktree
+  with uncommitted files or unpushed commits. For an interactive
   chat, opens the successor itself: Claude Code CLI a new terminal window with `claude -n NAME`,
   the desktop app through the `orkestra-devir` mod (`platforms/claude-desktop-mod`: start_session
   from the committed branch, then archive_session self), Cursor the prompt deeplink (pre-filled,

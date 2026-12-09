@@ -140,6 +140,18 @@
           }
         ]
       }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:47821/hook/claude-code/SessionEnd",
+            "timeout": 30,
+            "onFailure": "continue"
+          }
+        ]
+      }
     ]
   }
 }

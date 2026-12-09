@@ -20,6 +20,7 @@ import {calibration, compactionPoint, handoffPoint, conversation, decideHandoff,
   sessionKey, stateBlock, successorPrompt, writeRecord, type BaseSample, type Decision, type HandoffRecord, type Launch} from './handoff.mts';
 import {launchPrompt, openSuccessor, requestFile, type Open} from './successor.mts';
 import {archiveMerged} from './branch-archive.mts';
+import {saveTrees} from './session-save.mts';
 import {awaited, SENDEN} from './awaited.mts';
 import {agentInputRefusal} from './agent-inputs.mts';
 import {agentResult, documentLines, largeDocuments, largeReadRules, MAX_BYTES, wholeRead} from './large-reads.mts';
@@ -38,7 +39,7 @@ import {delegateNote, log as logDelegate, quotaView, refreshIfStale} from './del
 import {commandKey, LONG_MS, predicted, recordDuration} from './background.mts';
 
 type Bag = Record<string, any>;
-export type Phase = 'pre'|'post'|'failed'|'prompt'|'stop'|'compact'|'start'|'other';
+export type Phase = 'pre'|'post'|'failed'|'prompt'|'stop'|'compact'|'start'|'end'|'other';
 export type HookEvent = {
   platform: string; event: string; phase: Phase; tool: 'shell'|'write'|'delete'|'mcp'|'other';
   name: string; command?: string; path?: string; args?: Bag; cwd: string; session: string;
@@ -66,7 +67,7 @@ export const HOOK_CONTEXT_CHARS = 9500;
 
 const PHASES: Record<string, Phase> = {
   PreToolUse:'pre', PostToolUse:'post', PostToolUseFailure:'failed', UserPromptSubmit:'prompt', Stop:'stop',
-  PreCompact:'compact', SessionStart:'start', preToolUse:'pre', beforeShellExecution:'pre', beforeMCPExecution:'pre',
+  PreCompact:'compact', SessionStart:'start', SessionEnd:'end', preToolUse:'pre', beforeShellExecution:'pre', beforeMCPExecution:'pre',
   postToolUse:'post', postToolUseFailure:'failed', beforeSubmitPrompt:'prompt', stop:'stop', preCompact:'compact',
   sessionStart:'start',
   // Antigravity runs PreInvocation before every model call; the first one of a turn is the prompt event.
@@ -1929,9 +1930,22 @@ function carryPrompt(root: string, session: string, record: HandoffRecord, key: 
     writeFileSync(file, JSON.stringify({...request, prompt: launchPrompt(successorPrompt(record, key, prompt))}, null, 2));
   } catch { /* the paste text in the refusal still carries the prompt */ }
 }
+// Push policy check for a tree and branch (ADR-0487): allowed only when the tree's project profile
+// sets github.actions.push='allow' and pushRefusal does not refuse the branch.
+function pushAllowedFor(root: string, tree: string, env: Bag = process.env): (branch: string) => boolean {
+  const project = findProject(root, tree, env)?.project ?? 'default';
+  let github: Bag;
+  try { github = loadProfile(root, project).policy?.github ?? {}; } catch { return () => false; }
+  if (github?.actions?.push !== 'allow') return () => false;
+  return (branch: string) => !pushRefusal(
+    {platform: 'claude-code', event: 'PreToolUse', phase: 'pre', tool: 'mcp', name: 'push', args: {branch}, cwd: tree, session: ''},
+    github,
+  );
+}
 // The successor opener (ADR-0374) with what the platform tells about the surface.
-const opener = (options: Options, state: HookState, env: Bag, cwd?: string) =>
-  ({open: options.open, entry: state.entry, model: state.answering ?? state.model, env, cwd, works: state.works});
+const opener = (root: string, options: Options, state: HookState, env: Bag, cwd?: string) =>
+  ({open: options.open, entry: state.entry, model: state.answering ?? state.model, env, cwd, works: state.works,
+    watched: state.watched, push: (tree: string, branch: string) => pushAllowedFor(root, tree, env)(branch)});
 // Turn end (and compaction): decide with the measured context.
 // Cache write price of the answering model in cache-read tokens; an unpriced model is noted for doctor.
 function priced(root: string, platform: string, state: HookState) {
@@ -1982,7 +1996,7 @@ function stopHandoff(root: string, store: Store | null, task: Bag | null, event:
     : own.length > 40 ? own : conversation(event.transcript).answers.at(-1) ?? null;
   const done = performHandoff({store, taskId: asked ? asked.task : task?.id ?? null, session: event.session, decision, workspace, transcript: event.transcript,
     name: chatTitle(event, state), headless: headless(event.platform, state.entry), launch: options.launch, root, platform: event.platform,
-    pending: asked?.prompt, state: stateBlock(event.message), unseen, ...opener(options, state, options.env ?? process.env, event.cwd)});
+    pending: asked?.prompt, state: stateBlock(event.message), unseen, ...opener(root, options, state, options.env ?? process.env, event.cwd)});
   // The user chose "burada devam" on this record: no new notice, no lock.
   if (!done.created && done.record.old_session === 'resumed') return null;
   state.handoff = done.key;
@@ -2164,7 +2178,7 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
       if (summary && !state.stay) return ask('user', working ? open!.id : null);
       const done = performHandoff({store, taskId: working ? open!.id : null, session: event.session, decision,
         workspace: found?.workspace ?? event.cwd, transcript: event.transcript, name: chatTitle(event, state), headless: headless(platform, state.entry),
-        launch: options.launch, root, platform, finished: working ? null : open, ...opener(options, state, env, event.cwd)});
+        launch: options.launch, root, platform, finished: working ? null : open, ...opener(root, options, state, env, event.cwd)});
       if (!done.created && done.record.old_session === 'resumed') {
         done.record.old_session = 'archived';
         writeRecord(done.record, done.key);
@@ -2187,7 +2201,7 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
       const finished = active?.status === 'open' ? active : null;
       const done = performHandoff({store, taskId: null, session: event.session, decision, workspace: found?.workspace ?? event.cwd,
         transcript: event.transcript, name: chatTitle(event, state), headless: headless(platform, state.entry), launch: options.launch,
-        pending: prompt, root, platform, finished, ...opener(options, state, env, event.cwd)});
+        pending: prompt, root, platform, finished, ...opener(root, options, state, env, event.cwd)});
       if (!done.created && done.record.old_session === 'resumed') return null;
       state.handoff = done.key;
       releaseLock(root, digest([platform, event.session]));
@@ -2202,7 +2216,7 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
       remaining: remainingCalls(task, values.calls_per_criterion, values.min_calls), reread: rereadOf(state, event.transcript), compaction: compactionPoint(root, platform), ...values});
     if (decision.choice !== 'handoff') return null;
     const done = performHandoff({store, taskId: task.id, session: event.session, decision, workspace: found!.workspace,
-      transcript: event.transcript, name: chatTitle(event, state), headless: false, pending: prompt, root, platform, ...opener(options, state, env, event.cwd)});
+      transcript: event.transcript, name: chatTitle(event, state), headless: false, pending: prompt, root, platform, ...opener(root, options, state, env, event.cwd)});
     if (!done.created && done.record.old_session === 'resumed') return null;
     state.handoff = done.key;
     releaseLock(root, digest([platform, event.session]));
@@ -2932,9 +2946,21 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
   const wound = event.phase === 'stop' && state.wrap !== undefined;
   const wrapped = state.wrap;
   if (event.phase === 'stop') state.wrap = undefined;
+  if (event.phase === 'end') {
+    // ADR-0487: save every work tree this session touched (plus cwd) at SessionEnd; empty output.
+    const released = releaseLock(root, holder);
+    if (released.length) state.watched = [...new Set([...(state.watched ?? []), ...released])].slice(-50);
+    state.locked = undefined;
+    const cwdTree = event.cwd ? workTree(event.cwd) : null;
+    const trees = [...(state.watched ?? []), ...(cwdTree ? [cwdTree] : [])];
+    const label = chatTitle(event, state) ?? (PLATFORMS[platform] ?? platform) + ' ' + event.session.slice(0, 8);
+    saveTrees(root, trees, {label, session: event.session, push: (tree, branch) => pushAllowedFor(root, tree, env)(branch)});
+    save();
+    return {};
+  }
   if (event.phase === 'stop') {
     const released = releaseLock(root, holder);
-    if (released.length) state.watched = [...new Set([...(state.watched ?? []), ...released])].slice(-10);
+    if (released.length) state.watched = [...new Set([...(state.watched ?? []), ...released])].slice(-50);
     state.locked = undefined;
   } else if (state.locked) {
     renewLocks(root, holder, now, event.phase === 'pre' && event.tool === 'shell' ? LOCK_INFLIGHT_MS : LOCK_TTL_MS);
