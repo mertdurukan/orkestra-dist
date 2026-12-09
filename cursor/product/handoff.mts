@@ -211,7 +211,10 @@ const clip = (text: string, max: number) => text.length > max ? text.slice(0, ma
 const textOf = (content: unknown): string => typeof content === 'string' ? content
   : Array.isArray(content) ? content.filter((part: Bag) => part?.type === 'text' && typeof part.text === 'string').map((part: Bag) => part.text).join('\n') : '';
 const clean = (text: string) => text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim();
-const AUTOMATED = /^<(?:task-notification|agent-message)\b/;
+// A message the platform sends without the user: a background task's notification, a subagent's message, another
+// session's message (`Another Claude session sent a message:` then the tag; K-5: 24 since 01.12.2026, one handed
+// off as the "pending user request"), the side sessions' and CI monitor's events.
+export const AUTOMATED = /^(?:<(?:task-notification|agent-message|side-sessions-event|ci-monitor-event)\b|[^\n<]{0,80}\bsent a message:\s*<cross-session-message\b)/;
 // User requests verbatim (the goal, constraints and decisions live there) and the last answers.
 // An answer is the last text of a turn (ADR-0440): a mid-turn line ("Now I write the README") took one of
 // the two answer slots in the live chain while the answer the user was owed was cut.
@@ -360,7 +363,8 @@ export function keepRequests(users: string[], budget = REQUEST_CHARS): [number, 
 // live 01.12.2026); when it asks them something the successor waits, it does not start over.
 const ASKS = /\*\*(?:Senden|Your part):\*\*/;
 function firstMove(prompt: string | undefined, unseen: string | null, state: string | null | undefined) {
-  if (prompt) return 'Answer the pending request; earlier requests are context.';
+  if (prompt) return AUTOMATED.test(clean(prompt)) ? 'Take in the pending message and go on with the open work; earlier requests are context.'
+    : 'Answer the pending request; earlier requests are context.';
   if (unseen) return 'The last answer of the previous chat (below) was cleared from the screen right after it was written; the user has not read it.'
     + ' Begin your reply with that answer verbatim, whole and unchanged, under one line saying it is the previous chat\'s last answer. Then: '
     + (ASKS.test(unseen) ? 'it asks the user (its **Senden:** / **Your part:** block): wait for those answers, and do nothing else.'
@@ -447,7 +451,9 @@ export function handoffDocument(input: {task: Bag | null; archive: string; trans
   const unseen = input.unseen?.trim() || null;
   const folder = input.tree || input.workspace;
   const files = changed(folder, task?.base_commit);
-  const pending = input.prompt ? ['', '## Pending user request', clip(input.prompt, 4000)] : [];
+  // K-5: a message the user did not write may hand off too; it is named as such, not as the user's request.
+  const pending = input.prompt ? ['', AUTOMATED.test(clean(input.prompt)) ? '## Pending message (not from the user; the user may be away)' : '## Pending user request',
+    clip(input.prompt, 4000)] : [];
   const commit = input.commit?.state === 'committed' ? [`- handoff commit: ${input.commit.head} (${input.commit.branch ?? 'no branch'})`]
     : input.commit?.state === 'failed' ? ['- handoff commit failed: ' + input.commit.error] : [];
   const git = where(folder);

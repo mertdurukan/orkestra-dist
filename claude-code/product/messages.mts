@@ -17,6 +17,8 @@ export const MESSAGES: Record<string, Record<string, Text>> = {
     // ADR-0471: `devir kapalı` / `devir açık`; shown to the user only (the prompt is refused before any model call).
     handoff_held: () => 'Bu sohbette otomatik devir kapatıldı. Bağlam dolunca platformun kendi sıkıştırması devreye girer. Yeniden açmak için "devir açık" yaz.',
     handoff_released: () => 'Bu sohbette otomatik devir yeniden açık.',
+    // K-5: the handoff prompt came after an earlier message of the cleared chat brought the document; shown to the user only.
+    handoff_taken: () => 'Devir belgesi bu sohbete önceki mesajla eklendi; sohbet onunla sürüyor.',
     // arg: JSON {name, context, prompt}; shown to the user only (no model call reads it).
     // opened/prefilled/requested: the successor was opened by the hook (ADR-0374); manual: the paste text.
     handed_off: arg => { const c = JSON.parse(arg); const k = Math.round(c.context / 1000) + 'k token';
@@ -40,6 +42,7 @@ export const MESSAGES: Record<string, Record<string, Text>> = {
   en: {
     handoff_held: () => 'Automatic handoff is off in this chat. When the context fills, the platform compacts it. Type "handoff on" to turn it back on.',
     handoff_released: () => 'Automatic handoff is on again in this chat.',
+    handoff_taken: () => 'The handoff document came with an earlier message of this chat; the chat goes on with it.',
     deletion: () => 'Deletion guard: mass or irreversible deletion blocked; the user runs such a command personally if needed.',
     analysis: () => 'Write lock: stage 1 (analysis); writes and commits come after plan approval ("approve", "onay", "yap", "devam").',
     diagnosis_rule: () => 'Root cause first: a fault was reported in this turn. Evidence means a reproduction, a measurement, a log record or an experiment that could refute the hypothesis. The answer gives the root cause with that evidence, or else the open hypothesis and the data needed. Check the fix with a command; a bug fix comes with a test that fails on the old code and passes on the new one.',
@@ -133,7 +136,7 @@ export const MESSAGES: Record<string, Record<string, Text>> = {
   },
 };
 // Prompt refusals and notices the user reads; the model never sees them (ADR-0367, ADR-0377).
-export const USER_FACING = new Set(['handed_off', 'handoff_held', 'handoff_released','topic_taken', 'topic_similar', 'topic_overlap', 'approval_ask']);
+export const USER_FACING = new Set(['handed_off', 'handoff_held', 'handoff_released', 'handoff_taken','topic_taken', 'topic_similar', 'topic_overlap', 'approval_ask']);
 export function message(language: unknown, key: string, arg = '') {
   const user = typeof language === 'string' && Object.hasOwn(MESSAGES, language) ? language : 'tr';
   return MESSAGES[USER_FACING.has(key) ? user : 'en'][key](arg);

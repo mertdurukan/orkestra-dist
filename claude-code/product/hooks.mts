@@ -6,7 +6,7 @@
 // the model never calls a record command. A passing gate adds no text to the model's context.
 // Every refusal is `deny` with a reason on all three platforms; approval comes from the user's own
 // words in that turn, never from a platform `ask` dialog (not enforced by every platform).
-import {closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync} from 'node:fs';
+import {closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync} from 'node:fs';
 import {basename, dirname, extname, isAbsolute, join, relative, resolve} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {homedir, tmpdir} from 'node:os';
@@ -16,9 +16,9 @@ import yaml from './vendor/yaml/dist/index.js';
 import {approvalWord, digest, homeRoot, identifier, limitMode, present, readText, redact, rootPath, writeText, LOCATION_FILE, PLATFORMS, Store, transaction, UNKNOWN_MODEL} from './state.mts';
 import {branchMatches, findProject, loadProfile} from './policy.mts';
 export {findProject};
-import {calibration, compactionPoint, handoffPoint, conversation, decideHandoff, decisionWindow, noteCompactions, handoffDirectory, handoffDocument, MARKER, noteBase, successorKey, performHandoff, readRecord, remainingCalls,
+import {AUTOMATED, calibration, compactionPoint, handoffPoint, conversation, decideHandoff, decisionWindow, noteCompactions, handoffDirectory, handoffDocument, MARKER, noteBase, successorKey, performHandoff, readRecord, remainingCalls,
   sessionKey, stateBlock, successorPrompt, writeRecord, type BaseSample, type Decision, type HandoffRecord, type Launch} from './handoff.mts';
-import {launchPrompt, openSuccessor, requestFile, type Open} from './successor.mts';
+import {desktopRequests, launchPrompt, openSuccessor, requestFile, type Open} from './successor.mts';
 import {sweepInBackground} from './branch-archive.mts';
 import {saveTrees} from './session-save.mts';
 import {awaited, SENDEN} from './awaited.mts';
@@ -1930,6 +1930,27 @@ function carryPrompt(root: string, session: string, record: HandoffRecord, key: 
     writeFileSync(file, JSON.stringify({...request, prompt: launchPrompt(successorPrompt(record, key, prompt))}, null, 2));
   } catch { /* the paste text in the refusal still carries the prompt */ }
 }
+// K-5: the desktop mod clears a handed-off chat and submits the handoff prompt (ADR-0429), but a message queued
+// before it (another session's, a notification) runs first: live 09.12.2026 a cleared chat worked 11.7 minutes
+// without the document, to 210k, and handed off again at once when the prompt came (11 of 237 handoffs since
+// 02.12.2026). The mod writes the cleared chat's new session id to the request's `.taken.json`; the first prompt
+// of that session takes the document, whatever sent it. Only requests written in the last day are read.
+const CLEARED_AGE = 86400000;
+function clearedHandoff(root: string, session: string, now: number): {key: string; directory: string} | null {
+  const folder = desktopRequests(root);
+  if (!existsSync(folder)) return null;
+  for (const name of readdirSync(folder)) {
+    if (!name.endsWith('.taken.json')) continue;
+    const file = join(folder, name);
+    try {
+      if (now - statSync(file).mtimeMs > CLEARED_AGE) continue;
+      const taken = JSON.parse(readFileSync(file, 'utf8'));
+      if (taken?.cleared_session === session && typeof taken.key === 'string')
+        return {key: taken.key, directory: typeof taken.record === 'string' ? dirname(taken.record) : ''};
+    } catch (error) { console.error('orkestra handoff request ' + file + ': ' + (error instanceof Error ? error.message : String(error))); }
+  }
+  return null;
+}
 // Push policy check for a tree and branch (ADR-0487): allowed only when the tree's project profile
 // sets github.actions.push='allow' and pushRefusal does not refuse the branch.
 function pushAllowedFor(root: string, tree: string, env: Bag = process.env): (branch: string) => boolean {
@@ -2113,7 +2134,8 @@ const recordDirectories = (root: string, platform: string, store: Store | null) 
 function promptHandoff(platform: string, root: string, env: Bag, event: HookEvent, state: HookState, now: number, options: Options): Outcome | null {
   const found = findProject(root, event.cwd, env);
   const stored = !!found && existsSync(join(root, 'state', platform, found.project, 'task-v1.sqlite3'));
-  if (!stored && !state.handoff && !state.context && !successorKey(event.prompt) && !MANUAL.test(event.prompt ?? '')) return null;
+  const cleared = platform === 'claude-code' && !state.context && !state.successorOf ? clearedHandoff(root, event.session, now) : null;
+  if (!stored && !state.handoff && !state.context && !cleared && !successorKey(event.prompt) && !MANUAL.test(event.prompt ?? '')) return null;
   const prompt = event.prompt ?? '';
   const store = stored ? new Store(root, platform, found!.project) : null;
   const directories = recordDirectories(root, platform, store);
@@ -2152,11 +2174,14 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
       return {block: true, reason: message(language(store?.active()?.id ?? ''), state.stay ? 'handoff_held' : 'handoff_released')};
     }
     const marker = successorKey(prompt);
-    if (marker && marker !== sessionKey(event.session)) {
-      const record = readRecord(directories, marker);
+    // K-5: the handoff prompt after an earlier prompt of this chat brought the document: nothing more to read.
+    if (marker && marker === state.successorOf) return {block: true, reason: message(language(''), 'handoff_taken')};
+    const key = marker && marker !== sessionKey(event.session) ? marker : cleared?.key;
+    if (key) {
+      const record = readRecord(cleared?.key === key && cleared.directory ? [...directories, cleared.directory] : directories, key);
       if (record && existsSync(record.document)) {
-        if (!record.successor) { record.successor = sessionKey(event.session); writeRecord(record, marker); }
-        state.successorOf = marker;
+        if (!record.successor) { record.successor = sessionKey(event.session); writeRecord(record, key); }
+        state.successorOf = key;
         state.successorDocument = record.document;
         // ADR-0440: the answer the clear removed reaches the user through the successor's first reply;
         // a systemMessage notice is folded shut on the desktop (live 01.12.2026).
@@ -2187,10 +2212,12 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
       releaseLock(root, digest([platform, event.session]));
       return {block: true, reason: handedOff(language(working ? open!.id : ''), done.record, done.record.prompt)};
     }
-    // A prompt the user did not write (a background task's notification, another session's message)
-    // hands off nothing: the desktop app refuses a session start in such a turn (live 27.11.2026) and the
-    // refused prompt's result was lost. The user's next prompt hands off with the same rule.
-    if (!state.context || automated(prompt) || state.stay) return null;
+    // K-5: a prompt the user did not write (a background task's notification, another session's message) hands
+    // off by the same rule: an agentic run goes on without the user. Skipping it let 68 such turns since
+    // 01.12.2026 run at 200k+ (375 calls, 80.4M tokens read; ~15M from a 40k successor) and a chat idle for 2h
+    // compact at 201k. The start the desktop app refused in such a turn (27.11.2026) is gone: the handoff clears
+    // the chat in place (ADR-0429), and the pending message goes to the successor named as not the user's.
+    if (!state.context || state.stay) return null;
     const active = store?.active() ?? null;
     const values = calibration(store, root, platform);
     if (!active || remainingCalls(active, values.calls_per_criterion) === 0) {
@@ -2465,15 +2492,21 @@ export function transcriptUsage(path: string, offset: number, seen: string[]) {
   let tokens = 0, context: number | null = null, model: string | null = null, ttl: number | null = null;
   // The first call in the lines read: a successor's base and cached prefix (ADR-0420).
   let first: BaseSample | null = null;
-  // Context before each automatic compaction (`compact_boundary`), also mid-turn ones.
+  // Context before each automatic compaction (`compact_boundary`) that came after a call of its turn: the
+  // context grew into the platform's threshold. One before the turn's first call is not that threshold (K-5):
+  // a chat idle for 2h compacted at 201,331 when a notification came, a fork at 278,347 on its first prompt,
+  // a chat that ended a turn at 272,670 at the next prompt. Lines are read from a turn's start (Stop's offset).
   const compacted: number[] = [];
+  let calls = 0;
   const ids = new Set(seen);
   for (const line of read.lines) {
     if (!line.trim()) continue;
     let entry: Bag;
     try { entry = JSON.parse(line); } catch { continue; }
+    if (entry?.type === 'user' && !(Array.isArray(entry.message?.content) && entry.message.content.some((part: Bag) => part?.type === 'tool_result'))) calls = 0;
     if (entry?.type === 'system' && entry.subtype === 'compact_boundary' && entry.compactMetadata?.trigger === 'auto'
-      && Number.isSafeInteger(entry.compactMetadata.preTokens)) compacted.push(entry.compactMetadata.preTokens);
+      && Number.isSafeInteger(entry.compactMetadata.preTokens) && calls > 0) compacted.push(entry.compactMetadata.preTokens);
+    if (entry?.type === 'assistant' && entry.message?.usage) calls++;
     const usage = entry?.message?.usage;
     if (entry?.type !== 'assistant' || !usage || typeof usage !== 'object') continue;
     const id = String(entry.message.id ?? entry.uuid ?? '');
@@ -2597,10 +2630,9 @@ function readState(file: string): HookState {
 // session wrote): they open a turn but carry no user decision.
 // Claude Code puts <system-reminder> blocks (worktree path, linked sessions) before the user's words and
 // may wrap a notification in one (ADR-0466).
-const AUTOMATED_PROMPT = /^(?:<system-reminder>\s*)?<(?:task-notification|agent-message)\b/;
 const REMINDERS = /^(?:\s*<system-reminder>[\s\S]*?<\/system-reminder>)+\s*/;
 const userWords = (prompt: string) => prompt.trim().replace(REMINDERS, '');
-const automated = (prompt: string) => AUTOMATED_PROMPT.test(prompt.trim()) || AUTOMATED_PROMPT.test(userWords(prompt));
+const automated = (prompt: string) => AUTOMATED.test(prompt.trim().replace(/^<system-reminder>\s*(?=<)/, '')) || AUTOMATED.test(userWords(prompt));
 // A new user turn: recompute what the user's words allow in this turn. An automated message keeps the
 // last user prompt (the turn-end commit message, the scope quote: ADR-0466).
 function turn(state: HookState, prompt: string, now: number) {
