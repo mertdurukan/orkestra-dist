@@ -57,7 +57,7 @@ export const USAGE: Record<string, string> = {
   knowledge: 'knowledge scan [FOLDER] | knowledge add PATH --type decision|finding|document|script --tags A,B --line TEXT --summary TEXT [--env test|prod|none] [--depends R-N,K-N] [--source PATH ...] [--db NAME --schema FILE] | knowledge fresh [FOLDER] [--schema FILE] | knowledge find TOPIC[,TOPIC] [--folder FOLDER] [--hops N] | knowledge pairs',
   work: 'work show | work add result|open TEXT [--where PATH] | work done N [--topic FOLDER]',
   tools: 'tools [status] | tools on|off NAME... | tools default (aç|kapat|varsayılan)',
-  delegate: 'delegate status [gpt|gemini] [--refresh] | delegate on|off [gpt|gemini] | delegate run --level simple|standard|moderate|complex|very-complex|critical --task TEXT [--check COMMAND] [--paths A,B] [--allow PATH] [--review | --no-review] [--provider gpt|gemini] [--continue | --thread gpt:ID|gemini:ID] [--read-only] | delegate apply RUN_ID | delegate report [--days N]',
+  delegate: 'delegate status [gpt|gemini|cursor] [--refresh] | delegate on|off [gpt|gemini|cursor] | delegate run --level simple|standard|moderate|complex|very-complex|critical --task TEXT [--check COMMAND] [--paths A,B] [--allow PATH] [--review | --no-review] [--provider gpt|gemini|cursor] [--continue | --thread gpt:ID|gemini:ID|cursor:ID] [--read-only] | delegate apply RUN_ID | delegate report [--days N]',
   unsaved: 'unsaved [--json]',
 };
 export const HELP = {
@@ -184,7 +184,7 @@ async function command(argv: string[], root: string) {
     return toolsCommand(root, claudeDir, subject, [stage, ...extra].filter((name): name is string => !!name));
   }
   if (command === 'delegate') {
-    // External subagents (ADR-0474): GPT and Gemini CLIs while their quota lasts, then Claude.
+    // External subagents (ADR-0474): GPT, Gemini and Cursor CLIs while their quota lasts, then Claude.
     return delegateCommand(root, process.cwd(), subject, stage, {level: values.level, task: values.task, provider: values.provider,
       continue: !!values.continue, thread: values.thread, readOnly: !!values['read-only'], refresh: !!values.refresh,
       check: values.check, paths: values.paths?.split(',').map(p => p.trim()).filter(Boolean), allow: values.allow,

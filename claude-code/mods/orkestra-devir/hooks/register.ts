@@ -604,7 +604,7 @@ const fiveHour = (limits: { kind: string; percentUsed: number }[] | undefined) =
 // External subagents (ADR-0474): the switched-on providers in the orkestra delegate file, which the
 // orkestra CLI writes (switches, quota pauses, quota windows read at most every 10 minutes). A pause whose
 // time has passed shows as active: the CLI clears it at its next look.
-const NAMES: Record<string, string> = { gpt: 'GPT', gemini: 'Gemini' }
+const NAMES: Record<string, string> = { gpt: 'GPT', gemini: 'Gemini', cursor: 'Cursor' }
 // Pale tints, readable on a light and a dark theme.
 const OUTSIDE_TINT = { working: '#8fc79a', stopped: '#e0a872' }
 async function outside($: any): Promise<Outside[]> {

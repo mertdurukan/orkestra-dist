@@ -602,6 +602,10 @@ function guarded(root: string) {
   try { paths.push(join(homeRoot(), LOCATION_FILE)); } catch { /* no home folder: no pointer */ }
   return paths;
 }
+// An external subagent's worktree (ADR-0496) lies under the state folder but is a copy of the user's work,
+// not task state: Orkestra's own hooks run inside a Cursor subagent and refused every write there (live
+// 11.12.2026). Its patch still passes the delegate gate before it lands.
+const delegateWork = (root: string, target: string) => within(join(root, 'state', 'delegate', 'work'), target);
 const SHELL_WRITE = /(?:^|[^<>=!-])>{1,2}(?!=)|\b(?:set-content|add-content|out-file|new-item|copy-item|move-item|remove-item|rename-item|tee|sed\s+-i|cp|mv|copy|move|del|rm|echo)\b/i;
 // A shell write into the configuration or task state: a placed target there, or a write that cannot be
 // placed on a line that names those files. Reading them (`cat orchestrator.yaml; echo ---`) is no write;
@@ -617,7 +621,7 @@ function configWrite(command: string, cwd: string, root: string | undefined) {
   const candidate = shellTargets(command, cwd);
   if (!candidate) return false;
   const paths = guarded(root);
-  const hits = (target: string) => paths.some(path => within(path, target))
+  const hits = (target: string) => paths.some(path => within(path, target)) && !delegateWork(root, target)
     || /^(?:orchestrator|device)\.yaml$/i.test(basename(target)) && !scratch(target);
   if (candidate.targets.some(hits)) return true;
   const {runs, code} = invoked(command);
@@ -633,7 +637,7 @@ function configWrite(command: string, cwd: string, root: string | undefined) {
     path = drivePath(path.replace(/^~(?=[\\/]|$)/, () => homedir()));
     if (!isAbsolute(path) && directory === null) return CONFIG_FILE.test(path) || named;
     const target = resolve(directory ?? cwd, path);
-    return hits(target) || CONFIG_FILE.test(path) && !scratch(target);
+    return hits(target) || CONFIG_FILE.test(path) && !scratch(target) && !delegateWork(root, target);
   });
 }
 // Literal assignments on a command line, shell (`W=/x`, `export W="x"`), PowerShell (`$f = "x"`) and
@@ -1865,6 +1869,7 @@ function decide(event: HookEvent, context: Context): Outcome {
   }
   if (context.root && (event.tool === 'write' || event.tool === 'delete') && event.path
       && guarded(context.root).some(path => within(path, resolve(event.cwd, event.path!)))
+      && !delegateWork(context.root, resolve(event.cwd, event.path))
       // The decision ledger (ADR-0448) is the user's editable record, neither configuration nor task state.
       && !(event.tool === 'write' && within(join(context.root, 'state', 'memory'), resolve(event.cwd, event.path))))
     return deny('config');

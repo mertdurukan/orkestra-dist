@@ -1,8 +1,8 @@
 // External subagents (ADR-0474): the orchestrating chat hands a self-contained piece of work to the GPT
-// (Codex CLI) or Gemini (Antigravity CLI) subscription while its quota lasts, and to a Claude subagent
+// (Codex CLI), Gemini (Antigravity CLI) or Cursor (Cursor Agent CLI, ADR-0496) subscription while its quota lasts, and to a Claude subagent
 // when none is left. The work's level picks the model on every side (TIERS, the user's table of
 // 05.12.2026). A provider whose quota runs out pauses itself until its window resets; the user's own
-// switch (`orkestra delegate on|off [gpt|gemini]`) is kept apart from that pause. Every attempt is
+// switch (`orkestra delegate on|off [gpt|gemini|cursor]`) is kept apart from that pause. Every attempt is
 // written to `state/delegate/log.ndjson`.
 import {spawn, spawnSync} from 'node:child_process';
 import {closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, appendFileSync} from 'node:fs';
@@ -13,21 +13,23 @@ import {atomicWrite} from './lean.mts';
 import {noteResults, workView} from './work-state.mts';
 import {apply, childEnv, cleanup, collect, gate, isolate, keep, runCheck, type Check, type Isolation} from './delegate-isolate.mts';
 
-export const PROVIDERS = ['gpt', 'gemini'] as const;
+export const PROVIDERS = ['gpt', 'gemini', 'cursor'] as const;
 export type Provider = typeof PROVIDERS[number];
 export const LEVELS = ['simple', 'standard', 'moderate', 'complex', 'very-complex', 'critical'] as const;
 export type Level = typeof LEVELS[number];
-type Tier = {claude: {model: string; effort: string}; gpt: {model: string; effort: string}; gemini: {model: string}};
-// Basit, standart, orta, karmaşık, çok karmaşık, kritik mimari ve denetim.
+type Tier = {claude: {model: string; effort: string}; gpt: {model: string; effort: string}; gemini: {model: string}; cursor: {model: string}};
+// Basit, standart, orta, karmaşık, çok karmaşık, kritik mimari ve denetim. Cursor (11.12.2026, kullanıcının
+// seçimi): Gemini tarafının modelleri; Cursor'da bunlar planın kotasından değil, API fiyatından düşer.
 export const TIERS: Record<Level, Tier> = {
-  simple: {claude: {model: 'haiku', effort: 'medium'}, gpt: {model: 'gpt-6.1-terra', effort: 'low'}, gemini: {model: 'gemini-4-hydrogen-low'}},
-  standard: {claude: {model: 'sonnet', effort: 'medium'}, gpt: {model: 'gpt-6.1-terra', effort: 'medium'}, gemini: {model: 'gemini-4-hydrogen-medium'}},
-  moderate: {claude: {model: 'sonnet', effort: 'high'}, gpt: {model: 'gpt-6.2-sol', effort: 'low'}, gemini: {model: 'gemini-4-neon-low'}},
-  complex: {claude: {model: 'opus', effort: 'medium'}, gpt: {model: 'gpt-6.2-sol', effort: 'medium'}, gemini: {model: 'gemini-4-neon-medium'}},
-  'very-complex': {claude: {model: 'opus', effort: 'high'}, gpt: {model: 'gpt-6.2-sol', effort: 'high'}, gemini: {model: 'gemini-4-neon-high'}},
-  critical: {claude: {model: 'opus', effort: 'max'}, gpt: {model: 'gpt-6.2-astra', effort: 'xhigh'}, gemini: {model: 'gemini-4-neon-xhigh'}},
+  simple: {claude: {model: 'haiku', effort: 'medium'}, gpt: {model: 'gpt-6.1-terra', effort: 'low'}, gemini: {model: 'gemini-4-hydrogen-low'}, cursor: {model: 'gemini-4-hydrogen-low'}},
+  standard: {claude: {model: 'sonnet', effort: 'medium'}, gpt: {model: 'gpt-6.1-terra', effort: 'medium'}, gemini: {model: 'gemini-4-hydrogen-medium'}, cursor: {model: 'gemini-4-hydrogen-medium'}},
+  moderate: {claude: {model: 'sonnet', effort: 'high'}, gpt: {model: 'gpt-6.2-sol', effort: 'low'}, gemini: {model: 'gemini-4-neon-low'}, cursor: {model: 'gemini-4-neon-low'}},
+  complex: {claude: {model: 'opus', effort: 'medium'}, gpt: {model: 'gpt-6.2-sol', effort: 'medium'}, gemini: {model: 'gemini-4-neon-medium'}, cursor: {model: 'gemini-4-neon-medium'}},
+  'very-complex': {claude: {model: 'opus', effort: 'high'}, gpt: {model: 'gpt-6.2-sol', effort: 'high'}, gemini: {model: 'gemini-4-neon-high'}, cursor: {model: 'gemini-4-neon-high'}},
+  critical: {claude: {model: 'opus', effort: 'max'}, gpt: {model: 'gpt-6.2-astra', effort: 'xhigh'}, gemini: {model: 'gemini-4-neon-xhigh'}, cursor: {model: 'gemini-4-neon-xhigh'}},
 };
-export const LABEL: Record<Provider, string> = {gpt: 'GPT', gemini: 'Gemini'};
+export const LABEL: Record<Provider, string> = {gpt: 'GPT', gemini: 'Gemini', cursor: 'Cursor'};
+export const CLI_NAME: Record<Provider, string> = {gpt: 'codex', gemini: 'agy', cursor: 'cursor-agent'};
 
 export type Window = {used: number; resets: string | null};
 export type Limits = {five_hour?: Window; weekly?: Window; at: string};
@@ -177,10 +179,20 @@ function onPath(name: string) {
   const result = spawnSync(process.platform === 'win32' ? 'where' : 'which', [name], {encoding: 'utf8', windowsHide: true});
   return result.status === 0;
 }
-export const binary = (provider: Provider) => provider === 'gpt' ? codexBinary() : agyBinary();
+// Cursor: ORKESTRA_CURSOR, else its installer's PowerShell launcher on Windows (a .cmd cannot be spawned
+// without a shell), else `cursor-agent` on PATH.
+export function cursorBinary(): string | null {
+  if (process.env.ORKESTRA_CURSOR) return process.env.ORKESTRA_CURSOR;
+  const ps1 = process.platform === 'win32' && process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'cursor-agent', 'cursor-agent.ps1') : null;
+  if (ps1 && existsSync(ps1)) return ps1;
+  return onPath('cursor-agent') ? 'cursor-agent' : null;
+}
+export const binary = (provider: Provider) => provider === 'gpt' ? codexBinary() : provider === 'gemini' ? agyBinary() : cursorBinary();
 
 export function readLimits(provider: Provider, now = Date.now()): Limits | null {
   if (provider === 'gpt') return codexLimits(codexHome(), now);
+  // Cursor publishes no quota figures to read; a refusal pauses it (QUOTA).
+  if (provider === 'cursor') return null;
   const agy = agyBinary();
   if (!agy) return null;
   const result = spawnSync(agy, ['usage'], {encoding: 'utf8', timeout: 30_000, windowsHide: true, env: childEnv('gemini')});
@@ -331,15 +343,34 @@ export function parseAgy(stdout: string) {
     error: ok ? '' : String(result.error ?? result.message ?? result.status ?? 'failed')};
 }
 
+// Cursor Agent: print mode, JSON out, prompt by stdin; `--resume ID` for `--continue`. A writing run may run
+// commands (`--force`); a read-only one starts in ask mode, which edits nothing.
+export function cursorArgs(model: string, readOnly: boolean, thread: string | null, cwd: string) {
+  return ['-p', '--output-format', 'json', '--trust', '--model', model, '--workspace', cwd, ...(readOnly ? ['--mode', 'ask'] : ['--force']), ...(thread ? ['--resume', thread] : [])];
+}
+export function parseCursor(stdout: string) {
+  const line = stdout.split('\n').map(l => l.trim()).filter(l => l.startsWith('{')).pop();
+  let result: any = null;
+  try { result = line ? JSON.parse(line) : null; } catch { result = null; }
+  if (!result) return {thread: null, answer: '', usage: null, error: 'no JSON result'};
+  const ok = result.subtype === 'success' && !result.is_error;
+  return {thread: result.session_id ?? null, answer: ok ? String(result.result ?? '') : '', usage: result.usage ?? null,
+    error: ok ? '' : String(result.result ?? result.error ?? result.subtype ?? 'failed')};
+}
+// The launcher is a PowerShell script on Windows.
+const cursorCommand = (command: string, args: string[]): [string, string[]] => /\.ps1$/i.test(command)
+  ? ['powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', command, ...args]] : [command, args];
+
 async function attempt(provider: Provider, level: Level, prompt: string, cwd: string, readOnly: boolean, thread: string | null, timeout: number): Promise<Attempt> {
   const command = binary(provider);
   const t0 = Date.now();
-  if (!command) return {ok: false, answer: '', error: (provider === 'gpt' ? 'codex' : 'agy') + ' CLI not found', thread: null, usage: null, seconds: 0};
+  if (!command) return {ok: false, answer: '', error: CLI_NAME[provider] + ' CLI not found', thread: null, usage: null, seconds: 0};
   const tier = TIERS[level];
   const ran = provider === 'gpt'
     ? await runProcess(command, codexArgs(tier.gpt.model, tier.gpt.effort, readOnly, thread), prompt, cwd, timeout, childEnv('gpt'))
-    : await runProcess(command, agyArgs(tier.gemini.model, readOnly, thread, prompt, timeout), '', cwd, timeout + 10_000, childEnv('gemini'));
-  const parsed = provider === 'gpt' ? parseCodex(ran.stdout) : parseAgy(ran.stdout);
+    : provider === 'gemini' ? await runProcess(command, agyArgs(tier.gemini.model, readOnly, thread, prompt, timeout), '', cwd, timeout + 10_000, childEnv('gemini'))
+    : await runProcess(...cursorCommand(command, cursorArgs(tier.cursor.model, readOnly, thread, cwd)), prompt, cwd, timeout, childEnv('cursor'));
+  const parsed = provider === 'gpt' ? parseCodex(ran.stdout) : provider === 'gemini' ? parseAgy(ran.stdout) : parseCursor(ran.stdout);
   const failed = ran.error || ran.code !== 0 || parsed.error || !parsed.answer;
   const error = failed ? [ran.error, parsed.error, ran.code !== 0 ? 'exit ' + ran.code : '', ran.stderr.trim().slice(-1500)].filter(Boolean).join('\n') || 'no answer' : '';
   return {ok: !failed, answer: parsed.answer, error, thread: parsed.thread, usage: parsed.usage, seconds: Math.round((Date.now() - t0) / 100) / 10};
@@ -374,10 +405,10 @@ export async function runDelegate(root: string, cwd: string, options: RunOptions
   const level = options.level as Level;
   if (!LEVELS.includes(level)) throw new Error('--level ' + LEVELS.join('|'));
   if (!options.task?.trim()) throw new Error('--task TEXT required');
-  if (options.provider && !PROVIDERS.includes(options.provider as Provider)) throw new Error('--provider gpt|gemini');
+  if (options.provider && !PROVIDERS.includes(options.provider as Provider)) throw new Error('--provider ' + PROVIDERS.join('|'));
   // `--thread PROVIDER:ID` from an earlier result continues that conversation, on its own provider.
-  const named = options.thread ? /^(gpt|gemini):(.+)$/.exec(options.thread) : null;
-  if (options.thread && !named) throw new Error('--thread gpt:ID|gemini:ID');
+  const named = options.thread ? /^(gpt|gemini|cursor):(.+)$/.exec(options.thread) : null;
+  if (options.thread && !named) throw new Error('--thread gpt:ID|gemini:ID|cursor:ID');
   const now = options.now ?? Date.now, call = options.attempt ?? attempt, workspace = resolve(cwd), readOnly = !!options.readOnly;
   let state = readState(root);
   // Figures older than STALE_MS are read again before the choice.
@@ -402,7 +433,7 @@ export async function runDelegate(root: string, cwd: string, options: RunOptions
       const known = options.continue ? state.threads[workspace]?.[provider] : undefined;
       const thread = named ? (named[1] === provider ? named[2] : null) : known && now() - Date.parse(known.at) < THREAD_MS ? known.id : null;
       const result = await call(provider, level, prompt, workdir, readOnly, thread, options.timeout ?? TIMEOUT_MS);
-      const model = provider === 'gpt' ? TIERS[level].gpt.model + ' ' + TIERS[level].gpt.effort : TIERS[level].gemini.model;
+      const model = provider === 'gpt' ? TIERS[level].gpt.model + ' ' + TIERS[level].gpt.effort : TIERS[level][provider].model;
       log(root, {event: 'run', id, provider, model, level, ok: result.ok, seconds: result.seconds, usage: result.usage, thread: result.thread, continued: !!thread,
         ...(result.ok ? {} : {error: result.error.slice(0, 1500)})}, now());
       if (!result.ok) {
@@ -570,7 +601,7 @@ function view(state: DelegateState, now: number) {
   })).map(row => ({...row, ...(row.limits ? {age_minutes: Math.round((now - Date.parse(row.limits.at)) / 60000)} : {})}));
 }
 
-export const USAGE = 'delegate status [--refresh] | delegate on|off [gpt|gemini] | delegate run --level LEVEL --task TEXT [--check COMMAND] [--paths A,B] [--allow PATH] [--review | --no-review] [--provider gpt|gemini] [--continue | --thread gpt:ID|gemini:ID] [--read-only] | delegate apply RUN_ID | delegate report [--days N]';
+export const USAGE = 'delegate status [--refresh] | delegate on|off [gpt|gemini|cursor] | delegate run --level LEVEL --task TEXT [--check COMMAND] [--paths A,B] [--allow PATH] [--review | --no-review] [--provider gpt|gemini|cursor] [--continue | --thread gpt:ID|gemini:ID|cursor:ID] [--read-only] | delegate apply RUN_ID | delegate report [--days N]';
 export async function delegateCommand(root: string, cwd: string, action: string | undefined, target: string | undefined, options: Omit<RunOptions, 'level' | 'task'> & {level?: string; task?: string; refresh?: boolean; days?: number}) {
   const now = Date.now();
   if (action === 'run') {
@@ -583,15 +614,15 @@ export async function delegateCommand(root: string, cwd: string, action: string 
     return report(root, options.days ?? 7, now);
   }
   if (action === 'status') {
-    if (target && !PROVIDERS.includes(target as Provider)) throw new Error('delegate status [gpt|gemini] [--refresh]');
+    if (target && !PROVIDERS.includes(target as Provider)) throw new Error('delegate status [' + PROVIDERS.join('|') + '] [--refresh]');
     const state = options.refresh ? refresh(root, now, target ? [target as Provider] : undefined) : changeState(root, s => settle(s, now));
     return {providers: view(state, now), fallback: 'claude', log: logFile(root)};
   }
   if (action === 'on' || action === 'off') {
-    if (target && !PROVIDERS.includes(target as Provider)) throw new Error('delegate on|off [gpt|gemini]');
+    if (target && !PROVIDERS.includes(target as Provider)) throw new Error('delegate on|off [' + PROVIDERS.join('|') + ']');
     const chosen = target ? [target as Provider] : [...PROVIDERS];
     const missing = action === 'on' ? chosen.filter(p => !binary(p)) : [];
-    if (missing.length && target) throw new Error((missing[0] === 'gpt' ? 'codex' : 'agy') + ' CLI not found; install it first');
+    if (missing.length && target) throw new Error(CLI_NAME[missing[0]] + ' CLI not found; install it first');
     const switched = action === 'on' ? chosen.filter(p => !missing.includes(p)) : chosen;
     changeState(root, s => { for (const p of switched) { s.on[p] = action === 'on'; if (action === 'on') delete s.paused[p]; } settle(s, now); });
     log(root, {event: action, providers: switched}, now);
