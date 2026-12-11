@@ -1,7 +1,7 @@
 {
   "format": 1,
   "stamp": "8d571bc297d3",
-  "published": "2026-12-09T13:28:47Z",
+  "published": "2026-12-11T13:26:16Z",
   "product": {
     "agent-inputs.mts": "51384f77d88703522ea71f850b831d1f4f3883090ffc45075de2995f9a0f7223",
     "awaited.mts": "34eede60652e90cc8637548531e89cc3d49e5d7f9f0102f7731e8d5288013c37",
@@ -136,8 +136,8 @@
   },
   "packages": {
     "claude-code": {
-      ".claude-plugin/marketplace.json": "e6855d82d84dfa8d8209715310fd431d81d0f339c8d28979e06df4ef47f76b25",
-      ".claude-plugin/plugin.json": "a0af2e07366d3662a6e7016ce9b1c27e39df7113d0b642607b3cadaf41376b5c",
+      ".claude-plugin/marketplace.json": "88dfd2f2042ae10eee2424fc8c6d2ade80e20922f98d7e055758659de59a7cdc",
+      ".claude-plugin/plugin.json": "45a9b4e61d8bf70214b4340a21b7b9f3e534eec33479e46302d1fbdfd90961b3",
       "commands/araclar.md": "c412ba5ccd61c1233c8b3c7adb49389fd22eafe41b4e838b8e35443e5ccd2500",
       "commands/architect-review.md": "2cf4d722443797d0c2dc8da0f58e322f91d34ee65aefa9fea4ccb37fb1589ea9",
       "commands/catchup.md": "f86167a332174a7abd07472f7132d1bb17dc0c7a63218831a3d02f5eebbc0883",
@@ -147,6 +147,7 @@
       "commands/frontend-design.md": "34ebaf899de75083d98112e2d5d0e020f71ef58557fcec47d121871d43c59d0a",
       "commands/grill-me.md": "d400211f889e804725b1cdb36eeeab3016c33bb65b05c99419662d9063717812",
       "commands/handoff.md": "ab844df2a47cd50e9ccda9dd060a3654ee21a101ff69a8fef0b287e80452d4cb",
+      "commands/is-raporu.md": "8b1183b1007daff7086aee311f6118a9f027a06ea4d1753fa5c2c2453bd22b47",
       "commands/neredeyiz.md": "f86167a332174a7abd07472f7132d1bb17dc0c7a63218831a3d02f5eebbc0883",
       "commands/planla.md": "4f62c9ec191687171e04e6e95f8bd4a76962f2dabb55adea971d78e608daf418",
       "commands/saglik.md": "bb754037de69f5abd0f1b66e9e985b5a9eed914bc6198830e4f4f5d0fb662203",
@@ -154,6 +155,7 @@
       "commands/software-architecture.md": "727ee2e8f192d5dceac2655259e00f3a0904da45c5409856087f168fc82185c5",
       "commands/takeover.md": "ab844df2a47cd50e9ccda9dd060a3654ee21a101ff69a8fef0b287e80452d4cb",
       "commands/textual.md": "f960639fbb6020d6546229dcb9c0e258fdc9fec3f179e070151f093ae58a1d54",
+      "commands/work-report.md": "8b1183b1007daff7086aee311f6118a9f027a06ea4d1753fa5c2c2453bd22b47",
       "docs/ayarlar.md": "61fbaf28af479de180484056c29b790dab8e034642a5fae61702fb0ee5939896",
       "docs/kurulum.md": "87f484a4b73e40efb246235b8633fbc39d3b559065fb07fa108d496b94cf0021",
       "docs/tasima.md": "83fd4a8800b825544fe63da7be347ef36649967ab1c1e55d6fe194807e294253",
@@ -183,11 +185,13 @@
       "commands/competitive-analysis.md": "97133af7f993d789f461d673d5bc215b7edc7eae3e8f861b07f307814c2b726b",
       "commands/frontend-design.md": "34ebaf899de75083d98112e2d5d0e020f71ef58557fcec47d121871d43c59d0a",
       "commands/grill-me.md": "d400211f889e804725b1cdb36eeeab3016c33bb65b05c99419662d9063717812",
+      "commands/is-raporu.md": "8b1183b1007daff7086aee311f6118a9f027a06ea4d1753fa5c2c2453bd22b47",
       "commands/neredeyiz.md": "f86167a332174a7abd07472f7132d1bb17dc0c7a63218831a3d02f5eebbc0883",
       "commands/planla.md": "4f62c9ec191687171e04e6e95f8bd4a76962f2dabb55adea971d78e608daf418",
       "commands/scientific-brainstorming.md": "eef8e19df790ad5865e31e7a7ff1dda08b4e4601e7a5bc0277e4a36661d2d2ce",
       "commands/software-architecture.md": "727ee2e8f192d5dceac2655259e00f3a0904da45c5409856087f168fc82185c5",
       "commands/textual.md": "f960639fbb6020d6546229dcb9c0e258fdc9fec3f179e070151f093ae58a1d54",
+      "commands/work-report.md": "8b1183b1007daff7086aee311f6118a9f027a06ea4d1753fa5c2c2453bd22b47",
       "docs/ayarlar.md": "61fbaf28af479de180484056c29b790dab8e034642a5fae61702fb0ee5939896",
       "docs/kurulum.md": "9684081898d904d64a316831f1eb9c70967b3aec434a72c34317ec87031fe16f",
       "docs/tasima.md": "83fd4a8800b825544fe63da7be347ef36649967ab1c1e55d6fe194807e294253",
@@ -228,15 +232,17 @@
       "skills/competitive-analysis/SKILL.md": "30046959db0ade317a0d9be16915c138e2f7ea48e028e8f554803c2480bfc46f",
       "skills/frontend-design/SKILL.md": "ccb9637dfca829281f032bc9dfb087ad1c4de29e8d12f9803f9658b20cd33e9d",
       "skills/grill-me/SKILL.md": "b8d73a6e51637f68817d4f3662e4bd5f4771ea54dacb3343e4635cba2524ef7e",
+      "skills/is-raporu/SKILL.md": "e663007c423667a4d5d774c4775ad76a0c7bbea68fd08cd720b6756711e2c964",
       "skills/neredeyiz/SKILL.md": "528642b1e095925486fc61b91d5f66c844ddd4010344e61d7535dc9ee8690376",
       "skills/planla/SKILL.md": "09f1038f722432a8c4efa6b2ad3276ccf6822d04125157ff05607d48e9994c19",
       "skills/saglik/SKILL.md": "083de7482c307af2d31adae193b9d85fcc6404c83844fc6d76d1901acb74f031",
       "skills/scientific-brainstorming/SKILL.md": "9124ee3f2b04e50eeea30099f39a249e99a14897c40f7f26c4ca7b28918c9ba5",
       "skills/software-architecture/SKILL.md": "de556d93df2973d588b2e339df783b9a707162c5e82b7d31fcc36e16d05e0bea",
-      "skills/textual/SKILL.md": "19c954caa477dec54e7ab936865b1d125eda10d5caff1855011af1aa878ad45b"
+      "skills/textual/SKILL.md": "19c954caa477dec54e7ab936865b1d125eda10d5caff1855011af1aa878ad45b",
+      "skills/work-report/SKILL.md": "dd71bfec2ab83f9ad89ea7f0aa7bc87b38d99118a570e9a529144bd9dc68bbaf"
     }
   },
-  "commit": "6d6fd2f11d841c69f7d951ee70593e3bd21d7d9f",
+  "commit": "1878ba52881ec8ad9ff2e8e33fcf8377c6147b74",
   "source": "claude-code",
-  "signature": "U3m3kja8LXl+MUCipj8uxUn5QjybmDsolnH/pcH5hDMP2wY1PPMQ4vDUSheKLppeg4N0Qo/ylSEvwU5+/bH6AQ=="
+  "signature": "lWV9ak0V3jlMwY9zulRGG59v6eAQoKSTVcI+AGOnn3PhZaNCDkmP7kkQT9MTaAcqUNpz47JGo3jCy/5RERdUAw=="
 }
