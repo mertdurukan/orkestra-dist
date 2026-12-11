@@ -103,6 +103,35 @@ export function parseAgyUsage(text: string, now = Date.now()): Limits {
   return limits;
 }
 
+// Cursor's own `/usage` reads its dashboard service (ADR-0497). The billing period is monthly; it stands in
+// the `weekly` slot, the long window. Used is the "Included" share the CLI shows, else spend over limit.
+export function parseCursorUsage(text: string, now = Date.now()): Limits {
+  const limits: Limits = {at: new Date(now).toISOString()};
+  const usage = JSON.parse(text), plan = usage?.planUsage ?? {};
+  const used = typeof plan.totalPercentUsed === 'number' ? plan.totalPercentUsed
+    : plan.limit > 0 ? 100 * (plan.includedSpend ?? 0) / plan.limit : null;
+  const end = Number(usage?.billingCycleEnd);
+  if (used !== null) limits.weekly = {used: Math.round(used * 10) / 10, resets: end > 0 ? new Date(end).toISOString() : null};
+  return limits;
+}
+// The Cursor CLI keeps its session in %APPDATA%\Cursor\auth.dpapi (DPAPI, current user). The token is read
+// and sent within PowerShell, so it never reaches this process.
+const CURSOR_USAGE = [
+  "$ErrorActionPreference='Stop'", "$ProgressPreference='SilentlyContinue'", 'Add-Type -AssemblyName System.Security',
+  "$f=Join-Path $env:APPDATA 'Cursor\\auth.dpapi'", "if(-not(Test-Path $f)){exit 3}",
+  '$b=[Convert]::FromBase64String((Get-Content $f -Raw|ConvertFrom-Json).dpapi)',
+  "$t=([Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect($b,$null,'CurrentUser'))|ConvertFrom-Json).accessToken",
+  "$r=Invoke-WebRequest -UseBasicParsing -Method Post -Uri 'https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage' -ContentType 'application/json' -Body '{}' -Headers @{Authorization=('Bearer '+$t);'connect-protocol-version'='1'}",
+  '[Console]::Out.Write($r.Content)',
+].join(';');
+export function cursorLimits(now = Date.now()): Limits | null {
+  if (process.platform !== 'win32') return null;
+  const result = spawnSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', CURSOR_USAGE], {encoding: 'utf8', timeout: 30_000, windowsHide: true});
+  if (result.status === 3) return null;
+  if (result.status !== 0) throw new Error('cursor usage: ' + (result.stderr || result.error?.message || 'exit ' + result.status).trim().slice(0, 300));
+  return parseCursorUsage(result.stdout, now);
+}
+
 // Codex writes the account's windows into each session file (`rate_limits`: primary 300 minutes,
 // secondary 10080 minutes). The newest file holds the latest figures, the desktop app's use included.
 export function codexLimits(home = codexHome(), now = Date.now()): Limits | null {
@@ -191,8 +220,7 @@ export const binary = (provider: Provider) => provider === 'gpt' ? codexBinary()
 
 export function readLimits(provider: Provider, now = Date.now()): Limits | null {
   if (provider === 'gpt') return codexLimits(codexHome(), now);
-  // Cursor publishes no quota figures to read; a refusal pauses it (QUOTA).
-  if (provider === 'cursor') return null;
+  if (provider === 'cursor') return cursorLimits(now);
   const agy = agyBinary();
   if (!agy) return null;
   const result = spawnSync(agy, ['usage'], {encoding: 'utf8', timeout: 30_000, windowsHide: true, env: childEnv('gemini')});
@@ -241,13 +269,15 @@ export function choose(state: DelegateState, prefer?: Provider): Provider[] {
 // Why a run of this level does not fit the provider's quota left, after the runs in flight; null when it fits.
 // An unknown window does not hold a run back.
 const WINDOW = {five_hour: '5-hour', weekly: 'weekly'} as const;
+// Cursor's long window is its monthly billing period (cursorLimits).
+const windowName = (provider: Provider, key: keyof typeof WINDOW) => provider === 'cursor' && key === 'weekly' ? 'monthly' : WINDOW[key];
 export function shortfall(state: DelegateState, provider: Provider, level: Level, now = Date.now()): string | null {
   const held = Object.values(state.running).filter(r => r.provider === provider && now - Date.parse(r.at) < TIMEOUT_MS);
   for (const key of ['five_hour', 'weekly'] as const) {
     const window = state.limits[provider]?.[key];
     if (!window) continue;
     const left = 100 - window.used - held.reduce((sum, r) => sum + COST[r.level][key], 0);
-    if (left < COST[level][key]) return WINDOW[key] + ' window ' + Math.max(0, left) + '% left'
+    if (left < COST[level][key]) return windowName(provider, key) + ' window ' + Math.max(0, left) + '% left'
       + (held.length ? ' after ' + held.length + ' run(s) in flight' : '') + ', a ' + level + ' run takes ~' + COST[level][key] + '%';
   }
   return null;
@@ -263,7 +293,7 @@ export function quotaView(root: string, now = Date.now()) {
   const status = enabled(state).map(p => {
     const paused = state.paused[p], limits = state.limits[p];
     if (paused) return LABEL[p] + ' out of quota until ' + time(paused.until);
-    const windows = (['five_hour', 'weekly'] as const).filter(key => limits?.[key]).map(key => WINDOW[key] + ' ' + limits![key]!.used + '% used');
+    const windows = (['five_hour', 'weekly'] as const).filter(key => limits?.[key]).map(key => windowName(p, key) + ' ' + limits![key]!.used + '% used');
     return LABEL[p] + ' ' + (windows.length ? windows.join(', ') : 'quota unknown');
   }).join('; ');
   return {ready, status};
