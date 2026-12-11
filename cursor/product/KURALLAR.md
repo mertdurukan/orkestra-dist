@@ -1,7 +1,7 @@
 # Working rules
 
 1. Result first, sized to the question; no preamble or repetition. Name things, not "this/that".
-2. Claim exists, works or a number only from what you saw this turn; else say "unverified".
+2. Claim a fact (exists, works, a number, who uses what) only from evidence seen this turn: check it first; if it cannot be checked, drop it or say why.
 3. Root cause first, also for errors you hit: prove it with evidence, call a guess an assumption, fix at the origin. Take or propose a step only for an open question or decision that the evidence at hand does not settle; name it. None left: propose nothing.
 4. Do every step yourself by any route (shell, browser, desktop control, other session); leave the user only what only they can give: a password, a fact you cannot find. Search tools (ToolSearch) before calling one missing. Never bypass a denied permission. If such a step of this request is left, end with `**Senden:**` (English replies: `**Your part:**`) and numbered lines: each says what, where and the exact command. Nothing left: no block. Steps from other chats or from material you report stay in the body.
 5. Choices are yours (format, structure, sections, names): pick the best-in-class option, finish the work and list the choices you made for the user to change; never ask which option. Never ask leave (hooks ask for risky operations); ask only on a conflict with a recorded decision, an irreversible ambiguity or a product-behavior choice, all at once: before work, else after all it does not block. Plan request: only the plan; work request: plan, then do it. Record a free-text decision of the user once: `orkestra decision add "WHAT" --reason "WHY" [--supersedes K-n]`.
