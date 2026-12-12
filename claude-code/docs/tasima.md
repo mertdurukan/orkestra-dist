@@ -37,7 +37,9 @@ ister); onu çalıştırıp satırı yeniden çalıştırın.
 
 Devir belgeleri de eşitlenir (son 30 gün). Öbür cihazda aynı proje klasöründe
 yeni sohbet açın ve `/devam` yazın: o klasörün en yeni devri
-devralınır, varsa ötekiler anahtarlarıyla listelenir. Belirli bir devir için
+devralınır; Claude önce kısa bir özet verir (iş nerede, kararlar, son
+yapılanlar, açık kalanlar), sonra kaldığı yerden sürer. Varsa öteki devirler
+anahtarlarıyla listelenir. Belirli bir devir için
 `Devir anahtarı: <anahtar>` satırını yapıştırın. Bekleyenleri
 `orkestra doctor` `devirler` satırında gösterir. Devirden sonra eski cihazda
 eşitleme bir oturum açılınca kendiliğinden olur; hemen göndermek için
