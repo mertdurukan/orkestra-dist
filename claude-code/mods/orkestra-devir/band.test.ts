@@ -261,6 +261,18 @@ for (const surface of ['terminal', 'desktop'] as const) {
     expect(open).not.toContain('Claude:')
     await view.ui.unmount()
 
+    // Cursor has only its monthly period: no "?" for a five-hour window, the reset as a date.
+    const month = new Date(now + 16 * 86400000)
+    world.files![DELEGATE] = JSON.stringify({ on: { cursor: true },
+      limits: { cursor: { weekly: { used: 0, resets: month.toISOString() }, at: new Date(now).toISOString() } } })
+    await $.turn.complete(END)
+    await clock.settle()
+    // The rows stay open from the press above.
+    const cursor = await texts($, surface)
+    const date = `${String(month.getDate()).padStart(2, '0')}.${String(month.getMonth() + 1).padStart(2, '0')}`
+    expect((await cursor.ui.findAll({ type: 'Text' })).map((t: any) => t.text).join('')).toContain(`Cursor: %100 (${date}) · 0 dk`)
+    await cursor.ui.unmount()
+
     // A provider out of quota keeps its bare name, tinted orange; off, it leaves the band.
     world.files![DELEGATE] = JSON.stringify({ on: { gpt: true }, paused: { gpt: { until: later.toISOString(), reason: 'quota' } } })
     await $.turn.complete(END)

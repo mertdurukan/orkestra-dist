@@ -637,8 +637,13 @@ function at(iso: string | null, now: number) {
 const percent = (value: number | null | undefined) => value == null ? '?' : `%${Math.round(value)}`
 // The share of a window still left, from the share used.
 const remaining = (used: number | null | undefined) => used == null ? '?' : `%${Math.max(0, 100 - Math.round(used))}`
-// A reset as day and hour only (user, 05.12.2026): "Per 15".
-const dayHour = (iso: string) => { const t = new Date(Date.parse(iso)); return `${DAYS[t.getDay()]} ${String(t.getHours()).padStart(2, '0')}` }
+// A reset as day and hour only (user, 05.12.2026): "Per 15"; a week or more ahead (Cursor's monthly period) as
+// its date: "28.12".
+const dayHour = (iso: string, now: number) => {
+  const t = new Date(Date.parse(iso))
+  if (t.getTime() - now >= 7 * 86400000) return `${String(t.getDate()).padStart(2, '0')}.${String(t.getMonth() + 1).padStart(2, '0')}`
+  return `${DAYS[t.getDay()]} ${String(t.getHours()).padStart(2, '0')}`
+}
 
 async function refresh($: any, working = false, withLinked = true): Promise<void> {
   if (refreshing) { queued = [working, withLinked || (queued?.[1] ?? false)]; return }
@@ -887,7 +892,8 @@ export const register: Register = on => {
     // left rather than used, only the weekly reset as day and hour): the five-hour then the weekly window left,
     // when the weekly one resets, and how many minutes old the figures are.
     const rows = providers.map(p => h(Text, p.paused ? { color: 'warning' } : { dimColor: true }, [
-      `${p.name}: ${remaining(p.five)} · ${remaining(p.week)}${p.weekResets ? ` (${dayHour(p.weekResets)})` : ''}`,
+      // A window the provider does not have stays out (Cursor has only its monthly one: user, 12.12.2026).
+      `${p.name}: ${p.five == null && p.week != null ? '' : `${remaining(p.five)} · `}${remaining(p.week)}${p.weekResets ? ` (${dayHour(p.weekResets, now)})` : ''}`,
       p.paused ? ` · ${at(p.paused, now)}'e dek duraklı` : '',
       p.at === null ? ' · okunmadı' : ` · ${Math.max(0, Math.round((now - p.at) / 60000))} dk`,
     ].join('')))
