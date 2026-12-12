@@ -100,6 +100,11 @@ export function recordDecision(file: string, entry: {asked: string; answer: stri
   return append(file, entry.folder, id => '\n## ' + id + ' · ' + day(entry.at) + ' · ' + source(entry.title) + ', birebir\n\n'
     + quoted + '\n\n**Cevap:** ' + redact(clip(answer.replace(/\s+/g, ' '), ANSWER_CHARS)) + '\n');
 }
+// A ledger's entry line with this id, if any.
+function entryLine(file: string, id: string) {
+  if (!/^K-\d+$/.test(id) || !existsSync(file)) return undefined;
+  return new RegExp('^(?:## )?' + id + ' · .*$', 'm').exec(readFileSync(file, 'utf8'))?.[0];
+}
 // The model's entry, one line: a decision in its words with its reason; the entry it replaces is marked.
 export function addDecision(file: string, entry: {text: string; reason?: string; supersedes?: string; at: number; folder?: string}) {
   const text = entry.text.replace(/\s+/g, ' ').trim();
@@ -148,7 +153,19 @@ export function decisionCommand(root: string, cwd: string, action: string | unde
   if (action !== 'add' || !text) throw new Error('decision needs add TEXT');
   const topic = options.topic ? resolve(cwd, options.topic) : undefined;
   if (topic && !(existsSync(topic) && statSync(topic).isDirectory())) throw new Error('no folder ' + topic);
-  const file = topic ? topicFile(root, topic) : projectMemory(root, cwd);
-  const folder = topic ?? (checkout(resolve(cwd)) ? undefined : resolve(cwd));
+  // `--topic` naming the checkout root is the repository's own ledger.
+  const own = topic && checkout(topic)?.root === topic ? undefined : topic;
+  const file = own ? topicFile(root, own) : projectMemory(root, topic ?? cwd);
+  // Ids are per ledger: a replaced id that another ledger this chat reads also holds is ambiguous (K-40 marked
+  // the repository's K-27 while meaning the topic's), so the model names the ledger with `--topic`.
+  if (options.supersedes && !options.topic) {
+    const holders = ledgers(root, cwd).map(path => ({path, line: entryLine(path, options.supersedes!)})).filter(item => item.line);
+    if (holders.some(item => item.path !== file)) {
+      const base = checkout(resolve(cwd))?.root ?? resolve(cwd);
+      throw new Error(options.supersedes + ' is in more than one ledger; add --topic FOLDER:\n' + holders.map(item =>
+        '--topic ' + (item.path === file ? base : FOLDER.exec(readFileSync(item.path, 'utf8').slice(0, 1000))?.[1]) + ' → ' + clip(item.line!, 160)).join('\n'));
+    }
+  }
+  const folder = own ?? (checkout(resolve(topic ?? cwd)) ? undefined : resolve(topic ?? cwd));
   return {id: addDecision(file, {text, reason: options.reason, supersedes: options.supersedes, at, folder}), file};
 }
