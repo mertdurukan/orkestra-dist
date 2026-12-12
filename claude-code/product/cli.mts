@@ -22,13 +22,14 @@ import { knowledgeCommand } from './knowledge.mts';
 import { ensureShortcut, moveRoot } from './location.mts';
 import { serveSettings } from './settings-ui.mts';
 import { turkish } from './config-messages.mts';
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { CATALOG_SQL, compareSchemas } from './environments.mts';
 import { unsavedCommand } from './session-save.mts';
+import { measure, measurementFile } from './ceiling-measure.mts';
 
 // Record commands (attempt, diagnose, claim, renew, transfer) are gone: loops, locks, receipts,
 // usage and the actual model are recorded by the platform hooks; diagnosis is `summary --field teshis`.
-const commands = ['init', 'doctor', 'settings-path', 'settings-export', 'settings-import', 'settings-set', 'settings-location', 'settings-ui', 'workspace', 'profile',
+const commands = ['init', 'doctor', 'measure','settings-path', 'settings-export', 'settings-import', 'settings-set', 'settings-location', 'settings-ui', 'workspace', 'profile',
   'start', 'status', 'checkpoint', 'close', 'handoff', 'archive',
   'pause', 'resume', 'cancel', 'replan', 'approve', 'summary', 'continuation', 'metrics', 'migrate', 'finding', 'gate-verdict', 'mcp', 'lean', 'connectors', 'env-check', 'credential', 'decision', 'sync', 'setup', 'work', 'delegate', 'tools', 'knowledge', 'unsaved'];
 
@@ -162,6 +163,14 @@ async function command(argv: string[], root: string) {
     const added = decisionCommand(root, process.cwd(), subject, stage, {reason: values.reason, supersedes: values.supersedes, topic: values.topic, user: values.user});
     syncInBackground(root);
     return added;
+  }
+  if (command === 'measure') {
+    // ADR-0513: this device's handoff-ceiling measurement now, beside every device's last one from the sync repository.
+    if (subject !== 'ceiling' || stage) throw new Error('measure needs ceiling');
+    const folder = join(measurementFile(root, claudeDirOf()), '..');
+    const devices = existsSync(folder) ? readdirSync(folder).filter(name => name.endsWith('.json'))
+      .map(name => { const r = JSON.parse(readFileSync(join(folder, name), 'utf8')); return {device: r.device, at: r.at, sessions: r.sessions, successors: r.successors, minimax: r.minimax, regret: r.regret}; }) : [];
+    return {here: measure(claudeDirOf()), devices};
   }
   if (command === 'sync' || command === 'setup') {
     // Moving between machines (ADR-0503): ledgers, Claude settings and policy through the sync repository.

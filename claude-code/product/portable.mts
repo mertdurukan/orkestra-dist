@@ -13,6 +13,7 @@ import yaml from './vendor/yaml/dist/index.js';
 import { mapped } from './memory.mts';
 import { commandFolder, ensureCommand } from './location.mts';
 import { handoffDirectories } from './travel.mts';
+import { noteCeilingMeasurement } from './ceiling-measure.mts';
 
 export const SYNC_EVERY_MS = 2 * 60_000;
 const LOCK_STALE_MS = 10 * 60_000;
@@ -145,6 +146,8 @@ export function syncAll(root: string, claudeDir: string, now = Date.now()) {
   try { if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) unlinkSync(lock); } catch { /* no lock */ }
   closeSync(openSync(lock, 'wx'));
   try {
+    // ADR-0513: this device's handoff-ceiling measurement rides along, once a day.
+    noteCeilingMeasurement(root, claudeDir, now);
     const {exported, skipped} = mirrorOut(root, claudeDir, now);
     const result = sync(root, now);
     mirrorIn(root, claudeDir, exported);
