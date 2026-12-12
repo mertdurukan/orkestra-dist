@@ -257,13 +257,11 @@ export function spent(limits: Limits | undefined, now = Date.now()): string | nu
   const resets = windows.map(w => w.resets ? Date.parse(w.resets) : now + RETRY_MS).filter(time => time > now);
   return new Date(resets.length ? Math.max(...resets) : now + RETRY_MS).toISOString();
 }
-// Room left: the tighter of the two windows; unknown counts as half.
-export const headroom = (limits: Limits | undefined) =>
-  Math.min(...[limits?.five_hour, limits?.weekly].map(w => w ? 100 - w.used : 50));
-
+// The user's order (ADR-0499): the next one takes the work only when the one before is out of quota or fails.
+export const PRIORITY: readonly Provider[] = ['cursor', 'gemini', 'gpt'];
 export function choose(state: DelegateState, prefer?: Provider): Provider[] {
   const ready = enabled(state).filter(p => !state.paused[p]);
-  return ready.sort((a, b) => (b === prefer ? 1 : 0) - (a === prefer ? 1 : 0) || headroom(state.limits[b]) - headroom(state.limits[a]));
+  return ready.sort((a, b) => (b === prefer ? 1 : 0) - (a === prefer ? 1 : 0) || PRIORITY.indexOf(a) - PRIORITY.indexOf(b));
 }
 
 // Why a run of this level does not fit the provider's quota left, after the runs in flight; null when it fits.
