@@ -3,7 +3,7 @@
 // (`config/measurements/handoff-ceiling/<device>.json`). The ceiling itself stays the decided 300k (ADR-0512, K-17);
 // the measurement only shows whether that value still holds on each device.
 import {createHash} from 'node:crypto';
-import {existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {hostname} from 'node:os';
 import {join} from 'node:path';
@@ -129,10 +129,31 @@ const device = (claudeDir: string) => deviceSlug(computerName())
   + '-' + sha16(claudeDir).slice(0, 6);
 export const measurementFile = (root: string, claudeDir: string) => join(root, 'config', 'measurements', 'handoff-ceiling', device(claudeDir) + '.json');
 
+// This device's file under an earlier name (the first release named it after hostname(), an IP address on this
+// Mac): same Claude folder suffix and written by this host. It takes the current name on the next sync, measured or not.
+export function renameEarlier(root: string, claudeDir: string, name = computerName()) {
+  const file = measurementFile(root, claudeDir), folder = join(file, '..'), suffix = '-' + sha16(claudeDir).slice(0, 6) + '.json';
+  if (!existsSync(folder)) return [];
+  const moved: string[] = [];
+  for (const entry of readdirSync(folder)) {
+    const path = join(folder, entry);
+    if (path === file || !entry.endsWith(suffix)) continue;
+    let data: any;
+    try { data = JSON.parse(readFileSync(path, 'utf8')); } catch { continue; }
+    if (data?.device !== hostname()) continue;
+    if (!existsSync(file)) writeFileSync(file, JSON.stringify({...data, device: name}, null, 1) + '\n');
+    rmSync(path);
+    moved.push(entry);
+  }
+  return moved;
+}
+
 // Inside the sync, before its commit: at most once a day per device; a failure is written to state, never thrown,
 // so the sync itself goes on.
 export function noteCeilingMeasurement(root: string, claudeDir: string, now = Date.now()) {
   const stamp = join(root, 'state', 'ceiling-measure-last'), error = join(root, 'state', 'ceiling-measure-error.txt');
+  const fail = (failure: unknown) => { writeFileSync(error, new Date(now).toISOString() + ' ' + (failure instanceof Error ? failure.stack ?? failure.message : String(failure)) + '\n'); return null; };
+  try { mkdirSync(join(root, 'state'), {recursive: true}); renameEarlier(root, claudeDir); } catch (failure) { return fail(failure); }
   try { if (now - statSync(stamp).mtimeMs < MEASURE_EVERY_MS) return null; } catch { /* never measured */ }
   try {
     mkdirSync(join(root, 'state'), {recursive: true});
@@ -145,7 +166,6 @@ export function noteCeilingMeasurement(root: string, claudeDir: string, now = Da
     try { writeFileSync(error, ''); } catch { /* nothing to clear */ }
     return result;
   } catch (failure) {
-    writeFileSync(error, new Date(now).toISOString() + ' ' + (failure instanceof Error ? failure.stack ?? failure.message : String(failure)) + '\n');
-    return null;
+    return fail(failure);
   }
 }
