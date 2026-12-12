@@ -34,6 +34,7 @@ orkestra setup --from https://github.com/KULLANICI/orkestra-ayarlar.git
 
    ```zsh
    claude plugin marketplace add mertdurukan/orkestra-dist
+   claude plugin install orkestra@orkestra
    ```
 
 3. Ayarları çekin. `--map` eski cihazdaki klasörü bu cihazdakine eşler; git
