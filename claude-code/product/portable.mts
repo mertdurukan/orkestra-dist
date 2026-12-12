@@ -3,12 +3,13 @@
 // local files in, commits, takes the repository's (rebase; ledgers merge as a union), pushes and mirrors the
 // result back. The file list of the last sync tells a local deletion from a file new in the repository.
 // Every mirrored file is scanned for secrets first; one found stops the run before anything is committed.
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { connect, sync, syncStatus } from './config-sync.mts';
+import { connect, originUrl, slugOf, sync, syncStatus } from './config-sync.mts';
+import yaml from './vendor/yaml/dist/index.js';
 import { mapped } from './memory.mts';
 import { commandFolder, ensureCommand } from './location.mts';
 import { handoffDirectories } from './travel.mts';
@@ -154,23 +155,52 @@ export function syncAll(root: string, claudeDir: string, now = Date.now()) {
     throw failure;
   } finally { rmSync(lock, {force: true}); }
 }
-// ADR-0504: the tools setup and doctor ask (gh); tests pass their own.
-export type Run = (command: string, args: string[]) => {ok: boolean; out: string};
-export const runTool: Run = (command, args) => {
-  const result = spawnSync(command, args, {encoding: 'utf8', windowsHide: true, timeout: 60_000, env: {...process.env, GH_PROMPT_DISABLED: '1'}});
+// ADR-0504: the tools setup and doctor ask (gh); tests pass their own. `env` adds variables (another account's GH_TOKEN).
+export type Run = (command: string, args: string[], env?: Record<string, string>) => {ok: boolean; out: string};
+export const runTool: Run = (command, args, env = {}) => {
+  const result = spawnSync(command, args, {encoding: 'utf8', windowsHide: true, timeout: 60_000, env: {...process.env, GH_PROMPT_DISABLED: '1', ...env}});
   return {ok: result.status === 0, out: (result.stdout ?? '').trim()};
 };
 export const REPOSITORY = 'orkestra-ayarlar';
-// The sync repository of the GitHub sign-in: `<login>/orkestra-ayarlar`, made private when missing and `create`.
-export function defaultRepository(run: Run = runTool, create = true) {
+// ADR-0506 K1: every github.com sign-in of gh, the active one first; an older gh without `--json`: the active one only.
+export function githubAccounts(run: Run = runTool) {
+  const status = run('gh', ['auth', 'status', '--json', 'hosts']);
+  try {
+    const list = (JSON.parse(status.out).hosts?.['github.com'] ?? []) as {login: string; active?: boolean; state?: string}[];
+    const logins = list.filter(entry => entry.login && entry.state !== 'error').sort((x, y) => Number(!!y.active) - Number(!!x.active));
+    if (logins.length) return {active: logins.find(entry => entry.active)?.login ?? null, logins: logins.map(entry => entry.login)};
+  } catch { /* older gh: below */ }
   const login = run('gh', ['api', 'user', '-q', '.login']);
-  if (!login.ok || !login.out) throw new Error('GitHub girişi yok: gh auth login --web');
-  const name = login.out + '/' + REPOSITORY;
-  if (!run('gh', ['repo', 'view', name, '--json', 'name']).ok) {
-    if (!create) return null;
-    if (!run('gh', ['repo', 'create', name, '--private']).ok) throw new Error('depo açılamadı: gh repo create ' + name + ' --private');
+  return login.ok && login.out ? {active: login.out, logins: [login.out]} : {active: null, logins: [] as string[]};
+}
+// The signed-in accounts holding `<login>/orkestra-ayarlar`, each asked with its own token.
+export function accountRepositories(run: Run, accounts = githubAccounts(run)) {
+  return accounts.logins.filter(login => {
+    const env: Record<string, string> = {};
+    if (login !== accounts.active) {
+      const token = run('gh', ['auth', 'token', '--hostname', 'github.com', '--user', login]);
+      if (!token.ok || !token.out) return false;
+      env.GH_TOKEN = token.out;
+    }
+    return run('gh', ['repo', 'view', login + '/' + REPOSITORY, '--json', 'name'], env).ok;
+  });
+}
+// The sync repository of the GitHub sign-in: `<login>/orkestra-ayarlar`. ADR-0506 K1: never one of an account other
+// than the active one (git pushes with it), never a new one while several accounts are signed in.
+export function defaultRepository(run: Run = runTool, create = true) {
+  const accounts = githubAccounts(run);
+  if (!accounts.active) throw new Error('GitHub girişi yok: gh auth login --web');
+  const found = accountRepositories(run, accounts), address = (login: string) => 'https://github.com/' + login + '/' + REPOSITORY + '.git';
+  if (found.length > 1) throw new Error(`birden çok eşitleme deposu var (${found.map(login => login + '/' + REPOSITORY).join(', ')}); doğrusunu seç: orkestra setup --from ${address(accounts.active)}`);
+  if (found.length === 1) {
+    if (found[0] !== accounts.active) throw new Error(`eşitleme deposu ${found[0]}/${REPOSITORY} ama gh'de etkin hesap ${accounts.active}: gh auth switch -u ${found[0]}, sonra yeniden çalıştır`);
+    return address(found[0]);
   }
-  return 'https://github.com/' + name + '.git';
+  if (!create) return null;
+  if (accounts.logins.length > 1) throw new Error(`birden çok GitHub hesabı girişli (${accounts.logins.join(', ')}) ve hiçbirinde ${REPOSITORY} yok; depo açmadım. Doğru hesaba geç (gh auth switch -u HESAP) ya da adresi ver: orkestra setup --from URL`);
+  const name = accounts.active + '/' + REPOSITORY;
+  if (!run('gh', ['repo', 'create', name, '--private']).ok) throw new Error('depo açılamadı: gh repo create ' + name + ' --private');
+  return address(accounts.active);
 }
 
 // K3: a ledger's folder written on another kind of system (a drive path on macOS/Linux, a POSIX one on Windows).
@@ -203,6 +233,52 @@ export function findPathMap(root: string, home: string = homedir(), platform: st
   }
   return added;
 }
+// ADR-0506 K3: maps whose folder is not on this machine; `remove` drops them.
+export function brokenMaps(root: string, remove = false) {
+  const file = join(root, 'config', 'paths.local.json');
+  let map: Record<string, string> = {};
+  try { map = JSON.parse(readFileSync(file, 'utf8')); } catch { return []; }
+  const broken = Object.keys(map).filter(from => typeof map[from] !== 'string' || !existsSync(map[from]));
+  const lines = broken.map(from => `${from} → ${map[from]}`);
+  if (remove && broken.length) { for (const from of broken) delete map[from]; put(file, JSON.stringify(map, null, 2) + '\n'); }
+  return lines;
+}
+// ADR-0506 K6: a profile with a GitHub repository gets its folder on this machine in device.yaml (which never
+// travels): the one clone of that repository among the folders Claude Code has opened here. Several clones: named, not chosen.
+export function findWorkspaces(root: string, claudeDir: string, write = false) {
+  const read = (path: string) => { try { return yaml.parse(readFileSync(path, 'utf8')) ?? {}; } catch { return {}; } };
+  const deviceFile = join(root, 'config', 'device.yaml'), device = read(deviceFile);
+  const wanted = Object.entries((read(join(root, 'config', 'orchestrator.yaml')).projects ?? {}) as Record<string, any>)
+    .filter(([name, profile]) => typeof profile?.github?.repository === 'string' && typeof device.projects?.[name]?.workspace !== 'string');
+  const missing = wanted.map(([name]) => name).sort(), added: Record<string, string> = {}, ambiguous: Record<string, string[]> = {};
+  if (!wanted.length) return {missing, added, ambiguous};
+  let folders: string[] = [];
+  for (const file of [join(claudeDir, '.claude.json'), join(dirname(claudeDir), '.claude.json')]) {
+    try { folders = Object.keys(JSON.parse(readFileSync(file, 'utf8')).projects ?? {}); break; } catch { /* next */ }
+  }
+  const clones = new Map<string, string[]>();
+  for (const folder of new Set(folders)) {
+    // Not a worktree, and apart from the data root (policy refuses a workspace holding it or held by it).
+    const apart = (a: string, b: string) => relative(a, b).startsWith('..') || isAbsolute(relative(a, b));
+    if (/[\\/]\.claude[\\/]worktrees[\\/]/.test(folder) || !existsSync(join(folder, '.git')) || !apart(folder, root) || !apart(root, folder)) continue;
+    const slug = slugOf(originUrl(folder) ?? '');
+    if (slug) clones.set(slug, [...(clones.get(slug) ?? []), folder]);
+  }
+  for (const [name, profile] of wanted) {
+    const found = clones.get(String(profile.github.repository).toLowerCase()) ?? [];
+    if (found.length === 1) added[name] = found[0];
+    else if (found.length > 1) ambiguous[name] = found.sort();
+  }
+  if (write) for (const [name, folder] of Object.entries(added)) setWorkspace(root, name, folder);
+  return {missing: missing.filter(name => !(write && added[name])), added, ambiguous};
+}
+// One project's workspace in device.yaml; its other entries and comments stay.
+function setWorkspace(root: string, name: string, folder: string) {
+  const deviceFile = join(root, 'config', 'device.yaml');
+  const document = existsSync(deviceFile) ? yaml.parseDocument(readFileSync(deviceFile, 'utf8')) : new yaml.Document({schema_version: 1, projects: {}});
+  document.setIn(['projects', name, 'workspace'], folder);
+  put(deviceFile, document.toString());
+}
 // Local ledgers and Claude settings whose repository copy differs or is missing.
 export function unsynced(root: string, claudeDir: string) {
   if (!syncStatus(root).connected) return 0;
@@ -214,29 +290,62 @@ export function unsynced(root: string, claudeDir: string) {
   return count;
 }
 
+// ADR-0506 K2: connected to another repository (`owner/repo` differs): the clone, its mirrors and the last file list go
+// to `sync-backup/<time>/`, so the connection is made as on a new machine (no rebase onto an unrelated history).
+function leaveOtherRepository(root: string, address: string, now: number) {
+  const status = syncStatus(root);
+  if (!status.connected || !status.url || slugOf(status.url) === slugOf(address)) return [];
+  const stamp = new Date(now).toISOString().replace(/[:.]/g, '-'), backup = join(root, 'sync-backup', stamp + '-' + (slugOf(status.url) ?? 'repo').replace('/', '-'));
+  const moved: [string, string][] = [];
+  for (const [from, to] of [...['.git', 'handoffs', 'memory', 'claude'].map(name => [join(root, 'config', name), join(backup, 'config', name)]),
+    [manifestFile(root), join(backup, 'sync-manifest.json')]]) {
+    if (!existsSync(from)) continue;
+    mkdirSync(dirname(to), {recursive: true});
+    renameSync(from, to);
+    moved.push([from, to]);
+  }
+  return moved;
+}
 // A new machine: the path map (`FROM=TO`, this machine only), the connection, the first sync. Without a URL the
 // repository of the GitHub sign-in (ADR-0504); then the path map it can find, the `orkestra` command and what is left.
-export type SetupOptions = {run?: Run; home?: string; platform?: string; packageRoot?: string};
+export type SetupOptions = {run?: Run; home?: string; platform?: string; packageRoot?: string; workspaces?: string[]};
 export function setup(root: string, claudeDir: string, url?: string, maps: string[] = [], now = Date.now(), options: SetupOptions = {}) {
   const file = join(root, 'config', 'paths.local.json'), home = options.home ?? homedir(), platform = options.platform ?? process.platform;
   if (maps.length) {
+    // ADR-0506 K3: every pair checked before anything is written; `FROM=` removes a map.
     const map = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
     for (const pair of maps) {
       const at = pair.lastIndexOf('=');
-      if (at < 1 || at === pair.length - 1) throw new Error('--map FROM=TO bekleniyor: ' + pair);
-      map[pair.slice(0, at).trim()] = pair.slice(at + 1).trim();
+      if (at < 1) throw new Error('--map FROM=TO bekleniyor (silmek için FROM=): ' + pair);
+      const from = pair.slice(0, at).trim(), to = pair.slice(at + 1).trim();
+      if (!to) { delete map[from]; continue; }
+      if (!existsSync(to)) throw new Error(`--map hedefi bu cihazda yok: ${to}; klasörün bu cihazdaki gerçek yolunu ver`);
+      map[from] = to;
     }
     put(file, JSON.stringify(map, null, 2) + '\n');
   }
+  for (const pair of options.workspaces ?? []) {
+    // ADR-0506 K6: `PROJECT=FOLDER` names this machine's folder of a profile (device.yaml); checked before it is written.
+    const at = pair.indexOf('='), name = pair.slice(0, at).trim(), folder = pair.slice(at + 1).trim();
+    if (at < 1 || !folder) throw new Error('--workspace PROJE=KLASOR bekleniyor: ' + pair);
+    if (!existsSync(folder)) throw new Error(`--workspace klasörü bu cihazda yok: ${folder}`);
+    setWorkspace(root, name, folder);
+  }
   const address = url ?? (syncStatus(root).connected ? null : defaultRepository(options.run ?? runTool));
-  const connected = address ? connect(root, address, now) : {connected: 'kept' as const, backup: [] as string[]};
+  const moved = address ? leaveOtherRepository(root, address, now) : [];
+  let connected: {connected: 'new' | 'updated' | 'kept'; backup: string[]};
+  try { connected = address ? connect(root, address, now) : {connected: 'kept', backup: []}; }
+  catch (error) { for (const [from, to] of moved.reverse()) renameSync(to, from); throw error; }
+  connected.backup = [...moved.map(([, to]) => relative(root, to).replace(/\\/g, '/')), ...connected.backup];
   const result = syncAll(root, claudeDir, now);
   const paths = findPathMap(root, home, platform);
   const packageRoot = options.packageRoot ?? process.env.ORKESTRA_PACKAGE_ROOT;
   const command = packageRoot && existsSync(join(packageRoot, 'entry.mjs')) ? ensureCommand(packageRoot, {folder: commandFolder(home)}) : [];
-  const left = [...unmappedFolders(root, platform).map(path => `klasörü bulunamadı: ${path}; orkestra setup --map "${path}=YOL"`),
+  const workspaces = findWorkspaces(root, claudeDir, true);
+  const left = [...unmappedFolders(root, platform).map(path => `klasörü bulunamadı: ${path}; orkestra setup --map "${path}=BU_CIHAZDAKI_KLASOR"`),
+    ...workspaces.missing.map(name => `${name} projesinin bu cihazdaki klasörü bilinmiyor${workspaces.ambiguous[name] ? ' (birden çok klon: ' + workspaces.ambiguous[name].join(', ') + ')' : ''}; orkestra setup --workspace "${name}=KLASOR"`),
     ...command.filter(entry => !entry.written && entry.reason !== 'güncel').map(entry => `orkestra komutu yazılmadı (${entry.reason}): ${entry.path}`)];
-  return {connected: connected.connected, backup: connected.backup, ...result, paths, command: command.map(entry => entry.path), left};
+  return {connected: connected.connected, backup: connected.backup, ...result, paths, workspaces: workspaces.added, command: command.map(entry => entry.path), left};
 }
 // Session start and a new decision: a sync in the background, at most every SYNC_EVERY_MS; never waits.
 export function syncInBackground(root: string, now = Date.now(), env: Record<string, string | undefined> = process.env) {

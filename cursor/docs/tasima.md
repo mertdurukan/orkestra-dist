@@ -49,9 +49,16 @@ eşitleme bir oturum açılınca kendiliğinden olur; hemen göndermek için
 
 `orkestra doctor` taşınma durumunu gösterir: `eşitleme deposu`, `eşitleme`
 (depoya gitmemiş defter ve Claude ayarı sayısı, son hata), `yol eşlemesi`
-(bu cihazda karşılığı olmayan defter klasörleri) ve `github girişi`.
+(bu cihazda karşılığı olmayan defter klasörleri, klasörü olmayan eşlemeler),
+`proje klasörleri` (bu cihazda klasörü bilinmeyen profil), `github girişi` ve
+`github hesabı` (depo etkin hesapta mı, başka hesapta ikinci depo var mı; ADR-0506).
 `orkestra doctor --repair` eksikleri tamamlar: bağlı değilse ve depo varsa
-bağlar, gönderilmemişi gönderir, bulunabilen yolları eşler.
+bağlar, gönderilmemişi gönderir, bulunabilen yolları eşler, klasörü olmayan
+eşlemeyi siler, projelerin tek klonunu `device.yaml`'a yazar.
+
+`gh`'de birden çok hesap girişliyse kurulum yeni depo açmaz; depo etkin olmayan
+hesaptaysa `gh auth switch -u HESAP` ister. Başka bir depoya geçmek için
+`orkestra setup --from URL` yeter: eski klon `sync-backup/` altına alınır.
 
 ## Elle
 
@@ -61,9 +68,11 @@ Bulunamayan bir klasörü eşlemek ya da başka bir depo kullanmak için:
 orkestra setup --from https://github.com/KULLANICI/orkestra-ayarlar.git --map "C:/Mert=$HOME/Mert"
 ```
 
-Projeleri klonlayın. `device.yaml` cihaza aittir ve taşınmaz: proje profili
-kullanıyorsanız `~/.orkestra/config/device.yaml` içindeki `workspace` yollarını
-bu cihaz için yazın. Kimlik kasası (`wincred:`) yalnız Windows'tadır; macOS'ta
+Eşleme hedefi bu cihazda olmalıdır; `--map "FROM="` eşlemeyi siler.
+
+Projeleri klonlayın. `device.yaml` cihaza aittir ve taşınmaz; kurulum, Claude
+Code'da açılmış tek klonu kendisi yazar. Birden çok klon varsa:
+`orkestra setup --workspace "PROJE=KLASOR"`. Kimlik kasası (`wincred:`) yalnız Windows'tadır; macOS'ta
 bağlantı değerleri taşınmaz.
 
 ## Yalnız politika

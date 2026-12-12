@@ -6,11 +6,11 @@ import { fileURLToPath } from 'node:url';
 import { configCommand, loadProfile, parse } from './policy.mts';
 import { tableAge, unpricedModels } from './models.mts';
 import { legacyRoot, rootInfo, rootPath, runtimeRoot } from './state.mts';
-import { listRules, RULES_CHARS, syncStatus } from './config-sync.mts';
+import { listRules, RULES_CHARS, slugOf, syncStatus } from './config-sync.mts';
 import { cursorModel, syncClaudeSettings } from './model-guard.mts';
 import { commandFolder, commandStatus } from './location.mts';
 import { desktopMod } from './successor.mts';
-import { defaultRepository, findPathMap, runTool, setup, syncAll, unmappedFolders, unsynced, type Run } from './portable.mts';
+import { accountRepositories, brokenMaps, defaultRepository, findPathMap, findWorkspaces, githubAccounts, REPOSITORY, runTool, setup, syncAll, unmappedFolders, unsynced, type Run } from './portable.mts';
 import { waitingHandoffs } from './travel.mts';
 
 type Check = {check: string; status: 'ok'|'warn'|'fail'; detail: string};
@@ -256,6 +256,8 @@ export function doctor(root: string, options: Options = {}) {
       if (url) { paths = setup(root, claudeDir, url, [], options.now, {run, home}).paths; repaired.push('eşitleme deposu: ' + url); }
       else if (unsynced(root, claudeDir)) { syncAll(root, claudeDir, options.now); repaired.push('eşitleme'); }
     } catch (error) { add('eşitleme', 'warn', 'onarılamadı: ' + (error as Error).message); }
+    for (const line of brokenMaps(root, true)) repaired.push('yol eşlemesi silindi (klasör yok): ' + line);
+    for (const [name, folder] of Object.entries(findWorkspaces(root, claudeDir, true).added)) repaired.push(`proje klasörü: ${name} → ${folder}`);
     for (const [from, to] of Object.entries({...paths, ...findPathMap(root, home)})) repaired.push(`yol eşlemesi: ${from} → ${to}`);
   }
   const synced = syncStatus(root);
@@ -271,15 +273,32 @@ export function doctor(root: string, options: Options = {}) {
       : 'bu cihazın defterleri ve Claude ayarları depoda');
     const signedIn = /github\.com/i.test(synced.url ?? '') ? run('gh', ['auth', 'status']).ok : null;
     if (signedIn !== null) add('github girişi', signedIn ? 'ok' : 'warn', signedIn ? 'gh girişi var' : 'gh girişi yok; eşitleme push edemez: gh auth login --web');
+    // ADR-0506 K4: the repository's owner is the account git pushes with, and no other signed-in account has its own.
+    const owner = signedIn ? slugOf(synced.url ?? '')?.split('/')[0] : undefined, accounts = owner ? githubAccounts(run) : null;
+    if (owner && accounts?.active) {
+      const others = accountRepositories(run, accounts).filter(login => login.toLowerCase() !== owner);
+      const problems = [...(accounts.active.toLowerCase() !== owner ? [`depo ${owner} hesabında ama gh'de etkin hesap ${accounts.active}; push başarısız olur: gh auth switch -u ${owner}`] : []),
+        ...others.map(login => `${login}/${REPOSITORY} de var; cihazlar iki ayrı depoyla eşitleniyor olabilir, öbür cihazlarda: orkestra setup --from ${synced.url}`)];
+      add('github hesabı', problems.length ? 'warn' : 'ok', problems.length ? problems.join('; ') : `${accounts.active}; eşitleme deposu bu hesapta`);
+    }
   }
   // ADR-0505: handoffs written on another machine, waiting here; `/devam` in a new chat of the folder takes one.
   const waitingHere = waitingHandoffs(root, {now: options.now, home, foreign: true});
   if (waitingHere.length) add('devirler', 'ok', `bu cihazda devralınmayı bekleyen ${waitingHere.length} devir: `
     + waitingHere.slice(0, 5).map(record => `${record.folder ?? 'klasörü bulunamadı'} — ${record.name} (${record.at.slice(0, 16).replace('T', ' ')})`).join('; ')
     + '; o klasörde yeni sohbet açıp /devam yazın');
+  // ADR-0506 K6: without device.yaml (a new machine) a profile of a GitHub repository has no folder here either.
+  if (!existsSync(join(root, 'config', 'device.yaml'))) {
+    const workspaces = findWorkspaces(root, claudeDir);
+    if (workspaces.missing.length) add('proje klasörleri', 'warn', `bu cihazda klasörü bilinmeyen profil: ${workspaces.missing.join(', ')}; `
+      + 'bu projelerde varsayılan profil uygulanır (push kapalı); '
+      + (Object.keys(workspaces.added).length ? 'bulmak için: orkestra doctor --repair' : 'orkestra setup --workspace "PROJE=KLASOR"'));
+  }
+  const broken = brokenMaps(root);
+  if (broken.length) add('yol eşlemesi', 'warn', 'klasörü bu cihazda olmayan eşleme: ' + broken.join(', ') + '; silmek için: orkestra doctor --repair');
   const unmapped = unmappedFolders(root);
   if (unmapped.length) add('yol eşlemesi', 'warn', 'bu cihazda karşılığı olmayan defter klasörü: ' + unmapped.join(', ')
-    + '; orkestra doctor --repair ya da orkestra setup --map "FROM=TO"');
+    + '; klasör bu cihazda varsa: orkestra setup --map "FROM=BU_CIHAZDAKI_KLASOR"');
   const rules = listRules(root), over = rules.filter(rule => rule.size > RULES_CHARS);
   if (rules.length) add('proje kuralları', over.length ? 'warn' : 'ok', `${rules.length} proje`
     + (over.length ? `; ${RULES_CHARS} karakteri aşan, kırpılarak giren: ${over.map(rule => rule.slug).join(', ')}` : ''));

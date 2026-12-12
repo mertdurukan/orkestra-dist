@@ -106,7 +106,9 @@ export function shortcutFile(platform: string = process.platform, folder = deskt
   const name = platform === 'win32' ? 'Orkestra Ayarları.cmd' : platform === 'darwin' ? 'Orkestra Ayarları.command' : 'orkestra-ayarlari.desktop';
   return join(folder, name);
 }
-export function shortcutText(platform: string = process.platform, node = process.execPath, cli = CLI) {
+// ADR-0506 K5: Homebrew's versioned path (`…/Cellar/node/26.4.0/bin/node`) is gone after an upgrade; its `opt` link stays.
+export const stableNode = (node: string) => node.replace(/^(.*)\/Cellar\/(node(?:@[\w.]+)?)\/[^/]+\/bin\/node$/, '$1/opt/$2/bin/node');
+export function shortcutText(platform: string = process.platform, node = stableNode(process.execPath), cli = CLI) {
   if (platform === 'win32')
     return ['@echo off', 'chcp 65001 >nul', 'title Orkestra Ayarları',
       'echo Ayar sayfası tarayıcıda açılıyor. Sayfayı kapatınca bu pencere de kapanır.',
@@ -148,7 +150,7 @@ export function commandFiles(platform: string = process.platform, folder = comma
   const sh = join(folder, 'orkestra');
   return platform === 'win32' ? [join(folder, 'orkestra.cmd'), sh] : [sh];
 }
-export function commandText(kind: 'cmd' | 'sh', packageRoot: string, node = process.execPath) {
+export function commandText(kind: 'cmd' | 'sh', packageRoot: string, node = stableNode(process.execPath)) {
   if (kind === 'cmd') {
     const esc = (text: string) => text.replaceAll('%', '%%');
     const entry = esc(join(packageRoot, 'entry.mjs'));
@@ -164,13 +166,16 @@ export function commandText(kind: 'cmd' | 'sh', packageRoot: string, node = proc
   return ['#!/bin/sh', `# ${COMMAND_MARK}: every Claude Code session start rewrites this file; do not edit.`,
     `N=${quoted(node)}`, '[ -x "$N" ] || N=node', `E=${quoted(entry)}`,
     `[ -f "$E" ] || { echo ${quoted(`orkestra: paket klasoru yok: ${packageRoot}. Yeni bir Claude Code oturumu acinca komut yenilenir.`)} >&2; exit 127; }`,
-    'exec "$N" "$E" cli.mts "$@"', ''].join('\n');
+    // A node that aborts on start (a library Homebrew upgraded away) is named with its fix; a normal run costs nothing more.
+    '"$N" "$E" cli.mts "$@"', 's=$?',
+    '[ $s -lt 126 ] || "$N" -e 0 >/dev/null 2>&1 || echo "orkestra: node acilmiyor ($N); Homebrew ise: brew reinstall node" >&2',
+    'exit $s', ''].join('\n');
 }
 export type CommandFile = {path: string; written: boolean; reason: 'yazıldı' | 'güncel' | 'başkasının dosyası'};
 export function ensureCommand(packageRoot: string, options: {platform?: string; folder?: string; node?: string} = {}): CommandFile[] {
   const platform = options.platform ?? process.platform;
   return commandFiles(platform, options.folder ?? commandFolder()).map(path => {
-    const text = commandText(path.endsWith('.cmd') ? 'cmd' : 'sh', packageRoot, options.node);
+    const text = commandText(path.endsWith('.cmd') ? 'cmd' : 'sh', packageRoot, options.node === undefined ? undefined : stableNode(options.node));
     if (existsSync(path)) {
       const old = readFileSync(path, 'utf8');
       if (old === text) return {path, written: false, reason: 'güncel'};

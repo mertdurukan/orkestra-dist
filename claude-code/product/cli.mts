@@ -55,7 +55,7 @@ export const USAGE: Record<string, string> = {
   'env-check': 'env-check --sql | env-check TASK --work FILE --reference FILE',
   credential: 'credential list --project ID | credential show|set NAME --project ID | credential import --project ID [--apply]',
   sync: 'sync',
-  setup: 'setup [--from URL] [--map FROM=TO ...]',
+  setup: 'setup [--from URL] [--map FROM=TO ...] [--workspace PROJECT=FOLDER ...]',
   decision: 'decision add TEXT [--reason TEXT] [--supersedes K-N[,K-M...]] [--topic FOLDER | --user]',
   knowledge: 'knowledge scan [FOLDER] | knowledge add PATH --type decision|finding|document|script --tags A,B --line TEXT --summary TEXT [--env test|prod|none] [--depends R-N,K-N] [--source PATH ...] [--db NAME --schema FILE] | knowledge fresh [FOLDER] [--schema FILE] | knowledge find TOPIC[,TOPIC] [--folder FOLDER] [--hops N] | knowledge pairs',
   work: 'work show | work add result|open TEXT [--where PATH] | work done N [--topic FOLDER]',
@@ -99,7 +99,7 @@ async function command(argv: string[], root: string) {
     check: { type: 'string' }, paths: { type: 'string' }, allow: { type: 'string', multiple: true }, review: { type: 'boolean' }, 'no-review': { type: 'boolean' }, days: { type: 'string' },
     type: { type: 'string' }, tags: { type: 'string' }, line: { type: 'string' }, summary: { type: 'string' }, env: { type: 'string' },
     depends: { type: 'string' }, source: { type: 'string', multiple: true }, db: { type: 'string' }, schema: { type: 'string' }, folder: { type: 'string' }, hops: { type: 'string' },
-    json: { type: 'boolean' }, map: { type: 'string', multiple: true },
+    json: { type: 'boolean' }, map: { type: 'string', multiple: true }, workspace: { type: 'string', multiple: true },
   } });
   const [command, subject, stage, ...extra] = positionals;
   if (values.help) return HELP;
@@ -163,7 +163,7 @@ async function command(argv: string[], root: string) {
     if (subject) throw new Error('unknown command or excess arguments');
     if (command === 'sync') return syncAll(root, claudeDirOf());
     // Without --from: the repository of the GitHub sign-in (ADR-0504).
-    return setup(root, claudeDirOf(), values.from, values.map ?? []);
+    return setup(root, claudeDirOf(), values.from, values.map ?? [], Date.now(), {workspaces: values.workspace ?? []});
   }
   if (command === 'mcp') {
     // On-demand MCP server in this workspace's MCP file (ADR-0372); dry run unless --apply.
