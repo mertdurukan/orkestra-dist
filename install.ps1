@@ -46,6 +46,9 @@
   claude plugin marketplace add mertdurukan/orkestra-dist; Invoke-Native 'claude plugin marketplace add'
   claude plugin install orkestra@orkestra; Invoke-Native 'claude plugin install orkestra'
   claude plugin install orkestra-devir@orkestra; Invoke-Native 'claude plugin install orkestra-devir'
+  # An earlier install stays on its version; setup needs this one.
+  claude plugin update orkestra@orkestra; Invoke-Native 'claude plugin update orkestra'
+  claude plugin update orkestra-devir@orkestra; Invoke-Native 'claude plugin update orkestra-devir'
 
   $claudeDir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HOME '.claude' }
   $installed = Get-Content (Join-Path $claudeDir 'plugins\installed_plugins.json') -Raw | ConvertFrom-Json

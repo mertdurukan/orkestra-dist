@@ -47,6 +47,9 @@ gh auth setup-git
 claude plugin marketplace add mertdurukan/orkestra-dist
 claude plugin install orkestra@orkestra
 claude plugin install orkestra-devir@orkestra
+# An earlier install stays on its version; setup needs this one.
+claude plugin update orkestra@orkestra
+claude plugin update orkestra-devir@orkestra
 
 claude_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 package=$(node -e 'const p = require("path").join(process.argv[1], "plugins", "installed_plugins.json"); console.log(JSON.parse(require("fs").readFileSync(p, "utf8")).plugins["orkestra@orkestra"][0].installPath)' "$claude_dir")
