@@ -19,12 +19,14 @@ import {noteOpenWork, noteResults, workFile, workFolder, workView} from './work-
 // handoff-dose-claude.json): base: median context of a successor call (33.9k); shared: the system
 // prefix a new session reads from the cache instead of writing it (first call 33.4k, written 16.2k);
 // calls_per_criterion and min_calls: the work took 3-6 calls (median 4) for four criteria, the
-// earlier one-criterion C10 task 5, so the open work is max(min_calls, open criteria); ceiling: the
-// continued chat kept 12/12 acceptance up to 400k; floor: below it a handoff never pays for the lost
+// earlier one-criterion C10 task 5, so the open work is max(min_calls, open criteria); ceiling: one handoff
+// point for the main chat on every device (ADR-0511; it followed each device's compaction, 209k-400k); floor: below it a handoff never pays for the lost
 // conversation; margin: handoff must win by 5% (revision 1).
-export const DEFAULTS = {base: 34000, shared: 17000, calls_per_criterion: 1, min_calls: 4, ceiling: 400000, floor: 100000, margin: 1.05};
+export const DEFAULTS = {base: 34000, shared: 17000, calls_per_criterion: 1, min_calls: 4, ceiling: 260000, floor: 100000, margin: 1.05};
 // Share of the window where the platform's own compaction is near; the ceiling never passes it.
 export const WINDOW_SHARE = 0.85;
+// The continued chat kept 12/12 acceptance up to 400k (C10 r8): the limit of a successor's exemption (ADR-0511).
+export const QUALITY_CAP = 400000;
 // The platform compacts on its own window, not the model's: Claude Code Desktop compacted 1M-window
 // Opus/Sonnet chats at ~245k (561 auto compactions, 14 days to 27.11.2026, p10 233k, p50 245.7k), so the
 // ceiling taken from 1M (400k) never came before it, and Fable (cost crossover 389k with the 1h cache)
@@ -157,16 +159,16 @@ export const rehydrated = (reread: number | undefined, ceiling: number) =>
 // ceiling the turn gets GRACE more calls and then the state block call, and nine calls added at most 30.2k in
 // 95% of 40,413 runs (150k-260k, 14 days of Claude Code transcripts to 05.12.2026; median 13.5k, p99 43.5k).
 // The 1M compaction window the exemption once relied on did not hold: the desktop app compacted at 272,670.
-// Only without a measured compaction point does the 400k quality ceiling stay the limit.
+// Only without a measured compaction point does the 400k quality cap stay the limit.
 export const WIND_UP = 30000;
-export const rehydrateLimit = (ceiling: number, compaction: number | null | undefined, cap: number = DEFAULTS.ceiling) =>
+export const rehydrateLimit = (ceiling: number, compaction: number | null | undefined, cap: number = QUALITY_CAP) =>
   compaction && Number.isFinite(compaction) ? Math.max(ceiling, Math.min(cap, compaction - WIND_UP)) : cap;
 // The context the chat hands off at: the ceiling, or the exemption's limit for a successor that read the work back.
 export function handoffPoint(root: string, platform: string, window: number, reread: number | undefined, cap: number = DEFAULTS.ceiling) {
   const compaction = compactionPoint(root, platform);
   const ceiling = ceilingFor(Math.min(window, compaction ?? Infinity), cap);
   const exempt = rehydrated(reread, ceiling);
-  return {ceiling, compaction, exempt, point: exempt ? rehydrateLimit(ceiling, compaction, cap) : ceiling};
+  return {ceiling, compaction, exempt, point: exempt ? rehydrateLimit(ceiling, compaction) : ceiling};
 }
 export type Decision = {choice: 'continue' | 'handoff'; reason: 'done' | 'floor' | 'ceiling' | 'cost' | 'cheaper' | 'unpriced' | 'user' | 'warm' | 'rehydrate';
   context: number; ceiling: number; remaining: number; continue_units: number; handoff_units: number; cold: boolean};
@@ -195,7 +197,7 @@ export function decideHandoff(input: {context: number; window: number; remaining
   // ADR-0478). A handoff would leave the next chat no room after it reads the work again, so it goes on, but
   // only while the wind-up still fits before the measured compaction (`rehydrateLimit`); then it hands off
   // warm with its state block, which a compaction would lose.
-  if (rehydrated(input.reread, ceiling) && C < rehydrateLimit(ceiling, input.compaction, input.ceiling)) return result('continue', 'rehydrate');
+  if (rehydrated(input.reread, ceiling) && C < rehydrateLimit(ceiling, input.compaction)) return result('continue', 'rehydrate');
   if (C >= ceiling) return result('handoff', 'ceiling');
   // ADR-0445: an interactive chat whose cache is warm hands off only at the ceiling. Every handoff loses what
   // the document does not carry (replay of 13 real handoffs: 23-24 losses whichever document), and the
