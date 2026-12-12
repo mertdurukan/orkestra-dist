@@ -7,48 +7,52 @@ geçmişi ve oturumlar depoya gitmez; gizli bilgi içeren dosya eşitlemeyi durd
 Bağlandıktan sonra eşitleme kendiliğinden çalışır: her oturum başında ve her
 `decision add` sonrasında arka planda. Elle: `orkestra sync`.
 
-## İlk cihaz (Windows, PowerShell)
+## Tek satır (ADR-0504)
 
-Özel depoyu bir kez açın ve bağlayın:
+İlk cihazda da yeni cihazda da aynı satır. Eksik araçları (`node` 24+, `git`,
+`gh`; macOS'ta Homebrew, Windows'ta winget ile) ve Claude Code'u kurar, GitHub
+girişi için tarayıcıyı açar, Orkestra eklentisini kurar ve `orkestra setup`
+çalıştırır. `setup` eşitleme deposunu GitHub girişinizin kullanıcısından bulur
+(`KULLANICI/orkestra-ayarlar`; yoksa özel olarak açar), ayarları çeker, eski
+cihazdaki klasörleri ev klasörünüzde aynı göreli yolda bulup eşler
+(`C:\Mert\x` → `~/Mert/x`) ve `orkestra` komutunu yazar. Size kalanlar:
+tarayıcıda GitHub onayı, Claude Code'a giriş ve `setup`'ın sonunda listelenenler.
 
-```powershell
-gh repo create orkestra-ayarlar --private
+macOS (Terminal):
+
+```zsh
+curl -fsSL https://raw.githubusercontent.com/mertdurukan/orkestra-dist/main/install.sh | sh
 ```
 
+Windows (PowerShell):
+
 ```powershell
-orkestra setup --from https://github.com/KULLANICI/orkestra-ayarlar.git
+irm https://raw.githubusercontent.com/mertdurukan/orkestra-dist/main/install.ps1 | iex
 ```
 
-## Yeni cihaz (macOS, zsh)
+macOS'ta Homebrew yoksa betik kurulum komutunu yazıp durur (yönetici parolası
+ister); onu çalıştırıp satırı yeniden çalıştırın.
 
-1. Araçları kurun ve GitHub'a girin:
+## Denetim ve onarım
 
-   ```zsh
-   brew install node git gh
-   gh auth login
-   gh auth setup-git
-   ```
+`orkestra doctor` taşınma durumunu gösterir: `eşitleme deposu`, `eşitleme`
+(depoya gitmemiş defter ve Claude ayarı sayısı, son hata), `yol eşlemesi`
+(bu cihazda karşılığı olmayan defter klasörleri) ve `github girişi`.
+`orkestra doctor --repair` eksikleri tamamlar: bağlı değilse ve depo varsa
+bağlar, gönderilmemişi gönderir, bulunabilen yolları eşler.
 
-2. Claude Code'u ve Orkestra eklentisini kurun, `claude` ile bir oturum açıp
-   kapatın; oturum `~/.local/bin/orkestra` komutunu yazar:
+## Elle
 
-   ```zsh
-   claude plugin marketplace add mertdurukan/orkestra-dist
-   claude plugin install orkestra@orkestra
-   ```
+Bulunamayan bir klasörü eşlemek ya da başka bir depo kullanmak için:
 
-3. Ayarları çekin. `--map` eski cihazdaki klasörü bu cihazdakine eşler; git
-   deposu olan projeler `origin` adresinden zaten eşleşir, eşleme git dışı
-   klasörler içindir:
+```zsh
+orkestra setup --from https://github.com/KULLANICI/orkestra-ayarlar.git --map "C:/Mert=$HOME/Mert"
+```
 
-   ```zsh
-   orkestra setup --from https://github.com/KULLANICI/orkestra-ayarlar.git --map "C:/Mert=$HOME/Mert"
-   ```
-
-4. Projeleri klonlayın. `device.yaml` cihaza aittir ve taşınmaz: proje
-   profili kullanıyorsanız `~/.orkestra/config/device.yaml` içindeki
-   `workspace` yollarını bu cihaz için yazın. Kimlik kasası (`wincred:`)
-   yalnız Windows'tadır; macOS'ta bağlantı değerleri taşınmaz.
+Projeleri klonlayın. `device.yaml` cihaza aittir ve taşınmaz: proje profili
+kullanıyorsanız `~/.orkestra/config/device.yaml` içindeki `workspace` yollarını
+bu cihaz için yazın. Kimlik kasası (`wincred:`) yalnız Windows'tadır; macOS'ta
+bağlantı değerleri taşınmaz.
 
 ## Yalnız politika
 

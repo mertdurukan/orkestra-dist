@@ -129,7 +129,8 @@ const remoteHas = (dir: string) => git(dir, ['rev-parse', '--verify', '-q', `ref
 export function syncStatus(root: string) {
   const dir = configDir(root);
   if (!connected(root)) return {connected: false as const};
-  const url = git(dir, ['remote', 'get-url', 'origin']).out || null;
+  // The address as written, before any `url.*.insteadOf` rewrite.
+  const url = git(dir, ['config', '--get', 'remote.origin.url']).out || null;
   let last: number | null = null;
   try { last = statSync(join(dir, '.git', 'FETCH_HEAD')).mtimeMs; } catch { /* never fetched */ }
   const pending = git(dir, ['status', '--porcelain']).out.split('\n').filter(Boolean).length;

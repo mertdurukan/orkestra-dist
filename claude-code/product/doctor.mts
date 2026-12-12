@@ -10,12 +10,13 @@ import { listRules, RULES_CHARS, syncStatus } from './config-sync.mts';
 import { cursorModel, syncClaudeSettings } from './model-guard.mts';
 import { commandFolder, commandStatus } from './location.mts';
 import { desktopMod } from './successor.mts';
+import { defaultRepository, findPathMap, runTool, setup, syncAll, unmappedFolders, unsynced, type Run } from './portable.mts';
 
 type Check = {check: string; status: 'ok'|'warn'|'fail'; detail: string};
 // sources: the old root and its MSIX copies (tests pass their own); packages: where platform packages are installed.
 type Options = {project?: string; cwd?: string; home?: string; nodeVersion?: string; repair?: boolean; now?: number;
   claudeDir?: string; core?: string; sources?: {legacy: string | null; copies: string[]}; packages?: string;
-  runtime?: string; env?: NodeJS.ProcessEnv};
+  runtime?: string; env?: NodeJS.ProcessEnv; run?: Run};
 
 const PROBE = 'doctor-probe';
 const PLATFORMS: {name: string; label: string; files: (cwd: string, home: string) => string[]}[] = [
@@ -235,15 +236,44 @@ export function doctor(root: string, options: Options = {}) {
     }
   }
 
-  // Sync repository and project rules (ADR-0397).
+  const cwd = options.cwd ?? process.cwd();
+  const home = options.home ?? homedir();
+  // A test passing `home` must not read the real CLAUDE_CONFIG_DIR.
+  const claudeDir = options.claudeDir
+    ?? (options.home !== undefined ? join(home, '.claude') : process.env.CLAUDE_CONFIG_DIR || join(home, '.claude'));
+  const env = options.env ?? process.env;
+  // A test passing `home` must not ask the device's GitHub sign-in either.
+  const run: Run = options.run ?? (options.home !== undefined ? () => ({ok: false, out: ''}) : runTool);
+
+  // Sync repository and project rules (ADR-0397); moving between machines (ADR-0503, ADR-0504).
+  if (repair) {
+    // Connects only to a repository that already exists (a new machine); making one is `orkestra setup`.
+    let url: string | null = null;
+    if (!syncStatus(root).connected) try { url = defaultRepository(run, false); } catch { /* no GitHub sign-in */ }
+    let paths: Record<string, string> = {};
+    try {
+      if (url) { paths = setup(root, claudeDir, url, [], options.now, {run, home}).paths; repaired.push('eşitleme deposu: ' + url); }
+      else if (unsynced(root, claudeDir)) { syncAll(root, claudeDir, options.now); repaired.push('eşitleme'); }
+    } catch (error) { add('eşitleme', 'warn', 'onarılamadı: ' + (error as Error).message); }
+    for (const [from, to] of Object.entries({...paths, ...findPathMap(root, home)})) repaired.push(`yol eşlemesi: ${from} → ${to}`);
+  }
   const synced = syncStatus(root);
-  if (!synced.connected) add('eşitleme deposu', 'ok', 'bağlı değil (isteğe bağlı)');
+  if (!synced.connected) add('eşitleme deposu', 'ok', 'bağlı değil (isteğe bağlı); bağlamak için: orkestra setup');
   else add('eşitleme deposu', synced.ahead || synced.pending ? 'warn' : 'ok', `${synced.url}; son eşitleme `
     + (synced.last ? new Date(synced.last).toISOString().slice(0, 16).replace('T', ' ') : 'hiç')
     + (synced.pending ? `; ${synced.pending} değişiklik gönderilmedi` : '') + (synced.ahead ? `; ${synced.ahead} commit gönderilmedi` : ''));
-  // ADR-0503: the background sync's last failure, until a sync succeeds.
-  const syncError = join(root, 'state', 'sync-error.txt');
-  if (synced.connected && existsSync(syncError)) add('eşitleme deposu', 'warn', 'son eşitleme başarısız: ' + readFileSync(syncError, 'utf8').trim() + '; orkestra sync');
+  if (synced.connected) {
+    // ADR-0503: the background sync's last failure, until a sync succeeds; ADR-0504: what this machine has not sent.
+    const syncError = join(root, 'state', 'sync-error.txt'), waiting = unsynced(root, claudeDir);
+    if (existsSync(syncError)) add('eşitleme', 'warn', 'son eşitleme başarısız: ' + readFileSync(syncError, 'utf8').trim() + '; orkestra sync');
+    else add('eşitleme', waiting ? 'warn' : 'ok', waiting ? `${waiting} defter / Claude ayarı depoya gitmedi; orkestra sync ya da doctor --repair`
+      : 'bu cihazın defterleri ve Claude ayarları depoda');
+    const signedIn = /github\.com/i.test(synced.url ?? '') ? run('gh', ['auth', 'status']).ok : null;
+    if (signedIn !== null) add('github girişi', signedIn ? 'ok' : 'warn', signedIn ? 'gh girişi var' : 'gh girişi yok; eşitleme push edemez: gh auth login --web');
+  }
+  const unmapped = unmappedFolders(root);
+  if (unmapped.length) add('yol eşlemesi', 'warn', 'bu cihazda karşılığı olmayan defter klasörü: ' + unmapped.join(', ')
+    + '; orkestra doctor --repair ya da orkestra setup --map "FROM=TO"');
   const rules = listRules(root), over = rules.filter(rule => rule.size > RULES_CHARS);
   if (rules.length) add('proje kuralları', over.length ? 'warn' : 'ok', `${rules.length} proje`
     + (over.length ? `; ${RULES_CHARS} karakteri aşan, kırpılarak giren: ${over.map(rule => rule.slug).join(', ')}` : ''));
@@ -258,12 +288,6 @@ export function doctor(root: string, options: Options = {}) {
     }
   }
 
-  const cwd = options.cwd ?? process.cwd();
-  const home = options.home ?? homedir();
-  // A test passing `home` must not read the real CLAUDE_CONFIG_DIR.
-  const claudeDir = options.claudeDir
-    ?? (options.home !== undefined ? join(home, '.claude') : process.env.CLAUDE_CONFIG_DIR || join(home, '.claude'));
-  const env = options.env ?? process.env;
   // A test passing `home` must not read the device's runtime either.
   const runtime = options.runtime ?? (options.home !== undefined ? join(home, '.orkestra', 'runtime') : runtimeRoot(env));
   const update = updateStatus(runtime, env, options.now);

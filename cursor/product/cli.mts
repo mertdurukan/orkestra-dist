@@ -55,7 +55,7 @@ export const USAGE: Record<string, string> = {
   'env-check': 'env-check --sql | env-check TASK --work FILE --reference FILE',
   credential: 'credential list --project ID | credential show|set NAME --project ID | credential import --project ID [--apply]',
   sync: 'sync',
-  setup: 'setup --from URL [--map FROM=TO ...]',
+  setup: 'setup [--from URL] [--map FROM=TO ...]',
   decision: 'decision add TEXT [--reason TEXT] [--supersedes K-N[,K-M...]] [--topic FOLDER | --user]',
   knowledge: 'knowledge scan [FOLDER] | knowledge add PATH --type decision|finding|document|script --tags A,B --line TEXT --summary TEXT [--env test|prod|none] [--depends R-N,K-N] [--source PATH ...] [--db NAME --schema FILE] | knowledge fresh [FOLDER] [--schema FILE] | knowledge find TOPIC[,TOPIC] [--folder FOLDER] [--hops N] | knowledge pairs',
   work: 'work show | work add result|open TEXT [--where PATH] | work done N [--topic FOLDER]',
@@ -162,7 +162,7 @@ async function command(argv: string[], root: string) {
     // Moving between machines (ADR-0503): ledgers, Claude settings and policy through the sync repository.
     if (subject) throw new Error('unknown command or excess arguments');
     if (command === 'sync') return syncAll(root, claudeDirOf());
-    if (!values.from) throw new Error('setup needs --from URL');
+    // Without --from: the repository of the GitHub sign-in (ADR-0504).
     return setup(root, claudeDirOf(), values.from, values.map ?? []);
   }
   if (command === 'mcp') {

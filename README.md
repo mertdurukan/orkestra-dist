@@ -4,6 +4,22 @@ Bu depo otomatik üretilir (ADR-0406); elle değiştirmeyin. Kaynak gizli depoda
 paketler yeniden derlenir ve `update/latest.json` imzalanır. Kurulu paketler kendilerini saatte bir denetler
 ve yeni sürümü arka planda indirir; değişiklik bir sonraki hook çalışmasında devreye girer.
 
+## Yeni cihaz (tek satır)
+
+Eksik araçları, Claude Code eklentisini, GitHub girişini ve ayar eşitlemesini kurar (ADR-0504).
+
+macOS:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/mertdurukan/orkestra-dist/main/install.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/mertdurukan/orkestra-dist/main/install.ps1 | iex
+```
+
 ## Claude Code
 
 ```powershell

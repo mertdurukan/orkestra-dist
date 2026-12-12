@@ -5,9 +5,12 @@
 // Every mirrored file is scanned for secrets first; one found stops the run before anything is committed.
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { connect, sync, syncStatus } from './config-sync.mts';
+import { mapped } from './memory.mts';
+import { commandFolder, ensureCommand } from './location.mts';
 
 export const SYNC_EVERY_MS = 2 * 60_000;
 const LOCK_STALE_MS = 10 * 60_000;
@@ -135,9 +138,71 @@ export function syncAll(root: string, claudeDir: string, now = Date.now()) {
     throw failure;
   } finally { rmSync(lock, {force: true}); }
 }
-// A new machine: the path map (`FROM=TO`, this machine only), the connection, the first sync.
-export function setup(root: string, claudeDir: string, url: string, maps: string[] = [], now = Date.now()) {
-  const file = join(root, 'config', 'paths.local.json');
+// ADR-0504: the tools setup and doctor ask (gh); tests pass their own.
+export type Run = (command: string, args: string[]) => {ok: boolean; out: string};
+export const runTool: Run = (command, args) => {
+  const result = spawnSync(command, args, {encoding: 'utf8', windowsHide: true, timeout: 60_000, env: {...process.env, GH_PROMPT_DISABLED: '1'}});
+  return {ok: result.status === 0, out: (result.stdout ?? '').trim()};
+};
+export const REPOSITORY = 'orkestra-ayarlar';
+// The sync repository of the GitHub sign-in: `<login>/orkestra-ayarlar`, made private when missing and `create`.
+export function defaultRepository(run: Run = runTool, create = true) {
+  const login = run('gh', ['api', 'user', '-q', '.login']);
+  if (!login.ok || !login.out) throw new Error('GitHub girişi yok: gh auth login --web');
+  const name = login.out + '/' + REPOSITORY;
+  if (!run('gh', ['repo', 'view', name, '--json', 'name']).ok) {
+    if (!create) return null;
+    if (!run('gh', ['repo', 'create', name, '--private']).ok) throw new Error('depo açılamadı: gh repo create ' + name + ' --private');
+  }
+  return 'https://github.com/' + name + '.git';
+}
+
+// K3: a ledger's folder written on another kind of system (a drive path on macOS/Linux, a POSIX one on Windows).
+const DRIVE = /^[A-Za-z]:[\\/]/;
+const foreign = (path: string, platform: string) => platform === 'win32' ? path.startsWith('/') : DRIVE.test(path);
+const FOLDERS = /^(?:Klasör|Depo klasörü): (.+)$/gm;
+function ledgerFolders(root: string) {
+  const dir = join(root, 'state', 'memory'), found = new Set<string>();
+  let names: string[] = [];
+  try { names = readdirSync(dir).filter(name => name.endsWith('.md')); } catch { return []; }
+  for (const name of names) for (const match of readFileSync(join(dir, name), 'utf8').slice(0, 1000).matchAll(FOLDERS)) found.add(match[1].trim());
+  return [...found].sort();
+}
+// Ledger folders from another system with no folder here after the path map.
+export function unmappedFolders(root: string, platform: string = process.platform) {
+  return ledgerFolders(root).filter(path => foreign(path, platform) && !existsSync(mapped(root, path)));
+}
+// The same relative path under the home folder (`C:\Mert\x` →`~/Mert/x`) maps its top folder (`C:/Mert` → `~/Mert`).
+export function findPathMap(root: string, home: string = homedir(), platform: string = process.platform) {
+  const file = join(root, 'config', 'paths.local.json'), added: Record<string, string> = {};
+  for (const path of unmappedFolders(root, platform)) {
+    if (existsSync(mapped(root, path))) continue;
+    const drive = DRIVE.test(path) ? path.slice(0, 2) : '', parts = path.slice(drive.length).split(/[\\/]+/).filter(Boolean);
+    const at = parts.findIndex((_, index) => existsSync(join(home, ...parts.slice(index))));
+    if (at < 0) continue;
+    const map = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+    const from = drive + '/' + parts.slice(0, at + 1).join('/');
+    map[from] = added[from] = join(home, parts[at]);
+    put(file, JSON.stringify(map, null, 2) + '\n');
+  }
+  return added;
+}
+// Local ledgers and Claude settings whose repository copy differs or is missing.
+export function unsynced(root: string, claudeDir: string) {
+  if (!syncStatus(root).connected) return 0;
+  let count = 0;
+  for (const group of groups(root, claudeDir)) for (const file of group.files()) {
+    const target = join(root, 'config', group.name, file);
+    if (!existsSync(target) || !same(readFileSync(target), readFileSync(join(group.local, file)))) count++;
+  }
+  return count;
+}
+
+// A new machine: the path map (`FROM=TO`, this machine only), the connection, the first sync. Without a URL the
+// repository of the GitHub sign-in (ADR-0504); then the path map it can find, the `orkestra` command and what is left.
+export type SetupOptions = {run?: Run; home?: string; platform?: string; packageRoot?: string};
+export function setup(root: string, claudeDir: string, url?: string, maps: string[] = [], now = Date.now(), options: SetupOptions = {}) {
+  const file = join(root, 'config', 'paths.local.json'), home = options.home ?? homedir(), platform = options.platform ?? process.platform;
   if (maps.length) {
     const map = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
     for (const pair of maps) {
@@ -147,8 +212,15 @@ export function setup(root: string, claudeDir: string, url: string, maps: string
     }
     put(file, JSON.stringify(map, null, 2) + '\n');
   }
-  const connected = connect(root, url, now);
-  return {connected: connected.connected, backup: connected.backup, ...syncAll(root, claudeDir, now)};
+  const address = url ?? (syncStatus(root).connected ? null : defaultRepository(options.run ?? runTool));
+  const connected = address ? connect(root, address, now) : {connected: 'kept' as const, backup: [] as string[]};
+  const result = syncAll(root, claudeDir, now);
+  const paths = findPathMap(root, home, platform);
+  const packageRoot = options.packageRoot ?? process.env.ORKESTRA_PACKAGE_ROOT;
+  const command = packageRoot && existsSync(join(packageRoot, 'entry.mjs')) ? ensureCommand(packageRoot, {folder: commandFolder(home)}) : [];
+  const left = [...unmappedFolders(root, platform).map(path => `klasörü bulunamadı: ${path}; orkestra setup --map "${path}=YOL"`),
+    ...command.filter(entry => !entry.written && entry.reason !== 'güncel').map(entry => `orkestra komutu yazılmadı (${entry.reason}): ${entry.path}`)];
+  return {connected: connected.connected, backup: connected.backup, ...result, paths, command: command.map(entry => entry.path), left};
 }
 // Session start and a new decision: a sync in the background, at most every SYNC_EVERY_MS; never waits.
 export function syncInBackground(root: string, now = Date.now(), env: Record<string, string | undefined> = process.env) {
