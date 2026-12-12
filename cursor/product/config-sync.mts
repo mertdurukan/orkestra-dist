@@ -6,12 +6,12 @@
 // The user's own git / gh sign-in is used; no token is stored.
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { treeOf } from './topics.mts';
 
 export const RULES_CHARS = 4000;
-export const PULL_EVERY_MS = 10 * 60_000;
-const IGNORE = 'device.yaml\n*.local.*\n*.tmp\n';
+// ADR-0503: backups too (`device.yaml.bak` holds this machine's paths).
+const IGNORE = 'device.yaml*\n*.bak*\n*.local.*\n*.tmp\n';
 const SEGMENT = /^[a-z0-9][a-z0-9._-]{0,99}$/;
 const BRANCH = 'main';
 
@@ -197,19 +197,4 @@ export function sync(root: string, now = Date.now()) {
     : Number(git(dir, ['rev-list', '--count', 'HEAD']).out || 0);
   if (ahead) must(dir, ['push', '-q', '-u', 'origin', `HEAD:${BRANCH}`], 'push');
   return {committed, pulled, pushed: ahead};
-}
-
-// Session start: take the repository's changes in the background, at most every PULL_EVERY_MS
-// (FETCH_HEAD's time). Never pushes, never waits; a failure shows in the settings page's status.
-export function pullInBackground(root: string, now = Date.now()) {
-  const dir = configDir(root);
-  if (!connected(root)) return false;
-  try { if (now - statSync(join(dir, '.git', 'FETCH_HEAD')).mtimeMs < PULL_EVERY_MS) return false; } catch { /* never fetched */ }
-  try {
-    const child = spawn('git', ['pull', '-q', '--ff-only', 'origin', BRANCH], {cwd: dir, detached: true, stdio: 'ignore', windowsHide: true,
-      env: {...process.env, GIT_TERMINAL_PROMPT: '0'}});
-    child.on('error', () => {});
-    child.unref();
-    return true;
-  } catch { return false; }
 }

@@ -241,6 +241,9 @@ export function doctor(root: string, options: Options = {}) {
   else add('eşitleme deposu', synced.ahead || synced.pending ? 'warn' : 'ok', `${synced.url}; son eşitleme `
     + (synced.last ? new Date(synced.last).toISOString().slice(0, 16).replace('T', ' ') : 'hiç')
     + (synced.pending ? `; ${synced.pending} değişiklik gönderilmedi` : '') + (synced.ahead ? `; ${synced.ahead} commit gönderilmedi` : ''));
+  // ADR-0503: the background sync's last failure, until a sync succeeds.
+  const syncError = join(root, 'state', 'sync-error.txt');
+  if (synced.connected && existsSync(syncError)) add('eşitleme deposu', 'warn', 'son eşitleme başarısız: ' + readFileSync(syncError, 'utf8').trim() + '; orkestra sync');
   const rules = listRules(root), over = rules.filter(rule => rule.size > RULES_CHARS);
   if (rules.length) add('proje kuralları', over.length ? 'warn' : 'ok', `${rules.length} proje`
     + (over.length ? `; ${RULES_CHARS} karakteri aşan, kırpılarak giren: ${over.map(rule => rule.slug).join(', ')}` : ''));

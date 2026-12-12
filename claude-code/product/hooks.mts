@@ -31,7 +31,8 @@ import {checkout, decisionBlock, decisionIndex, disableAutoMemory, importClaudeM
 import {message, STATE_HEADING} from './messages.mts';
 import {viewableCopy, viewableMentions} from './viewable.mts';
 import {describeEnvironments, needsEnvironments} from './environments.mts';
-import {projectRules, pullInBackground} from './config-sync.mts';
+import {projectRules} from './config-sync.mts';
+import {syncInBackground} from './portable.mts';
 import {MIN_STEMS, repositoryFile, repositoryOf, stems, topicConfig, topicKeys, TOUCH_MS, withTopics} from './topics.mts';
 import {cacheLifetime, noteUnpriced, profileFor, windowFor, writeUnits} from './models.mts';
 import {modelRefusal, syncClaudeSettings} from './model-guard.mts';
@@ -2832,8 +2833,8 @@ export function handle(platform: string, eventName: string, raw: Bag, options: O
   return dialect(raw.tool_name, () => handleCall(platform, eventName, raw, options));
 }
 function handleCall(platform: string, eventName: string, raw: Bag, options: Options): Outcome {
-  // The sync repository (ADR-0397) is pulled when a session starts, so its first prompt reads fresh rules.
-  if (PHASES[eventName] === 'start' && raw.source !== 'compact') pullInBackground(options.root ?? rootPath(), options.now);
+  // The sync repository (ADR-0397) syncs when a session starts, so its first prompt reads fresh rules and ledgers (ADR-0503).
+  if (PHASES[eventName] === 'start' && raw.source !== 'compact') syncInBackground(options.root ?? rootPath(), options.now);
   let outcome = handleEvent(platform, eventName, raw, options);
   if (platform === 'cursor' && PHASES[eventName] === 'post') outcome = withCarry(platform, eventName, raw, options, outcome);
   const wound = outcome.block || outcome.decision === 'deny' ? null : windUp(platform, eventName, raw, options);
@@ -3064,8 +3065,8 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       state.opened = true;
       // Working rules (ADR-0383) go in once per session; Cursor reads them from the package's rules/.
       // Project rules (ADR-0397) follow them, matched by the folder's origin remote; the sync repository
-      // is pulled in the background first (at most every 10 minutes), for the next session to read.
-      if (!state.ruled) pullInBackground(root, now);
+      // syncs in the background first (at most every 2 minutes, ADR-0503), for the next session to read.
+      if (!state.ruled) syncInBackground(root, now, env);
       const rules = !state.ruled
         ? [platform === 'cursor' || platform === 'antigravity' ? null : behaviorRules(env, languageOf(root, event.cwd, env)), projectRules(root, event.cwd, env)].filter(Boolean).join('\n\n') || null : null;
       state.ruled = true;

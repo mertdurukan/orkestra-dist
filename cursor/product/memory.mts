@@ -17,6 +17,7 @@ import {basename, dirname, join, relative, resolve, isAbsolute} from 'node:path'
 import {digest, redact} from './state.mts';
 import {ASKED_CHARS} from './handoff.mts';
 import {renameWithRetry} from './fsutil.mts';
+import {originUrl, slugOf} from './config-sync.mts';
 
 export const ANSWER_CHARS = 600, DECISION_CHARS = 600, INDEX_CHARS = 4500, INDEX_LINE = 120;
 const OPTION = /\*\*[A-Z]\)\*\*/;
@@ -56,10 +57,60 @@ export function memoryFile(root: string, common: string) {
 export function topicFile(root: string, folder: string) {
   return join(root, 'state', 'memory', slug(basename(folder)) + '-' + digest(['topic', key(resolve(folder))]).slice(0, 8) + '.md');
 }
+// ADR-0503: a ledger travels to other machines, where its folder has another path. A repository's ledger names
+// the repository (`Depo: owner/repo`, from its origin; without one `Depo klasörü: PATH`); a folder's names the
+// folder (`Klasör:`), compared through this machine's path map (`config/paths.local.json`, {"FROM": "TO"}).
+const REPO = /^Depo: (.+)$/m, REPO_FOLDER = /^Depo klasörü: (.+)$/m;
+const heads = new Map<string, string>();
+function pathMap(root: string): [string, string][] {
+  try { return Object.entries(JSON.parse(readFileSync(join(root, 'config', 'paths.local.json'), 'utf8'))).map(([from, to]) => [from, String(to)]); }
+  catch { return []; }
+}
+export function mapped(root: string, path: string) {
+  for (const [from, to] of pathMap(root)) {
+    const prefix = key(from).replace(/\/+$/, ''), whole = key(path);
+    if (whole === prefix || whole.startsWith(prefix + '/')) return resolve(to, '.' + path.replaceAll('\\', '/').slice(prefix.length));
+  }
+  return path;
+}
+// The ledger whose head matches, among this machine's ledgers.
+function findLedger(root: string, matches: (head: string) => boolean) {
+  const dir = join(root, 'state', 'memory');
+  let names: string[] = [];
+  try { names = readdirSync(dir).filter(name => name.endsWith('.md')); } catch { return null; }
+  for (const name of names) if (matches(readFileSync(join(dir, name), 'utf8').slice(0, 1000))) return join(dir, name);
+  return null;
+}
+function repositoryHead(found: {root: string; common: string}) {
+  const url = originUrl(found.root), name = url ? slugOf(url) : null;
+  return name ? 'Depo: ' + name : 'Depo klasörü: ' + dirname(found.common);
+}
+// A folder's ledger (outside git, or `--topic`): this machine's own, else one whose folder maps here.
+export function topicLedger(root: string, folder: string) {
+  const own = topicFile(root, folder);
+  if (existsSync(own)) return own;
+  return findLedger(root, head => { const named = FOLDER.exec(head)?.[1]; return !!named && key(mapped(root, named)) === key(resolve(folder)); }) ?? own;
+}
 // The ledger a chat in `cwd` writes: its repository's, outside git the folder's own.
 export function projectMemory(root: string, cwd: string) {
   const found = checkout(resolve(cwd));
-  return found ? memoryFile(root, found.common) : topicFile(root, cwd);
+  if (!found) return topicLedger(root, cwd);
+  const own = memoryFile(root, found.common), head = repositoryHead(found);
+  if (!existsSync(own)) {
+    const other = findLedger(root, text => {
+      // A folder outside git on the other machine that is a clone here (vibe-cinematic, 12.12.2026) has its folder's ledger.
+      const name = REPO.exec(text)?.[0], folder = REPO_FOLDER.exec(text)?.[1] ?? FOLDER.exec(text)?.[1];
+      return name ? name === head : !!folder && key(mapped(root, folder)) === key(dirname(found.common));
+    });
+    if (other) return other;
+    heads.set(own, head);
+    return own;
+  }
+  // A ledger written before ADR-0503 gets its head the first time it is found.
+  const text = readFileSync(own, 'utf8');
+  if (!REPO.test(text.slice(0, 1000)) && !REPO_FOLDER.test(text.slice(0, 1000)))
+    writeFileSync(own, text.replace(/^(# Karar defteri\r?\n\r?\n)?/, (title: string) => (title || '') + head + '\n\n'));
+  return own;
 }
 // Personal preferences: one ledger for every chat on this computer.
 export const userLedger = (root: string) => join(root, 'state', 'memory', 'kisisel.md');
@@ -78,7 +129,7 @@ export function ledgers(root: string, cwd: string) {
   for (const name of names) {
     const file = join(dir, name);
     if (file === own) continue;
-    const folder = FOLDER.exec(readFileSync(file, 'utf8').slice(0, 1000))?.[1];
+    const named = FOLDER.exec(readFileSync(file, 'utf8').slice(0, 1000))?.[1], folder = named && mapped(root, named);
     if (folder && bases.some(base => { const path = relative(base, folder); return !path.startsWith('..') && !isAbsolute(path); })) files.push(file);
   }
   return files;
@@ -92,7 +143,7 @@ export function decisionBlock(answer: string | undefined) {
 }
 function append(file: string, folder: string | undefined, body: (id: string) => string) {
   mkdirSync(dirname(file), {recursive: true});
-  if (!existsSync(file)) appendFileSync(file, '# Karar defteri\n\n' + (folder ? 'Klasör: ' + resolve(folder) + '\n\n' : '')
+  if (!existsSync(file)) appendFileSync(file, '# Karar defteri\n\n' + (folder ? 'Klasör: ' + resolve(folder) + '\n\n' : heads.has(file) ? heads.get(file) + '\n\n' : '')
     + 'Bu konudaki sohbetlerde alınan kararlar (ADR-0448). Düzenlenebilir, silinebilir.\n');
   const ids = [...readFileSync(file, 'utf8').matchAll(ID)].map(match => Number(match[1]));
   const id = 'K-' + (Math.max(0, ...ids) + 1);
@@ -146,7 +197,7 @@ export function decisionCommand(root: string, cwd: string, action: string | unde
   if (topic && !(existsSync(topic) && statSync(topic).isDirectory())) throw new Error('no folder ' + topic);
   // `--topic` naming the checkout root is the repository's own ledger.
   const own = topic && checkout(topic)?.root === topic ? undefined : topic;
-  const file = own ? topicFile(root, own) : projectMemory(root, topic ?? cwd);
+  const file = own ? topicLedger(root, own) : projectMemory(root, topic ?? cwd);
   // Ids are per ledger: a replaced id that another ledger this chat reads also holds is ambiguous (K-40 marked
   // the repository's K-27 while meaning the topic's), so the model names the ledger with `--topic`.
   for (const sid of options.topic ? [] : supersededIds(options.supersedes)) {

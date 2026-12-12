@@ -14,6 +14,7 @@ import { connectorsCommand } from './connectors.mts';
 import { workCommand } from './work-state.mts';
 import { delegateCommand } from './delegate.mts';
 import { decisionCommand } from './memory.mts';
+import { claudeDirOf, setup, syncAll, syncInBackground } from './portable.mts';
 import { toolsCommand } from './tools.mts';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -29,7 +30,7 @@ import { unsavedCommand } from './session-save.mts';
 // usage and the actual model are recorded by the platform hooks; diagnosis is `summary --field teshis`.
 const commands = ['init', 'doctor', 'settings-path', 'settings-export', 'settings-import', 'settings-set', 'settings-location', 'settings-ui', 'profile',
   'start', 'status', 'checkpoint', 'close', 'handoff', 'archive',
-  'pause', 'resume', 'cancel', 'replan', 'approve', 'summary', 'continuation', 'metrics', 'migrate', 'finding', 'gate-verdict', 'mcp', 'lean', 'connectors', 'env-check', 'credential', 'decision', 'work', 'delegate', 'tools', 'knowledge', 'unsaved'];
+  'pause', 'resume', 'cancel', 'replan', 'approve', 'summary', 'continuation', 'metrics', 'migrate', 'finding', 'gate-verdict', 'mcp', 'lean', 'connectors', 'env-check', 'credential', 'decision', 'sync', 'setup', 'work', 'delegate', 'tools', 'knowledge', 'unsaved'];
 
 // One syntax line per command: `--help` returns them and a malformed call names its own line, so a
 // model never has to guess the form (25.11.2026: 42 of 58 launcher failures were guessed forms).
@@ -53,6 +54,8 @@ export const USAGE: Record<string, string> = {
   connectors: 'connectors status | connectors suggest | connectors off|on [SERVER] [--apply]',
   'env-check': 'env-check --sql | env-check TASK --work FILE --reference FILE',
   credential: 'credential list --project ID | credential show|set NAME --project ID | credential import --project ID [--apply]',
+  sync: 'sync',
+  setup: 'setup --from URL [--map FROM=TO ...]',
   decision: 'decision add TEXT [--reason TEXT] [--supersedes K-N[,K-M...]] [--topic FOLDER | --user]',
   knowledge: 'knowledge scan [FOLDER] | knowledge add PATH --type decision|finding|document|script --tags A,B --line TEXT --summary TEXT [--env test|prod|none] [--depends R-N,K-N] [--source PATH ...] [--db NAME --schema FILE] | knowledge fresh [FOLDER] [--schema FILE] | knowledge find TOPIC[,TOPIC] [--folder FOLDER] [--hops N] | knowledge pairs',
   work: 'work show | work add result|open TEXT [--where PATH] | work done N [--topic FOLDER]',
@@ -96,7 +99,7 @@ async function command(argv: string[], root: string) {
     check: { type: 'string' }, paths: { type: 'string' }, allow: { type: 'string', multiple: true }, review: { type: 'boolean' }, 'no-review': { type: 'boolean' }, days: { type: 'string' },
     type: { type: 'string' }, tags: { type: 'string' }, line: { type: 'string' }, summary: { type: 'string' }, env: { type: 'string' },
     depends: { type: 'string' }, source: { type: 'string', multiple: true }, db: { type: 'string' }, schema: { type: 'string' }, folder: { type: 'string' }, hops: { type: 'string' },
-    json: { type: 'boolean' },
+    json: { type: 'boolean' }, map: { type: 'string', multiple: true },
   } });
   const [command, subject, stage, ...extra] = positionals;
   if (values.help) return HELP;
@@ -151,7 +154,16 @@ async function command(argv: string[], root: string) {
   }
   if (command === 'decision') {
     // Decision ledger (ADR-0448): a free-text decision, or one that replaces an earlier entry.
-    return decisionCommand(root, process.cwd(), subject, stage, {reason: values.reason, supersedes: values.supersedes, topic: values.topic, user: values.user});
+    const added = decisionCommand(root, process.cwd(), subject, stage, {reason: values.reason, supersedes: values.supersedes, topic: values.topic, user: values.user});
+    syncInBackground(root);
+    return added;
+  }
+  if (command === 'sync' || command === 'setup') {
+    // Moving between machines (ADR-0503): ledgers, Claude settings and policy through the sync repository.
+    if (subject) throw new Error('unknown command or excess arguments');
+    if (command === 'sync') return syncAll(root, claudeDirOf());
+    if (!values.from) throw new Error('setup needs --from URL');
+    return setup(root, claudeDirOf(), values.from, values.map ?? []);
   }
   if (command === 'mcp') {
     // On-demand MCP server in this workspace's MCP file (ADR-0372); dry run unless --apply.
