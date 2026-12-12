@@ -10,6 +10,7 @@ type Text = (arg: string) => string;
 export const STATE_HEADING = '# Handoff state';
 const STATE_BLOCK = STATE_HEADING + '\n## Decisions\n- each decision made or approved, with its reason; approaches tried and dropped, and why'
   + '\n## Open work\n- each unfinished step, next one first, with its file or command'
+  + '\n## Done\n- each open work item of the handoff this chat took over that it finished, word for word'
   + '\n## Results\n- each measured result, with the file or command output it lives in'
   + '\n## Environment\n- facts learned from tools: systems, servers, databases and schemas, paths, read-only or production limits, errors and their causes (name secrets, never write their values)';
 export const MESSAGES: Record<string, Record<string, Text>> = {

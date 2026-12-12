@@ -22,7 +22,18 @@ const git = (workspace: string, args: string[]) =>
 // ---- commit ------------------------------------------------------------------------------------
 // The successor may start in another worktree and the old chat may be archived with its worktree:
 // whatever is not committed would be lost. `failed` stops the archive (the successor still opens).
-export type CommitResult = {state: 'none' | 'clean' | 'committed' | 'failed'; head?: string; branch?: string; error?: string};
+export type CommitResult = {state: 'none' | 'clean' | 'committed' | 'failed'; head?: string; branch?: string; error?: string; skipped?: string[]};
+// ADR-0515: `git add -A` took every untracked file, a `.env` or a private key too, into a commit that may be pushed.
+// A new file whose name marks it as a secret is taken back out of the index; it stays in the folder, uncommitted.
+// Only the name decides: a content scan would also hold back test files with fake keys, and their work would be lost.
+export const SECRET_FILE = /(?:^|\/)(?:\.env(?:\.(?!example$|sample$|template$|dist$)[^/]+)?|[^/]*\.(?:pem|key|p12|pfx|jks|keystore)|id_(?:rsa|dsa|ecdsa|ed25519)|(?:credentials|secrets?)\.(?:json|env|ya?ml))$/i;
+export function unstageSecrets(workspace: string, env?: Bag): string[] {
+  const options = {cwd: workspace, encoding: 'utf8' as const, windowsHide: true, timeout: 30000, ...(env ? {env} : {})};
+  const added = spawnSync('git', ['diff', '--cached', '--name-only', '--diff-filter=A', '-z'], options);
+  const secret = added.status === 0 ? added.stdout.split('\0').filter(name => name && SECRET_FILE.test(name)) : [];
+  if (secret.length && spawnSync('git', ['rm', '--cached', '-q', '--', ...secret], options).status !== 0) return [];
+  return secret;
+}
 export function commitWorkspace(workspace: string, label: string): CommitResult {
   const inside = git(workspace, ['rev-parse', '--is-inside-work-tree']);
   if (inside.status !== 0 || inside.stdout.trim() !== 'true') return {state: 'none'};
@@ -33,10 +44,12 @@ export function commitWorkspace(workspace: string, label: string): CommitResult 
   if (!status.stdout.trim()) return {state: 'clean', head: headOf(), branch: branchOf()};
   const add = git(workspace, ['add', '-A']);
   if (add.status !== 0) return {state: 'failed', branch: branchOf(), error: (add.stderr || 'git add').trim().slice(0, 300)};
+  const skipped = unstageSecrets(workspace);
+  if (git(workspace, ['diff', '--cached', '--quiet']).status === 0) return {state: 'clean', head: headOf(), branch: branchOf(), ...(skipped.length ? {skipped} : {})};
   const commit = git(workspace, ['commit', '-m', `Devir öncesi otomatik commit (${label})`,
     '-m', 'Bağlam devrinde commit edilmemiş değişiklikler yeni sohbete taşınsın diye orkestra tarafından yazıldı (ADR-0374).']);
   if (commit.status !== 0) return {state: 'failed', branch: branchOf(), error: ((commit.stderr || '') + (commit.stdout || '')).trim().slice(0, 300)};
-  return {state: 'committed', head: headOf(), branch: branchOf()};
+  return {state: 'committed', head: headOf(), branch: branchOf(), ...(skipped.length ? {skipped} : {})};
 }
 
 // ---- opening ----------------------------------------------------------------------------------

@@ -17,7 +17,7 @@ import {approvalWord, digest, homeRoot, identifier, limitMode, present, readText
 import {branchMatches, findProject, loadProfile} from './policy.mts';
 export {findProject};
 import {AUTOMATED, calibration, compactionPoint, handoffPoint, conversation, decideHandoff, decisionWindow, noteCompactions, handoffDirectory, handoffDocument, MARKER, noteBase, successorKey, performHandoff, readRecord, remainingCalls,
-  sessionKey, stateBlock, successorPrompt, writeRecord, type BaseSample, type Decision, type HandoffRecord, type Launch} from './handoff.mts';
+  sessionKey, stateBlock, successorPrompt, writeRecord, type BaseSample, type Decision, type FoundRecord, type HandoffRecord, type Launch} from './handoff.mts';
 import {desktopRequests, launchPrompt, openSuccessor, requestFile, type Open} from './successor.mts';
 import {sweepInBackground} from './branch-archive.mts';
 import {saveTrees} from './session-save.mts';
@@ -63,7 +63,9 @@ export type HookEvent = {
 // notice: a line for the user only (Claude Code `systemMessage`); it adds nothing to the model's context.
 // input: the tool's arguments replaced before it runs (Claude Code `updatedInput`, ADR-0465).
 // document: the handoff document `context` holds, by path (ADR-0472).
-export type Outcome = {decision?: 'allow'|'deny'|'ask'; block?: boolean; reason?: string; context?: string; notice?: string; input?: Bag; document?: string};
+export type Outcome = {decision?: 'allow'|'deny'|'ask'; block?: boolean; reason?: string; context?: string; notice?: string; input?: Bag; document?: string;
+  // ADR-0515: context that goes with the handoff document also when the document goes by path.
+  late?: string};
 // ADR-0472: Claude Code gives the model a hook's additionalContext over 10,000 characters only as a file path and
 // a 2 KB preview (measured 04.12.2026: 9,900 characters reached the model, 10,100 did not). 64 of 77 successors
 // then read that file and the handoff document both: a median 33k characters for one document.
@@ -1934,14 +1936,31 @@ function handedOff(language: unknown, record: Pick<HandoffRecord, 'name' | 'cont
     opened: record.opened, archived: record.archived, commit: record.commit, fix: record.open_fix}));
 }
 // ADR-0421: the prompt refused in a handed-off desktop chat goes to the successor the mod opens right after.
-function carryPrompt(root: string, session: string, record: HandoffRecord, key: string, prompt: string) {
-  if (record.opened !== 'requested' || !prompt.trim()) return;
+// ADR-0515: every refused prompt goes, not only the last (each one overwrote the one before), and each is kept on the
+// record too: the mod reads the request once, so a prompt refused after that reached the successor only through
+// the paste text. The successor's first prompt hook adds the ones its own prompt does not carry.
+function carryPrompt(root: string, session: string, record: FoundRecord, key: string, prompt: string) {
+  if (!prompt.trim()) return;
+  try {
+    const late = [...(record.late ?? []), redact(clip(prompt.trim(), 4000))];
+    writeRecord({...record, late: [...new Set(late)].slice(-10)}, key);
+  } catch (error) { console.error('orkestra handoff late prompt: ' + (error instanceof Error ? error.message : String(error))); }
+  if (record.opened !== 'requested') return;
   try {
     const file = requestFile(root, session);
     if (!existsSync(file)) return;
     const request = JSON.parse(readFileSync(file, 'utf8'));
-    writeFileSync(file, JSON.stringify({...request, prompt: launchPrompt(successorPrompt(record, key, prompt))}, null, 2));
-  } catch { /* the paste text in the refusal still carries the prompt */ }
+    const carried = [...(Array.isArray(request.carried) ? request.carried : []), prompt.trim()];
+    writeFileSync(file, JSON.stringify({...request, carried, prompt: launchPrompt(successorPrompt(record, key, carried.join('\n\n')))}, null, 2));
+  } catch (error) { console.error('orkestra handoff request: ' + (error instanceof Error ? error.message : String(error))); }
+}
+// The refused prompts the successor's own prompt does not already carry (it comes as one line, ' · ' joined).
+const bare = (text: string) => text.replace(/[\s·]+/g, '');
+export function lateMessages(record: Pick<HandoffRecord, 'late'>, prompt: string) {
+  const own = bare(prompt);
+  const left = (record.late ?? []).filter(text => !own.includes(bare(text)));
+  return left.length ? '## Messages the user sent while the chat was handed off (after the document was written; answer them in order)\n'
+    + left.map((text, index) => `### ${index + 1}\n${text}`).join('\n') : '';
 }
 // K-5: the desktop mod clears a handed-off chat and submits the handoff prompt (ADR-0429), but a message queued
 // before it (another session's, a notification) runs first: live 09.12.2026 a cleared chat worked 11.7 minutes
@@ -2175,6 +2194,8 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
           return {block: true, reason: handedOff(language(record.task), record, successorPrompt(record, state.handoff, prompt))};
         }
         record.old_session = 'resumed';
+        // ADR-0515: the refused prompts belong to this chat again; a later successor does not get them.
+        delete record.late;
         state.stay = true;
         writeRecord(record, state.handoff);
         if (record.task && store) store.event(record.task, 'handoff_resumed', {});
@@ -2207,8 +2228,9 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
         const others = waiting.slice(1).map(other => `- Devir anahtarı: ${other.key} · ${other.name} · ${other.at.slice(0, 16).replace('T', ' ')}`);
         // ADR-0440: the answer the clear removed reaches the user through the successor's first reply;
         // a systemMessage notice is folded shut on the desktop (live 01.12.2026).
-        return {context: document.text + (others.length ? '\n\n## Other handoffs waiting in this folder (tell the user; a new chat takes one by its key line)\n' + others.join('\n') : ''),
-          document: document.path};
+        const late = lateMessages(record, prompt);
+        return {context: document.text + (others.length ? '\n\n## Other handoffs waiting in this folder (tell the user; a new chat takes one by its key line)\n' + others.join('\n') : '')
+          + (late ? '\n\n' + late : ''), document: document.path, ...(late ? {late} : {})};
       }
     }
     // `takeover` / `handoff`: hand off now whatever the cost rule says (ADR-0387). Open work goes with its task, as
@@ -3140,7 +3162,7 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       const compose = (handoff: string | undefined) => [rules, opening, anchored, environments, delegation, remembered, handoff, notice, diagnosis, errors, brief].filter(Boolean).join('\n\n');
       let context = compose(handed?.context);
       // ADR-0472: a document that would push the context past the hook limit goes by path; the successor reads it once.
-      if (platform === 'claude-code' && handed?.document && context.length > HOOK_CONTEXT_CHARS) context = compose(message('en', 'handoff_document', handed.document));
+      if (platform === 'claude-code' && handed?.document && context.length > HOOK_CONTEXT_CHARS) context = compose(message('en', 'handoff_document', handed.document) + (handed.late ? '\n\n' + handed.late : ''));
       return {...(context ? {context} : {}), ...(topic?.notice ? {notice: topic.notice} : {})};
     } finally { save(); }
   }

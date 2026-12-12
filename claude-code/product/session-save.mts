@@ -10,6 +10,7 @@ import {randomBytes} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
+import {unstageSecrets} from './successor.mts';
 
 export type SaveState = 'clean' | 'committed' | 'snapshot' | 'failed';
 export type PushState = true | false | 'closed';
@@ -129,9 +130,12 @@ export function saveTree(tree: string, options: SaveOptions): SaveRecord | null 
     if (dirty) {
       const add = git(tree, ['add', '-A']);
       if (!add.ok) return finish('failed', false, {error: add.err || 'git add'});
-      const commit = git(tree, ['commit', '-m', `Oturum sonu otomatik commit (${label})`]);
-      if (!commit.ok) return finish('failed', false, {error: commit.err || 'git commit'});
-      state = 'committed';
+      unstageSecrets(tree);
+      if (!git(tree, ['diff', '--cached', '--quiet']).ok) {
+        const commit = git(tree, ['commit', '-m', `Oturum sonu otomatik commit (${label})`]);
+        if (!commit.ok) return finish('failed', false, {error: commit.err || 'git commit'});
+        state = 'committed';
+      }
     }
     if (!hasUnpushed(tree, branch)) return finish(state, false);
     if (!options.push?.(branch)) return finish(state, 'closed');
@@ -150,6 +154,7 @@ export function saveTree(tree: string, options: SaveOptions): SaveRecord | null 
     const env = {...process.env, GIT_INDEX_FILE: tmpIndex};
     const add = git(tree, ['add', '-A'], env);
     if (!add.ok) return finish('failed', false, {error: add.err || 'git add'});
+    unstageSecrets(tree, env);
     const wrote = git(tree, ['write-tree'], env);
     if (!wrote.ok || !wrote.out) return finish('failed', false, {error: wrote.err || 'git write-tree'});
     const parent = git(tree, ['rev-parse', '--verify', 'HEAD']);
