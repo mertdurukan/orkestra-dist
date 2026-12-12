@@ -372,6 +372,8 @@ export function setSetting(root: string, key: string, raw: string) {
   const parts=String(key??'').split('.');
   if (parts.length<2 || parts.some(part=>!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(part)))
     throw new Error('setting key must be PROJECT.FIELD[.FIELD]');
+  // A removed section is dropped on load: writing one returned success and the value was gone.
+  if (REMOVED_SECTIONS.includes(parts[1])) throw new Error('removed setting: '+parts[1]);
   const current=existsSync(path)?validateConfig(parse(path)):{schema_version:1,projects:{}};
   const next=JSON.parse(JSON.stringify(current));
   next.projects??={};
@@ -384,6 +386,36 @@ export function setSetting(root: string, key: string, raw: string) {
   mkdirSync(dirname(path),{recursive:true});
   atomic(path,yaml.stringify(next));
   return {path,key,previous:previous??null,value};
+}
+// `workspace set PROJECT FOLDER`: this machine's folder of a project in device.yaml, the device twin of
+// `settings-set` (the user hand-edited the file and an indent error kept it from saving). The folder must
+// exist and the project must be defined in orchestrator.yaml; the file is rewritten in one layout
+// (comments stay) and written atomically.
+export function setWorkspace(root: string, project: string, folder: string) {
+  identifier(project);
+  let text=String(folder??'').trim();
+  if (text==='~' || /^~[\\/]/.test(text)) text=join(homedir(),text.slice(1));
+  if (!text) throw new Error('workspace folder required');
+  const workspace=resolve(text);
+  if (!existsSync(workspace) || !statSync(workspace).isDirectory()) throw new Error('workspace folder not found: '+workspace);
+  const config=join(root,'config','orchestrator.yaml');
+  const projects=present(config) ? validateConfig(parse(config)).projects : {};
+  if (!Object.hasOwn(projects,project)) throw new Error('project not in orchestrator.yaml: '+project);
+  const path=join(root,'config','device.yaml');
+  const source=present(path) ? readText(path) : 'schema_version: 1\nprojects: {}\n';
+  validateDevice(parseText(source),root);
+  const document=yaml.parseDocument(source,{version:'1.2',uniqueKeys:true,strict:true,stringKeys:true});
+  const previous=document.getIn(['projects',project,'workspace']) ?? null;
+  if (!yaml.isMap(document.get('projects'))) document.set('projects',document.createNode({}));
+  document.setIn(['projects',project,'workspace'],workspace);
+  // One layout: block mappings, plain scalars where YAML allows, two-space indent, no folded lines,
+  // whatever the hand-edited text used.
+  yaml.visit(document,{Map:(_key,node)=>{node.flow=false;},Scalar:(_key,node)=>{node.type=undefined;}});
+  const next=document.toString({indent:2,lineWidth:0});
+  validateDevice(parseText(next),root);
+  mkdirSync(dirname(path),{recursive:true});
+  atomic(path,next);
+  return {path,project,previous,workspace};
 }
 // Import lock with owner PID and time. A lock whose process is gone, or older than ten minutes, is
 // stale (the importer was killed) and is recovered; a live, recent lock refuses the import.

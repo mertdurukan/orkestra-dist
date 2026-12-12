@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
 import { rootPath, Store, PLATFORMS } from './state.mts';
-import { configCommand, findProject, loadProfile, setSetting } from './policy.mts';
+import { configCommand, findProject, loadProfile, setSetting, setWorkspace } from './policy.mts';
 import { chooseContinuation, repairOutput } from './workflow.mts';
 import { doctor } from './doctor.mts';
 import { health, report } from './health.mts';
@@ -28,7 +28,7 @@ import { unsavedCommand } from './session-save.mts';
 
 // Record commands (attempt, diagnose, claim, renew, transfer) are gone: loops, locks, receipts,
 // usage and the actual model are recorded by the platform hooks; diagnosis is `summary --field teshis`.
-const commands = ['init', 'doctor', 'settings-path', 'settings-export', 'settings-import', 'settings-set', 'settings-location', 'settings-ui', 'profile',
+const commands = ['init', 'doctor', 'settings-path', 'settings-export', 'settings-import', 'settings-set', 'settings-location', 'settings-ui', 'workspace', 'profile',
   'start', 'status', 'checkpoint', 'close', 'handoff', 'archive',
   'pause', 'resume', 'cancel', 'replan', 'approve', 'summary', 'continuation', 'metrics', 'migrate', 'finding', 'gate-verdict', 'mcp', 'lean', 'connectors', 'env-check', 'credential', 'decision', 'sync', 'setup', 'work', 'delegate', 'tools', 'knowledge', 'unsaved'];
 
@@ -38,7 +38,7 @@ export const USAGE: Record<string, string> = {
   init: 'init [--apply]', doctor: 'doctor [--project ID] [--repair] | doctor --all | doctor prompt-audit', 'settings-path': 'settings-path',
   'settings-export': 'settings-export [PATH]', 'settings-import': 'settings-import PATH [--apply]',
   'settings-set': 'settings-set PROJECT.FIELD VALUE', 'settings-location': 'settings-location FOLDER [--apply]',
-  'settings-ui': 'settings-ui [--shortcut]', profile: 'profile',
+  'settings-ui': 'settings-ui [--shortcut]', workspace: 'workspace set PROJECT FOLDER', profile: 'profile',
   start: 'start --title TEXT --criterion TEXT [--criterion TEXT ...] [--scope GLOB] [--brief TEXT]',
   status: 'status TASK', checkpoint: 'checkpoint TASK --note TEXT',
   summary: 'summary TASK --field istek|teshis|sonuc|kalan --note TEXT [--field F --note TEXT ...]',
@@ -103,7 +103,7 @@ async function command(argv: string[], root: string) {
   } });
   const [command, subject, stage, ...extra] = positionals;
   if (values.help) return HELP;
-  if (!commands.includes(command) || (command !== 'tools' && extra.length > (command === 'work' ? 1 : 0)) || (stage !== undefined && !['settings-set','finding','mcp','credential','decision','connectors','work','delegate','tools','knowledge'].includes(command)))
+  if (!commands.includes(command) || (command !== 'tools' && extra.length > (command === 'work' || command === 'workspace' ? 1 : 0)) || (stage !== undefined && !['settings-set','workspace','finding','mcp','credential','decision','connectors','work','delegate','tools','knowledge'].includes(command)))
     throw new Error('unknown command or excess arguments');
   if (command === 'continuation') {
     // Continue, compact or hand off: measured options in, one choice out. Malformed adapter JSON
@@ -136,6 +136,11 @@ async function command(argv: string[], root: string) {
     console.log(JSON.stringify({url: running.url, note: 'Sayfayı kapatınca servis durur.'}));
     await running.closed;
     return {closed: true};
+  }
+  if (command === 'workspace') {
+    // This machine's folder of a project (device.yaml), validated and written atomically.
+    if (subject !== 'set' || !stage || extra.length !== 1) throw new Error('unknown command or excess arguments');
+    return setWorkspace(root, stage, extra[0]);
   }
   if (command === 'settings-set') {
     if (!subject || stage === undefined) throw new Error('settings-set PROJECT.FIELD VALUE required');
@@ -279,7 +284,7 @@ try {
 } catch (error) {
   // Settings commands are run by people: their configuration errors are worded in Turkish.
   const message = error instanceof Error ? error.message : 'command failed';
-  const person = process.argv.slice(2).some(arg => /^(?:init|doctor|settings-\w+)$/.test(arg));
+  const person = process.argv.slice(2).some(arg => /^(?:init|doctor|workspace|settings-\w+)$/.test(arg));
   console.error(person ? turkish(message) : message);
   process.exitCode = 2;
 }

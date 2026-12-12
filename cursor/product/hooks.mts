@@ -459,7 +459,7 @@ export function diagnosisTurn(prompt: unknown) {
 }
 // The user explicitly asks for a settings change in this turn.
 export function settingsRequest(prompt: unknown) {
-  return typeof prompt === 'string' && /(^|[^\p{L}])(ayar|settings?|profil|izin|configur|yapılandır)/iu.test(prompt);
+  return typeof prompt === 'string' && /(^|[^\p{L}])(ayar|settings?|profil|izin|configur|yapılandır|workspace|proje\s+klasör)/iu.test(prompt);
 }
 // Scope change (P8): `cli.mts replan` needs `--quote` with at least three words copied verbatim from
 // this turn's user prompt. Shadow by default (event only); ORKESTRA_GATE_SCOPE_CHANGE=ihlal denies.
@@ -475,7 +475,7 @@ export function scopeBreach(event: HookEvent, prompt: string | null) {
 // mentions one is data (27.11.2026). The command word must follow the CLI's name or a dynamic word
 // (`node $CLI settings-set`); a dynamic program name and inline code are read as text (the safe side).
 const SETTINGS_WORD = /^settings-(?:set|import|location|ui)$/i;
-const SETTINGS_TEXT = /\bsettings-(?:set|import|location|ui)\b(?![.\w-])|\bmcp\W{1,4}(?:enable|disable)\b/i;
+const SETTINGS_TEXT = /\bsettings-(?:set|import|location|ui)\b(?![.\w-])|\bmcp\W{1,4}(?:enable|disable)\b|\bworkspace\W{1,4}set\b/i;
 // A verdict on a shadow gate record is a person's judgement (ADR-0365 S7).
 const VERDICT_WORD = /^gate-verdict$/i;
 const VERDICT_TEXT = /\bgate-verdict\b(?![.\w-])/i;
@@ -502,7 +502,8 @@ function cliCommand(command: string, word: RegExp, text: RegExp, mcp = false) {
   return runs.some(words => {
     if (words[0]?.dynamic) return text.test(words.map(w => w.text).join(' '));
     const at = words.findIndex((item, index) => !item.dynamic && (word.test(item.text)
-      || mcp && /^mcp$/i.test(item.text) && /^(?:enable|disable)$/i.test(words[index + 1]?.text ?? '')));
+      || mcp && /^mcp$/i.test(item.text) && /^(?:enable|disable)$/i.test(words[index + 1]?.text ?? '')
+      || mcp && /^workspace$/i.test(item.text) && /^set$/i.test(words[index + 1]?.text ?? '')));
     return at > 0 && words.slice(0, at).some(item => item.dynamic || CLI_NAME.test(item.text.replace(/^.*[\\/]/, '')));
   }) || code.some(item => text.test(item) && !(programs.includes(item) && inert(item)));
 }

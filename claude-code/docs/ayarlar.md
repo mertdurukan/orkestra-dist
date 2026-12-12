@@ -26,6 +26,9 @@ dönmek için aynı komut varsayılan klasörle çalıştırılır.
 Örnek ayar ve JSON Schema paket kökündeki `examples` ve `schemas` dizinlerindedir.
 
 Yerel çalışma alanı ve bağlantı eşlemeleri komşu `device.yaml` dosyasına aittir.
+Bir projenin bu bilgisayardaki klasörü `orkestra workspace set PROJE KLASÖR` ile ya da ayar
+sayfasının "Bu bilgisayar" bölümündeki formla yazılır (ADR-0509): klasör var olmalı, proje
+`orchestrator.yaml`'da tanımlı olmalı; dosya tek düzende (blok girinti, yorumlar korunur) atomik yazılır.
 Eksik dosya ya da alan yerleşik varsayılan profile düşer (dış yazma kapalı).
 Kimlik değerleri yapılandırmaya yazılmaz; yapılandırmada yalnız cihazda tanımlı
 bağlantı referansı bulunur. Değer kullanıcı dizinindeki `~/.orkestra/credentials`
@@ -42,7 +45,8 @@ dilidir: ajanın yanıtları (yerleşik teknik terimler İngilizce kalabilir) ve
 uyarı metinleri bu dilde yazılır. Genel değer `defaults.language` alanındadır
 (ayar sayfasında "Çıktı dili"); projenin kendi alanı onu geçersiz kılar. Tek alanı değiştirmek için
 `node product/cli.mts settings-set PROJE.ALAN DEĞER` kullanılır (doğrulamalı, atomik).
-Ajan bu komutu (ve `settings-import`, `settings-location`, `settings-ui`) yalnız
+Kaldırılmış bir bölüme (`local`, `integration`) yazma hata verir, hiçbir şey yazılmaz.
+Ajan bu komutu (ve `settings-import`, `settings-location`, `settings-ui`, `workspace set`) yalnız
 kullanıcının o turdaki ayar isteğiyle çalıştırabilir; `config`, `state` ve
 `location.json` dosyalarına doğrudan yazamaz. Dosyayı kullanıcı elle
 düzenleyebilir. Etkin profili ve hedefleri görevden önce çekirdekten okuyun.

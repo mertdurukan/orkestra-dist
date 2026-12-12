@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { rootInfo } from './state.mts';
-import { atomic, parseText, setSetting, validateConfig, validateDevice } from './policy.mts';
+import { atomic, parseText, setSetting, setWorkspace, validateConfig, validateDevice } from './policy.mts';
 import { doctor } from './doctor.mts';
 import { moveRoot } from './location.mts';
 import { turkish } from './config-messages.mts';
@@ -60,7 +60,15 @@ export function snapshot(env: NodeJS.ProcessEnv, cwd: string) {
   // Output language: the global `defaults.language` (a project's own `language` overrides it).
   let language = 'tr';
   try { language = (validateConfig(parseText(files[0].text)) as any).defaults?.language ?? 'tr'; } catch {}
-  return {root: info.root, source: info.source, home: info.home, files, checks, language,
+  // Projects of orchestrator.yaml with this machine's folder (device.yaml), for the folder form; an
+  // unreadable file leaves the list empty (the file's own card shows its error on save, doctor names it).
+  let projects: {name: string; workspace: string}[] = [];
+  try {
+    const device = (parseText(files[1].text) as any)?.projects ?? {};
+    projects = Object.keys((validateConfig(parseText(files[0].text)) as any).projects).sort()
+      .map(name => ({name, workspace: typeof device[name]?.workspace === 'string' ? device[name].workspace : ''}));
+  } catch {}
+  return {root: info.root, source: info.source, home: info.home, files, checks, language, projects,
     sync: syncStatus(info.root), rules: listRules(info.root), rulesLimit: RULES_CHARS};
 }
 // `base` is the text the page loaded: a file changed since then (another tab, an editor, an agent's
@@ -113,6 +121,10 @@ export async function serveSettings(options: Options = {}): Promise<Running> {
       if (url.pathname === '/api/state') return send(res, 200, snapshot(env, cwd));
       if (url.pathname === '/api/save') {
         const saved = save(env, input.name, input.text, input.base);
+        return send(res, 200, {...saved, ...snapshot(env, cwd)});
+      }
+      if (url.pathname === '/api/workspace') {
+        const saved = setWorkspace(rootInfo(env).root, String(input.project ?? ''), String(input.folder ?? ''));
         return send(res, 200, {...saved, ...snapshot(env, cwd)});
       }
       if (url.pathname === '/api/language') {
@@ -212,12 +224,30 @@ function render(s){
     btn.onclick=async()=>{btn.disabled=true;msg.className='msg';msg.textContent='Kaydediliyor…';
       try{const r=await api('/api/save',{name:f.name,text:area.value,base:f.text});f.text=r.files.find(x=>x.name===f.name).text;msg.className='msg ok';msg.textContent='Kaydedildi: '+r.path;checks(r.checks);}
       catch(e){msg.className='msg fail';msg.textContent='Kaydedilmedi: '+e.message;}finally{btn.disabled=false;}};
-    box.append(el('section',{className:'card'},el('div',{className:'row'},el('div',{className:'grow'},el('h2',{textContent:f.title+' — '+f.name}),
-      el('div',{className:'muted',textContent:f.help}),el('code',{textContent:f.path+(f.exists?'':' (henüz yok; kaydedince oluşur)')})),btn),area,msg));
+    const card=el('section',{className:'card'},el('div',{className:'row'},el('div',{className:'grow'},el('h2',{textContent:f.title+' — '+f.name}),
+      el('div',{className:'muted',textContent:f.help}),el('code',{textContent:f.path+(f.exists?'':' (henüz yok; kaydedince oluşur)')})),btn));
+    if(f.name==='device.yaml')card.append(workspaceForm(s.projects||[]));
+    card.append(area,msg);box.append(card);
   }
   checks(s.checks);
   syncView(s.sync);rulesView(s.rules,s.rulesLimit);
   document.getElementById('language').value=s.language;
+}
+// Project folder on this machine: picked and typed, never hand-written YAML (an indent error kept it from saving).
+function workspaceForm(projects){
+  const pick=el('select'),folder=el('input',{className:'grow',placeholder:'Klasör, ör. /Users/ad/proje ya da C:\\\\Mert\\\\proje'}),
+    btn=el('button',{textContent:'Klasörü kaydet'}),msg=el('div',{className:'msg'});
+  pick.setAttribute('aria-label','Proje');folder.setAttribute('aria-label','Proje klasörü');
+  pick.append(...projects.map(p=>el('option',{value:p.name,textContent:p.name+(p.workspace?'':' (klasör yok)')})));
+  const fill=()=>{const p=projects.find(x=>x.name===pick.value);folder.value=p?p.workspace:'';};pick.onchange=fill;fill();
+  if(!projects.length){pick.disabled=folder.disabled=btn.disabled=true;msg.className='msg muted';msg.textContent='Önce Kurallar dosyasına (orchestrator.yaml) bir proje ekle.';}
+  btn.onclick=async()=>{btn.disabled=true;msg.className='msg';msg.textContent='Kaydediliyor…';
+    try{const r=await api('/api/workspace',{project:pick.value,folder:folder.value});render(r);
+      const form=document.getElementById('workspaceForm'),select=form.querySelector('select');select.value=r.project;select.onchange();
+      const out=form.querySelector('.msg');out.className='msg ok';out.textContent='Kaydedildi: '+r.project+' → '+r.workspace;}
+    catch(e){msg.className='msg fail';msg.textContent='Kaydedilmedi: '+e.message;btn.disabled=false;}};
+  return el('div',{id:'workspaceForm'},el('h3',{textContent:'Proje klasörü ekle ya da değiştir',style:'font-size:15px;margin:12px 0 0'}),
+    el('div',{className:'row',style:'margin-top:8px'},pick,folder,btn),msg);
 }
 document.getElementById('language').onchange=async e=>{const msg=document.getElementById('languageMsg');e.target.disabled=true;
   try{const r=await api('/api/language',{language:e.target.value});render(r);msg.className='msg ok';msg.textContent='Kaydedildi: yeni oturumlarda geçerli.';}
