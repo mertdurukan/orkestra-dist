@@ -114,19 +114,31 @@ export function parseCursorUsage(text: string, now = Date.now()): Limits {
   if (used !== null) limits.weekly = {used: Math.round(used * 10) / 10, resets: end > 0 ? new Date(end).toISOString() : null};
   return limits;
 }
-// The Cursor CLI keeps its session in %APPDATA%\Cursor\auth.dpapi (DPAPI, current user). The token is read
-// and sent within PowerShell, so it never reaches this process.
+// The Cursor CLI keeps its session in %APPDATA%\Cursor\auth.dpapi (DPAPI, current user) on Windows and in the
+// login keychain (`cursor-access-token`) on macOS. The token is read and sent within the child shell, so it
+// never reaches this process; on macOS it goes to curl by stdin, out of the process list.
+const CURSOR_USAGE_URL = 'https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage';
 const CURSOR_USAGE = [
   "$ErrorActionPreference='Stop'", "$ProgressPreference='SilentlyContinue'", 'Add-Type -AssemblyName System.Security',
   "$f=Join-Path $env:APPDATA 'Cursor\\auth.dpapi'", "if(-not(Test-Path $f)){exit 3}",
   '$b=[Convert]::FromBase64String((Get-Content $f -Raw|ConvertFrom-Json).dpapi)',
   "$t=([Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect($b,$null,'CurrentUser'))|ConvertFrom-Json).accessToken",
-  "$r=Invoke-WebRequest -UseBasicParsing -Method Post -Uri 'https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage' -ContentType 'application/json' -Body '{}' -Headers @{Authorization=('Bearer '+$t);'connect-protocol-version'='1'}",
+  "$r=Invoke-WebRequest -UseBasicParsing -Method Post -Uri '" + CURSOR_USAGE_URL + "' -ContentType 'application/json' -Body '{}' -Headers @{Authorization=('Bearer '+$t);'connect-protocol-version'='1'}",
   '[Console]::Out.Write($r.Content)',
 ].join(';');
+const CURSOR_USAGE_MAC = 't=$(security find-generic-password -s cursor-access-token -w 2>/dev/null) || exit 3; '
+  + "printf 'Authorization: Bearer %s\\n' \"$t\" | curl -fsS --max-time 25 -X POST -H @- -H 'content-type: application/json' "
+  + "-H 'connect-protocol-version: 1' -d '{}' '" + CURSOR_USAGE_URL + "'";
+// The command that prints Cursor's usage on this platform; null where the CLI's session is not known.
+export function cursorUsageCommand(platform: NodeJS.Platform = process.platform): [string, string[]] | null {
+  if (platform === 'win32') return ['powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', CURSOR_USAGE]];
+  if (platform === 'darwin') return ['/bin/sh', ['-c', CURSOR_USAGE_MAC]];
+  return null;
+}
 export function cursorLimits(now = Date.now()): Limits | null {
-  if (process.platform !== 'win32') return null;
-  const result = spawnSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', CURSOR_USAGE], {encoding: 'utf8', timeout: 30_000, windowsHide: true});
+  const command = cursorUsageCommand();
+  if (!command) return null;
+  const result = spawnSync(command[0], command[1], {encoding: 'utf8', timeout: 30_000, windowsHide: true});
   if (result.status === 3) return null;
   if (result.status !== 0) throw new Error('cursor usage: ' + (result.stderr || result.error?.message || 'exit ' + result.status).trim().slice(0, 300));
   return parseCursorUsage(result.stdout, now);
