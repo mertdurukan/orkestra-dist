@@ -272,11 +272,11 @@ export function doctor(root: string, options: Options = {}) {
     const signedIn = /github\.com/i.test(synced.url ?? '') ? run('gh', ['auth', 'status']).ok : null;
     if (signedIn !== null) add('github girişi', signedIn ? 'ok' : 'warn', signedIn ? 'gh girişi var' : 'gh girişi yok; eşitleme push edemez: gh auth login --web');
   }
-  // ADR-0505: handoffs written on another machine, waiting here; "devam et" in a new chat of the folder takes one.
+  // ADR-0505: handoffs written on another machine, waiting here; `/devam` in a new chat of the folder takes one.
   const waitingHere = waitingHandoffs(root, {now: options.now, home, foreign: true});
   if (waitingHere.length) add('devirler', 'ok', `bu cihazda devralınmayı bekleyen ${waitingHere.length} devir: `
     + waitingHere.slice(0, 5).map(record => `${record.folder ?? 'klasörü bulunamadı'} — ${record.name} (${record.at.slice(0, 16).replace('T', ' ')})`).join('; ')
-    + '; o klasörde yeni sohbet açıp "devam et" yazın');
+    + '; o klasörde yeni sohbet açıp /devam yazın');
   const unmapped = unmappedFolders(root);
   if (unmapped.length) add('yol eşlemesi', 'warn', 'bu cihazda karşılığı olmayan defter klasörü: ' + unmapped.join(', ')
     + '; orkestra doctor --repair ya da orkestra setup --map "FROM=TO"');

@@ -36,7 +36,7 @@ ister); onu çalıştırıp satırı yeniden çalıştırın.
 ## Sohbeti öbür cihazda sürdürmek (ADR-0505)
 
 Devir belgeleri de eşitlenir (son 30 gün). Öbür cihazda aynı proje klasöründe
-yeni sohbet açın ve yalnız `devam et` yazın: o klasörün en yeni devri
+yeni sohbet açın ve `/devam` yazın: o klasörün en yeni devri
 devralınır, varsa ötekiler anahtarlarıyla listelenir. Belirli bir devir için
 `Devir anahtarı: <anahtar>` satırını yapıştırın. Bekleyenleri
 `orkestra doctor` `devirler` satırında gösterir. Devirden sonra eski cihazda

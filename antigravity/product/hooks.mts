@@ -2184,7 +2184,7 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
     const marker = successorKey(prompt);
     // K-5: the handoff prompt after an earlier prompt of this chat brought the document: nothing more to read.
     if (marker && marker === state.successorOf) return {block: true, reason: message(language(''), 'handoff_taken')};
-    // ADR-0505: a first message that only asks to go on takes the newest handoff of this folder waiting here,
+    // ADR-0505: a first message `/devam` takes the newest handoff of this folder waiting here,
     // also one written on another machine and brought by the sync; the others waiting are named.
     const waiting = !marker && !cleared && !state.context && !state.successorOf && CONTINUE.test(prompt)
       ? waitingHandoffs(root, {platform, cwd: event.cwd, now}) : [];

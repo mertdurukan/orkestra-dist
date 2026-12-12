@@ -1,14 +1,15 @@
 // ADR-0505: a handoff travels to another machine. The sync repository carries the handoff records and documents
 // (`portable.mts`); here a record written elsewhere is found, its document's paths are mapped for this machine,
-// and a new chat that only says "devam et" takes over the newest handoff of its folder not yet taken here.
+// and a new chat that starts with `/devam` takes over the newest handoff of its folder not yet taken here.
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { homedir, hostname } from 'node:os';
 import { mapped, pathMap } from './memory.mts';
 
 export const WAIT_DAYS = 14;
-// A first message that only asks to go on.
-export const CONTINUE = /^\s*(?:devam(?:\s+et(?:elim)?)?|devam\s+edelim|kald[ıi][gğ][ıi]m[ıi]z\s+yerden\s+devam(?:\s+et)?|continue|go\s+on|resume)\s*[.!]*\s*$/i;
+// The `/devam` command as the first message (revision 1: a command, not the words "devam et", which also
+// answer a question in a chat that is no successor).
+export const CONTINUE = /^\s*\/(?:orkestra:)?devam\s*$/i;
 export type TravelRecord = {name: string; document: string; at: string; from_session: string; successor?: string; device?: string; task?: string;
   directory: string; key: string};
 
