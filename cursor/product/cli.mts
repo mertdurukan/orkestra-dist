@@ -53,7 +53,7 @@ export const USAGE: Record<string, string> = {
   connectors: 'connectors status | connectors suggest | connectors off|on [SERVER] [--apply]',
   'env-check': 'env-check --sql | env-check TASK --work FILE --reference FILE',
   credential: 'credential list --project ID | credential show|set NAME --project ID | credential import --project ID [--apply]',
-  decision: 'decision add TEXT [--reason TEXT] [--supersedes K-N] [--topic FOLDER | --user]',
+  decision: 'decision add TEXT [--reason TEXT] [--supersedes K-N[,K-M...]] [--topic FOLDER | --user]',
   knowledge: 'knowledge scan [FOLDER] | knowledge add PATH --type decision|finding|document|script --tags A,B --line TEXT --summary TEXT [--env test|prod|none] [--depends R-N,K-N] [--source PATH ...] [--db NAME --schema FILE] | knowledge fresh [FOLDER] [--schema FILE] | knowledge find TOPIC[,TOPIC] [--folder FOLDER] [--hops N] | knowledge pairs',
   work: 'work show | work add result|open TEXT [--where PATH] | work done N [--topic FOLDER]',
   tools: 'tools [status] | tools on|off NAME... | tools default (aç|kapat|varsayılan)',

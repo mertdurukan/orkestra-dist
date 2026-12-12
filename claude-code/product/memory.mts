@@ -114,28 +114,28 @@ function entryLine(file: string, id: string) {
   if (!/^K-\d+$/.test(id) || !existsSync(file)) return undefined;
   return new RegExp('^(?:## )?' + id + ' · .*$', 'm').exec(readFileSync(file, 'utf8'))?.[0];
 }
-// The model's entry, one line: a decision in its words with its reason; the entry it replaces is marked.
+const supersededIds = (value?: string) => [...new Set((value ?? '').split(',').map(part => part.trim()).filter(Boolean))];
+// The model's entry, one line: a decision in its words with its reason; the entries it replaces are marked.
 export function addDecision(file: string, entry: {text: string; reason?: string; supersedes?: string; at: number; folder?: string}) {
   const text = entry.text.replace(/\s+/g, ' ').trim();
   if (!text) throw new Error('decision text required');
-  let replaced: {old: string; line: string} | null = null;
-  if (entry.supersedes) {
-    const old = existsSync(file) ? readFileSync(file, 'utf8') : '';
-    const line = new RegExp('^(?:## )?' + entry.supersedes.replace(/[^K\d-]/g, '') + ' · .*$', 'm').exec(old)?.[0];
-    if (!/^K-\d+$/.test(entry.supersedes) || !line) throw new Error('no entry ' + entry.supersedes + ' in ' + file);
-    if (REPLACED.test(line)) throw new Error(entry.supersedes + ' is already replaced');
-    replaced = {old, line};
-  }
+  // `K-2,K-4`: one entry replaces several (a review retiring a shelved design); all are checked before any write.
+  const ids = supersededIds(entry.supersedes);
+  const old = ids.length && existsSync(file) ? readFileSync(file, 'utf8') : '';
+  const lines = ids.map(sid => {
+    const line = /^K-\d+$/.test(sid) ? new RegExp('^(?:## )?' + sid + ' · .*$', 'm').exec(old)?.[0] : undefined;
+    if (!line) throw new Error('no entry ' + sid + ' in ' + file);
+    if (REPLACED.test(line)) throw new Error(sid + ' is already replaced');
+    return line;
+  });
   const id = append(file, entry.folder, id => '\n' + id + ' · ' + day(entry.at) + ' · ' + redact(clip(text, DECISION_CHARS))
     + (entry.reason?.trim() ? ' · Gerekçe: ' + redact(clip(entry.reason.replace(/\s+/g, ' ').trim(), DECISION_CHARS)) : '')
-    + (entry.supersedes ? ' · Yerine geçer: ' + entry.supersedes : '') + '\n');
-  if (replaced) {
-    const now = readFileSync(file, 'utf8');
-    writeFileSync(file, now.replace(replaced.line, replaced.line.replace(/^((?:## )?K-\d+ · \d{4}-\d{2}-\d{2})/, '$1 · geçersiz (' + id + ')')));
-  }
+    + (ids.length ? ' · Yerine geçer: ' + ids.join(', ') : '') + '\n');
+  if (lines.length) writeFileSync(file, lines.reduce((now, line) =>
+    now.replace(line, line.replace(/^((?:## )?K-\d+ · \d{4}-\d{2}-\d{2})/, '$1 · geçersiz (' + id + ')')), readFileSync(file, 'utf8')));
   return id;
 }
-// `orkestra decision add TEXT [--reason R] [--supersedes K-n] [--topic FOLDER]`: the topic folder's
+// `orkestra decision add TEXT [--reason R] [--supersedes K-n[,K-m]] [--topic FOLDER]`: the topic folder's
 // ledger, else the ledger of the folder the command runs in.
 export function decisionCommand(root: string, cwd: string, action: string | undefined, text: string | undefined,
   options: {reason?: string; supersedes?: string; topic?: string; user?: boolean}, at = Date.now()) {
@@ -149,11 +149,11 @@ export function decisionCommand(root: string, cwd: string, action: string | unde
   const file = own ? topicFile(root, own) : projectMemory(root, topic ?? cwd);
   // Ids are per ledger: a replaced id that another ledger this chat reads also holds is ambiguous (K-40 marked
   // the repository's K-27 while meaning the topic's), so the model names the ledger with `--topic`.
-  if (options.supersedes && !options.topic) {
-    const holders = ledgers(root, cwd).map(path => ({path, line: entryLine(path, options.supersedes!)})).filter(item => item.line);
+  for (const sid of options.topic ? [] : supersededIds(options.supersedes)) {
+    const holders = ledgers(root, cwd).map(path => ({path, line: entryLine(path, sid)})).filter(item => item.line);
     if (holders.some(item => item.path !== file)) {
       const base = checkout(resolve(cwd))?.root ?? resolve(cwd);
-      throw new Error(options.supersedes + ' is in more than one ledger; add --topic FOLDER:\n' + holders.map(item =>
+      throw new Error(sid + ' is in more than one ledger; add --topic FOLDER:\n' + holders.map(item =>
         '--topic ' + (item.path === file ? base : FOLDER.exec(readFileSync(item.path, 'utf8').slice(0, 1000))?.[1]) + ' → ' + clip(item.line!, 160)).join('\n'));
     }
   }
