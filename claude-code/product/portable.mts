@@ -4,13 +4,14 @@
 // result back. The file list of the last sync tells a local deletion from a file new in the repository.
 // Every mirrored file is scanned for secrets first; one found stops the run before anything is committed.
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { connect, sync, syncStatus } from './config-sync.mts';
 import { mapped } from './memory.mts';
 import { commandFolder, ensureCommand } from './location.mts';
+import { handoffDirectories } from './travel.mts';
 
 export const SYNC_EVERY_MS = 2 * 60_000;
 const LOCK_STALE_MS = 10 * 60_000;
@@ -44,10 +45,20 @@ function walk(base: string, rel: string, skip: Set<string> = new Set()): string[
     return entry.isDirectory() ? walk(base, path, skip) : entry.isFile() ? [path] : [];
   });
 }
-type Group = {name: string; local: string; files: () => string[]};
-function groups(root: string, claudeDir: string): Group[] {
+// ADR-0505: handoffs (record and document) of the last HANDOFF_DAYS, under `handoffs/` as their path below `state`.
+// keep: only added, never deleted or overwritten here (only the machine that wrote one changes it); a secret in
+// one leaves that handoff out instead of stopping the sync.
+export const HANDOFF_DAYS = 30;
+type Group = {name: string; local: string; files: () => string[]; keep?: boolean};
+function handoffFiles(root: string, now: number) {
+  const state = join(root, 'state');
+  return handoffDirectories(root).flatMap(directory => walk(state, relative(state, directory).replaceAll('\\', '/')))
+    .filter(path => /\/[0-9a-f]{16}\.(?:md|json)$/.test(path) && now - statSync(join(state, path)).mtimeMs <= HANDOFF_DAYS * 86400_000);
+}
+function groups(root: string, claudeDir: string, now = Date.now()): Group[] {
   const memory = join(root, 'state', 'memory');
   return [
+    {name: 'handoffs', local: join(root, 'state'), files: () => handoffFiles(root, now), keep: true},
     {name: 'memory', local: memory, files: () => [...walk(memory, '').filter(path => !path.includes('/') && path.endsWith('.md')), ...walk(memory, 'claude-hafiza')]},
     ...(claudeDir ? [{name: 'claude', local: claudeDir, files: () => [...CLAUDE_FILES.filter(file => existsSync(join(claudeDir, file))),
       ...CLAUDE_DIRS.flatMap(dir => walk(claudeDir, dir, CLAUDE_SKIP))]}] : []),
@@ -70,32 +81,37 @@ function merged(theirs: string, ours: string) {
 // Local → mirror. Returns what was mirrored, so a file changed during the sync is not overwritten on the way back.
 function mirrorOut(root: string, claudeDir: string, now: number) {
   const repo = join(root, 'config'), last = manifest(root), first = last === null, exported = new Map<string, Buffer>();
-  const found: string[] = [];
-  const all = groups(root, claudeDir).map(group => ({group, files: group.files()}));
+  const found: string[] = [], skipped = new Set<string>();
+  const all = groups(root, claudeDir, now).map(group => ({group, files: group.files()}));
   for (const {group, files} of all) for (const file of files) {
     const data = readFileSync(join(group.local, file));
     if (data.includes(0)) continue;
-    data.toString('utf8').split('\n').forEach((line, index) => { if (SECRETS.some(pattern => pattern.test(line))) found.push(group.name + '/' + file + ':' + (index + 1)); });
+    data.toString('utf8').split('\n').forEach((line, index) => {
+      if (!SECRETS.some(pattern => pattern.test(line))) return;
+      if (group.keep) skipped.add(file.replace(/\.(?:md|json)$/, ''));
+      else found.push(group.name + '/' + file + ':' + (index + 1));
+    });
   }
   if (found.length) throw new Error('gizli bilgi bulundu, eşitlenmedi: ' + found.join(', '));
+  for (const entry of all) if (entry.group.keep) entry.files = entry.files.filter(file => !skipped.has(file.replace(/\.(?:md|json)$/, '')));
   const stamp = new Date(now).toISOString().replace(/[:.]/g, '-');
   for (const {group, files} of all) {
     const present = new Set(files);
     for (const file of files) {
       const rel = group.name + '/' + file, target = join(repo, rel), data = readFileSync(join(group.local, file));
-      if (existsSync(target) && !same(readFileSync(target), data) && first) {
+      if (existsSync(target) && !same(readFileSync(target), data) && first && !group.keep) {
         // First sync on this machine: the repository's ledger takes the local entries; other files: the repository wins, ours is kept aside.
         if (group.name === 'memory' && file.endsWith('.md')) put(target, merged(readFileSync(target, 'utf8'), data.toString('utf8')));
         else copyFileSync(join(group.local, file), (mkdirSync(join(root, 'sync-backup', stamp, rel, '..'), {recursive: true}), join(root, 'sync-backup', stamp, rel)));
       } else if (!existsSync(target) || !same(readFileSync(target), data)) put(target, data);
       exported.set(rel, data);
     }
-    for (const file of walk(repo, group.name)) if (!present.has(file.slice(group.name.length + 1)) && last?.has(file)) rmSync(join(repo, file));
+    if (!group.keep) for (const file of walk(repo, group.name)) if (!present.has(file.slice(group.name.length + 1)) && last?.has(file)) rmSync(join(repo, file));
   }
   const attributes = join(repo, '.gitattributes');
   const text = existsSync(attributes) ? readFileSync(attributes, 'utf8') : '';
   if (!text.includes(ATTRIBUTES.trim())) writeFileSync(attributes, text + ATTRIBUTES);
-  return exported;
+  return {exported, skipped: [...skipped].sort()};
 }
 // Mirror → local: the merged result. A ledger that grew during the sync keeps its new tail.
 function mirrorIn(root: string, claudeDir: string, exported: Map<string, Buffer>) {
@@ -106,14 +122,14 @@ function mirrorIn(root: string, claudeDir: string, exported: Map<string, Buffer>
       files.push(rel);
       const local = join(group.local, rel.slice(group.name.length + 1)), data = readFileSync(join(repo, rel));
       const mine = existsSync(local) ? readFileSync(local) : null, sent = exported.get(rel);
-      if (mine && same(mine, data)) continue;
+      if (mine && (group.keep || same(mine, data))) continue;
       if (mine && sent && !same(mine, sent)) {
         if (group.name === 'memory' && mine.subarray(0, sent.length).equals(sent)) put(local, Buffer.concat([data, mine.subarray(sent.length)]));
         continue;
       }
       put(local, data);
     }
-    for (const file of group.files()) {
+    if (!group.keep) for (const file of group.files()) {
       const rel = group.name + '/' + file;
       if (!inRepo.has(rel) && (last.has(rel) || exported.has(rel))) rmSync(join(group.local, file));
     }
@@ -128,11 +144,11 @@ export function syncAll(root: string, claudeDir: string, now = Date.now()) {
   try { if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) unlinkSync(lock); } catch { /* no lock */ }
   closeSync(openSync(lock, 'wx'));
   try {
-    const exported = mirrorOut(root, claudeDir, now);
+    const {exported, skipped} = mirrorOut(root, claudeDir, now);
     const result = sync(root, now);
     mirrorIn(root, claudeDir, exported);
     rmSync(error, {force: true});
-    return {...result, files: exported.size};
+    return {...result, files: exported.size, skipped};
   } catch (failure) {
     put(error, new Date(now).toISOString() + ' ' + (failure instanceof Error ? failure.message : String(failure)) + '\n');
     throw failure;
@@ -191,7 +207,7 @@ export function findPathMap(root: string, home: string = homedir(), platform: st
 export function unsynced(root: string, claudeDir: string) {
   if (!syncStatus(root).connected) return 0;
   let count = 0;
-  for (const group of groups(root, claudeDir)) for (const file of group.files()) {
+  for (const group of groups(root, claudeDir)) if (!group.keep) for (const file of group.files()) {
     const target = join(root, 'config', group.name, file);
     if (!existsSync(target) || !same(readFileSync(target), readFileSync(join(group.local, file)))) count++;
   }

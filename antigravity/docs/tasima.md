@@ -2,7 +2,7 @@
 
 Karar defterleri, kişisel tercihler, Claude Code ayarları (`settings.json`,
 `CLAUDE.md`, `agents/`, `rules/`, `skills/`) ve Orkestra politikası kendi özel
-GitHub deponuzla eşitlenir (ADR-0503). Kimlik bilgileri, `device.yaml`, sohbet
+GitHub deponuzla eşitlenir (ADR-0503), devir belgeleri de (ADR-0505). Kimlik bilgileri, `device.yaml`, sohbet
 geçmişi ve oturumlar depoya gitmez; gizli bilgi içeren dosya eşitlemeyi durdurur.
 Bağlandıktan sonra eşitleme kendiliğinden çalışır: her oturum başında ve her
 `decision add` sonrasında arka planda. Elle: `orkestra sync`.
@@ -32,6 +32,16 @@ irm https://raw.githubusercontent.com/mertdurukan/orkestra-dist/main/install.ps1
 
 macOS'ta Homebrew yoksa betik kurulum komutunu yazıp durur (yönetici parolası
 ister); onu çalıştırıp satırı yeniden çalıştırın.
+
+## Sohbeti öbür cihazda sürdürmek (ADR-0505)
+
+Devir belgeleri de eşitlenir (son 30 gün). Öbür cihazda aynı proje klasöründe
+yeni sohbet açın ve yalnız `devam et` yazın: o klasörün en yeni devri
+devralınır, varsa ötekiler anahtarlarıyla listelenir. Belirli bir devir için
+`Devir anahtarı: <anahtar>` satırını yapıştırın. Bekleyenleri
+`orkestra doctor` `devirler` satırında gösterir. Devirden sonra eski cihazda
+eşitleme bir oturum açılınca kendiliğinden olur; hemen göndermek için
+`orkestra sync`.
 
 ## Denetim ve onarım
 

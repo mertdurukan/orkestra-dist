@@ -6,6 +6,8 @@ import {existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSyn
 import {dirname, join, resolve} from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
+import {hostname} from 'node:os';
+import {documentHere, findRecord} from './travel.mts';
 import {limitMode, redact, type Store} from './state.mts';
 import {commitWorkspace, type CommitResult, type Open, type OpenState} from './successor.mts';
 import {pushCommittedTree, saveTrees} from './session-save.mts';
@@ -533,7 +535,9 @@ export type HandoffRecord = {task: string; from_session: string; name: string; a
   // ADR-0374: the commit before the handoff, how the successor was opened, whether this chat was archived.
   commit?: CommitResult; opened?: OpenState; archived?: boolean; open_error?: string; open_fix?: string;
   // ADR-0440: the turn-end answer the user had not seen; the successor's first prompt shows it.
-  unseen?: string};
+  unseen?: string;
+  // ADR-0505: the machine that wrote it; only that one rewrites it (the record travels through the sync repository).
+  device?: string};
 // Records live in the project store (`state/<platform>/<project>/handoffs`); a chat outside every
 // device.yaml project has no store, so its records go to `state/handoffs/<platform>` (revision 3).
 // A record is looked up in both; `directory` is where it was found.
@@ -554,12 +558,12 @@ export function writeRecord(record: FoundRecord, key: string) {
 }
 // The handoff this chat started from (its first request carries the key): its state block, so a chain of
 // handoffs keeps the decisions (ADR-0434), and its requests, earlier ones first (ADR-0440).
-function previousHandoff(directories: string[], transcript: string | undefined): {state: string | null; requests: string[]; agents: string[]} {
-  const first = conversation(transcript).users[0];
-  const key = successorKey(first);
-  const record = key ? readRecord(directories, key) : null;
+// ADR-0505: `from`, the key the chat took (also by "devam et", or from another machine).
+function previousHandoff(root: string, directories: string[], transcript: string | undefined, taken?: string): {state: string | null; requests: string[]; agents: string[]} {
+  const key = taken ?? successorKey(conversation(transcript).users[0]);
+  const record = key ? findRecord(root, key, directories) : null;
   let text: string;
-  try { text = record && existsSync(record.document) ? readFileSync(record.document, 'utf8') : ''; } catch { return {state: null, requests: [], agents: []}; }
+  try { text = record ? documentHere(root, record)?.text ?? '' : ''; } catch { return {state: null, requests: [], agents: []}; }
   const lines = text.split('\n');
   // In a document the block's parts are `###`; the next `##` section ends it.
   const start = lines.findIndex(line => line.startsWith(STATE_HEADING + ' ('));
@@ -620,7 +624,9 @@ export function performHandoff(input: {store: Store | null; taskId: string | nul
   // ADR-0473: the work folders whose work state document the chat updated; the session folder is always one.
   works?: string[];
   // ADR-0487: other work trees this session wrote to, and the per-tree GitHub push policy check.
-  watched?: string[]; push?: (tree: string, branch: string) => boolean}) {
+  watched?: string[]; push?: (tree: string, branch: string) => boolean;
+  // ADR-0505: the handoff this chat took over.
+  from?: string}) {
   const {store, taskId, session, decision} = input;
   const key = sessionKey(session);
   const directory = handoffDirectory(input.root, input.platform, store);
@@ -647,7 +653,7 @@ export function performHandoff(input: {store: Store | null; taskId: string | nul
     const others = (input.watched ?? []).filter(other => norm(other) !== ownTree && norm(other) !== norm(tree));
     if (others.length) saveTrees(input.root, others, {label: name, session, push: input.push});
   }
-  const previous = previousHandoff([directory, handoffDirectory(input.root, input.platform, null)], input.transcript);
+  const previous = previousHandoff(input.root, [directory, handoffDirectory(input.root, input.platform, null)], input.transcript, input.from);
   const unseen = input.unseen?.trim() ? redact(clip(input.unseen.trim(), UNSEEN_CHARS)) : undefined;
   // ADR-0473: the open work of the block the chat wrote goes into the work state document first; the
   // document then shows that file as it stands, never a version rewritten from the chat.
@@ -657,7 +663,7 @@ export function performHandoff(input: {store: Store | null; taskId: string | nul
     previous: previous.state, earlier: previous.requests, agents: previous.agents, unseen, work}));
   const record: HandoffRecord = {task: task?.id ?? '', from_session: key, name, archive: archive.path,
     document: documentPath, prompt: '', old_session: 'archived', launch: input.headless ? 'started' : 'manual',
-    reason: decision.reason, context: decision.context, at: new Date().toISOString(), ...(commit ? {commit} : {}), ...(unseen ? {unseen} : {})};
+    reason: decision.reason, context: decision.context, at: new Date().toISOString(), device: hostname(), ...(commit ? {commit} : {}), ...(unseen ? {unseen} : {})};
   record.prompt = successorPrompt(record, key, input.pending);
   writeFileSync(join(directory, key + '.json'), JSON.stringify(record, null, 2), {flag: 'wx'});
   const turns = task && limitMode(task, 'turn_calls') === 'enforce' ? Number(task.limits?.turn_calls ?? 0) : 0;

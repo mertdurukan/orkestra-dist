@@ -33,6 +33,7 @@ import {viewableCopy, viewableMentions} from './viewable.mts';
 import {describeEnvironments, needsEnvironments} from './environments.mts';
 import {projectRules} from './config-sync.mts';
 import {syncInBackground} from './portable.mts';
+import {CONTINUE, documentHere, findRecord, isLocal, markTaken, waitingHandoffs} from './travel.mts';
 import {MIN_STEMS, repositoryFile, repositoryOf, stems, topicConfig, topicKeys, TOUCH_MS, withTopics} from './topics.mts';
 import {cacheLifetime, noteUnpriced, profileFor, windowFor, writeUnits} from './models.mts';
 import {modelRefusal, syncClaudeSettings} from './model-guard.mts';
@@ -2022,7 +2023,7 @@ function stopHandoff(root: string, store: Store | null, task: Bag | null, event:
   const own = String(event.message ?? '').split(STATE_HEADING)[0].trim();
   const unseen = asked?.prompt || asked?.reason === 'user' ? null
     : own.length > 40 ? own : conversation(event.transcript).answers.at(-1) ?? null;
-  const done = performHandoff({store, taskId: asked ? asked.task : task?.id ?? null, session: event.session, decision, workspace, transcript: event.transcript,
+  const done = performHandoff({from: state.successorOf, store, taskId: asked ? asked.task : task?.id ?? null, session: event.session, decision, workspace, transcript: event.transcript,
     name: chatTitle(event, state), headless: headless(event.platform, state.entry), launch: options.launch, root, platform: event.platform,
     pending: asked?.prompt, state: stateBlock(event.message), unseen, ...opener(root, options, state, options.env ?? process.env, event.cwd)});
   // The user chose "burada devam" on this record: no new notice, no lock.
@@ -2142,7 +2143,7 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
   const found = findProject(root, event.cwd, env);
   const stored = !!found && existsSync(join(root, 'state', platform, found.project, 'task-v1.sqlite3'));
   const cleared = platform === 'claude-code' && !state.context && !state.successorOf ? clearedHandoff(root, event.session, now) : null;
-  if (!stored && !state.handoff && !state.context && !cleared && !successorKey(event.prompt) && !MANUAL.test(event.prompt ?? '')) return null;
+  if (!stored && !state.handoff && !state.context && !cleared && !successorKey(event.prompt) && !MANUAL.test(event.prompt ?? '') && !CONTINUE.test(event.prompt ?? '')) return null;
   const prompt = event.prompt ?? '';
   const store = stored ? new Store(root, platform, found!.project) : null;
   const directories = recordDirectories(root, platform, store);
@@ -2183,16 +2184,26 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
     const marker = successorKey(prompt);
     // K-5: the handoff prompt after an earlier prompt of this chat brought the document: nothing more to read.
     if (marker && marker === state.successorOf) return {block: true, reason: message(language(''), 'handoff_taken')};
-    const key = marker && marker !== sessionKey(event.session) ? marker : cleared?.key;
+    // ADR-0505: a first message that only asks to go on takes the newest handoff of this folder waiting here,
+    // also one written on another machine and brought by the sync; the others waiting are named.
+    const waiting = !marker && !cleared && !state.context && !state.successorOf && CONTINUE.test(prompt)
+      ? waitingHandoffs(root, {platform, cwd: event.cwd, now}) : [];
+    const key = marker && marker !== sessionKey(event.session) ? marker : cleared?.key ?? waiting[0]?.key;
     if (key) {
-      const record = readRecord(cleared?.key === key && cleared.directory ? [...directories, cleared.directory] : directories, key);
-      if (record && existsSync(record.document)) {
-        if (!record.successor) { record.successor = sessionKey(event.session); writeRecord(record, key); }
+      const record = readRecord(cleared?.key === key && cleared.directory ? [...directories, cleared.directory] : directories, key)
+        ?? findRecord(root, key, directories);
+      const document = record ? documentHere(root, {...record, key}) : null;
+      if (record && document) {
+        // A record from another machine is only written there; this machine notes the key it took.
+        if (!record.successor && isLocal(record)) { record.successor = sessionKey(event.session); writeRecord(record, key); }
+        markTaken(root, key);
         state.successorOf = key;
-        state.successorDocument = record.document;
+        state.successorDocument = document.path;
+        const others = waiting.slice(1).map(other => `- Devir anahtarı: ${other.key} · ${other.name} · ${other.at.slice(0, 16).replace('T', ' ')}`);
         // ADR-0440: the answer the clear removed reaches the user through the successor's first reply;
         // a systemMessage notice is folded shut on the desktop (live 01.12.2026).
-        return {context: readFileSync(record.document, 'utf8'), document: record.document};
+        return {context: document.text + (others.length ? '\n\n## Other handoffs waiting in this folder (tell the user; a new chat takes one by its key line)\n' + others.join('\n') : ''),
+          document: document.path};
       }
     }
     // `takeover` / `handoff`: hand off now whatever the cost rule says (ADR-0387). Open work goes with its task, as
@@ -2208,7 +2219,7 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
       const working = !!open && !!remaining;
       // A chat resumed after a handoff relocks on the record it has: no new document, no state block.
       if (summary && !state.stay) return ask('user', working ? open!.id : null);
-      const done = performHandoff({store, taskId: working ? open!.id : null, session: event.session, decision,
+      const done = performHandoff({from: state.successorOf, store, taskId: working ? open!.id : null, session: event.session, decision,
         workspace: found?.workspace ?? event.cwd, transcript: event.transcript, name: chatTitle(event, state), headless: headless(platform, state.entry),
         launch: options.launch, root, platform, finished: working ? null : open, ...opener(root, options, state, env, event.cwd)});
       if (!done.created && done.record.old_session === 'resumed') {
@@ -2233,7 +2244,7 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
       if (decision.choice !== 'handoff') return null;
       if (summary) return ask(decision.reason, null, prompt);
       const finished = active?.status === 'open' ? active : null;
-      const done = performHandoff({store, taskId: null, session: event.session, decision, workspace: found?.workspace ?? event.cwd,
+      const done = performHandoff({from: state.successorOf, store, taskId: null, session: event.session, decision, workspace: found?.workspace ?? event.cwd,
         transcript: event.transcript, name: chatTitle(event, state), headless: headless(platform, state.entry), launch: options.launch,
         pending: prompt, root, platform, finished, ...opener(root, options, state, env, event.cwd)});
       if (!done.created && done.record.old_session === 'resumed') return null;
@@ -2249,7 +2260,7 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
     const decision = decideHandoff({context: state.context, window: decisionWindow(root, platform, state.window ?? windowFor(null)), cold: true, write: priced(root, platform, state),
       remaining: remainingCalls(task, values.calls_per_criterion, values.min_calls), reread: rereadOf(state, event.transcript), compaction: compactionPoint(root, platform), ...values});
     if (decision.choice !== 'handoff') return null;
-    const done = performHandoff({store, taskId: task.id, session: event.session, decision, workspace: found!.workspace,
+    const done = performHandoff({from: state.successorOf, store, taskId: task.id, session: event.session, decision, workspace: found!.workspace,
       transcript: event.transcript, name: chatTitle(event, state), headless: false, pending: prompt, root, platform, ...opener(root, options, state, env, event.cwd)});
     if (!done.created && done.record.old_session === 'resumed') return null;
     state.handoff = done.key;

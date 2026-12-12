@@ -62,7 +62,7 @@ export function topicFile(root: string, folder: string) {
 // folder (`Klasör:`), compared through this machine's path map (`config/paths.local.json`, {"FROM": "TO"}).
 const REPO = /^Depo: (.+)$/m, REPO_FOLDER = /^Depo klasörü: (.+)$/m;
 const heads = new Map<string, string>();
-function pathMap(root: string): [string, string][] {
+export function pathMap(root: string): [string, string][] {
   try { return Object.entries(JSON.parse(readFileSync(join(root, 'config', 'paths.local.json'), 'utf8'))).map(([from, to]) => [from, String(to)]); }
   catch { return []; }
 }
