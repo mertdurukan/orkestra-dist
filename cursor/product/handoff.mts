@@ -20,9 +20,10 @@ import {noteOpenWork, noteResults, workFile, workFolder, workView} from './work-
 // prefix a new session reads from the cache instead of writing it (first call 33.4k, written 16.2k);
 // calls_per_criterion and min_calls: the work took 3-6 calls (median 4) for four criteria, the
 // earlier one-criterion C10 task 5, so the open work is max(min_calls, open criteria); ceiling: one handoff
-// point for the main chat on every device (ADR-0511; it followed each device's compaction, 209k-400k); floor: below it a handoff never pays for the lost
+// point for the main chat on every device (ADR-0511; it followed each device's compaction, 209k-400k), 300k the
+// least cost regret over 105 transcripts with the successors' measured reread (ADR-0512); floor: below it a handoff never pays for the lost
 // conversation; margin: handoff must win by 5% (revision 1).
-export const DEFAULTS = {base: 34000, shared: 17000, calls_per_criterion: 1, min_calls: 4, ceiling: 260000, floor: 100000, margin: 1.05};
+export const DEFAULTS = {base: 34000, shared: 17000, calls_per_criterion: 1, min_calls: 4, ceiling: 300000, floor: 100000, margin: 1.05};
 // Share of the window where the platform's own compaction is near; the ceiling never passes it.
 export const WINDOW_SHARE = 0.85;
 // The continued chat kept 12/12 acceptance up to 400k (C10 r8): the limit of a successor's exemption (ADR-0511).
