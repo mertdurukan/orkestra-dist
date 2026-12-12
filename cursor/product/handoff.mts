@@ -80,7 +80,8 @@ export function resolveCommand(name: string, env: NodeJS.ProcessEnv = process.en
     const shim = join(dir, name + '.cmd');
     if (!existsSync(shim)) continue;
     const match = /%~?dp0%?\\([^"\r\n]+?\.exe)"/i.exec(readFileSync(shim, 'utf8'));
-    if (match && existsSync(join(dir, match[1]))) return join(dir, match[1]);
+    const target = match && join(dir, ...match[1].split('\\'));   // the shim's path is Windows-separated
+    if (target && existsSync(target)) return target;
   }
   return null;
 }

@@ -10,6 +10,7 @@ import {closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, r
 import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {runtimeRoot} from './state.mts';
+import {isMain} from './fsutil.mts';
 
 export const SOURCE = 'https://raw.githubusercontent.com/mertdurukan/orkestra-dist';
 // More than one key lets a new signing key ship before the old one is retired.
@@ -207,7 +208,7 @@ function prune(runtime: string, keep: string[]) {
     try { rmSync(join(folder, name), {recursive: true, force: true}); } catch { /* in use */ }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   const [command, ...rest] = process.argv.slice(2);
   if (command === 'selftest') {
     const here = dirname(fileURLToPath(import.meta.url));

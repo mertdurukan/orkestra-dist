@@ -10,6 +10,7 @@ import {appendFileSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSyn
 import {constants, setPriority, tmpdir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {isMain} from './fsutil.mts';
 
 // git runs on the repository's common directory from a neutral folder (ADR-0488): a sweep that outlives the
 // turn never holds a session's work tree, which Claude Desktop removes when it archives the session.
@@ -150,7 +151,7 @@ export function sweepInBackground(root: string, tree: string, target: string, en
   } catch (error) { sweepLog(root, `start failed: ${error instanceof Error ? error.message : error}`); return false; }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url) && process.argv[2] === 'sweep') {
+if (isMain(import.meta.url) && process.argv[2] === 'sweep') {
   const [root, tree, target] = process.argv.slice(3);
   // Housekeeping yields to the user's work; its git children inherit the class on Windows.
   try { setPriority(constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* not allowed: normal priority */ }

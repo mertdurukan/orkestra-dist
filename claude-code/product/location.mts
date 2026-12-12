@@ -197,7 +197,8 @@ export function commandStatus(options: {platform?: string; folder?: string; path
   if (!text.includes(COMMAND_MARK)) return {status: 'warn' as const, detail: OURS.test(text)
     ? `${file} kaldırılmış eski üründen kalma ve çalışmıyor; bir Claude Code oturumu açınca yenilenir`
     : `${file} orkestra'nın değil; orkestra komutu bu dosyayı çalıştırır`};
-  const entry = /"([^"]+entry\.mjs)"|E='([^']+entry\.mjs)'/.exec(text);
+  // The sh form writes a quote in the path as '\'' (commandText); the path may hold one.
+  const entry = /"([^"]+entry\.mjs)"|E='((?:[^']|'\\'')+entry\.mjs)'/.exec(text);
   const target = entry?.[1] ?? entry?.[2]?.replaceAll("'\\''", "'");
   if (!target || !existsSync(target)) return {status: 'warn' as const, detail: `${file} artık olmayan paketi gösteriyor (${target ?? '?'}); bir Claude Code oturumu açınca yenilenir`};
   const sep = platform === 'win32' ? ';' : ':';

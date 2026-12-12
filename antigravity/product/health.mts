@@ -17,7 +17,8 @@ export const SUITES: Suite[] = [
   {check: 'birim testleri (npm test)', command: 'npm', args: ['test']},
   {check: 'hook sunucusu, kanıt, kimlik testleri', command: 'node',
     args: ['--test', 'hook-server.test.mts', 'no-proof.test.mts', 'credentials.test.mts']},
-  {check: 'platform paketleri (Claude, Cursor, Antigravity)', command: 'python',
+  // macOS and most Linux ship only python3; Windows' installer names it python.
+  {check: 'platform paketleri (Claude, Cursor, Antigravity)', command: process.platform === 'win32' ? 'python' : 'python3',
     args: ['-B', '-m', 'unittest', 'platforms.test_node_packages', 'platforms.test_platforms']},
 ];
 

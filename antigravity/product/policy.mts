@@ -24,10 +24,16 @@ export function findProject(root: string, cwd: string, env: Record<string, any> 
     const source = readText(file);
     if (DEVICE.source !== source) { DEVICE.source = source; DEVICE.value = yaml.parse(source); }
     const projects = (DEVICE.value as Record<string, any>)?.projects ?? {};
+    // A workspace written through a symlink (macOS /var is /private/var) holds a cwd given as the real
+    // path (a shell's, git's); the workspace is then returned in that spelling, which later checks compare.
+    const real = (path: string) => { try { return realpathSync(path); } catch { return path; } };
     const matches = Object.entries(projects as Record<string, any>)
-      .filter(([, value]) => typeof value?.workspace === 'string' && inside(value.workspace, cwd))
-      .sort((a, b) => b[1].workspace.length - a[1].workspace.length);
-    if (matches.length) return {project: identifier(matches[0][0]), workspace: matches[0][1].workspace as string};
+      .filter(([, value]) => typeof value?.workspace === 'string')
+      .map(([name, value]) => [name, inside(value.workspace, cwd) ? value.workspace as string
+        : inside(real(value.workspace), cwd) ? real(value.workspace) : null] as const)
+      .filter((match): match is readonly [string, string] => match[1] !== null)
+      .sort((a, b) => b[1].length - a[1].length);
+    if (matches.length) return {project: identifier(matches[0][0]), workspace: matches[0][1]};
   }
   return env.ORKESTRA_PROJECT ? {project: identifier(env.ORKESTRA_PROJECT), workspace: cwd} : null;
 }

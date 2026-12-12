@@ -4,7 +4,7 @@
 // HEAD it writes a snapshot ref without touching the working tree or checked-out branch. `orkestra
 // unsaved` lists every work tree known to the write-locks DB (and its repository's git worktrees)
 // that still has uncommitted files or commits not on any remote.
-import {appendFileSync, copyFileSync, existsSync, mkdirSync, rmSync} from 'node:fs';
+import {appendFileSync, copyFileSync, existsSync, mkdirSync, realpathSync, rmSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {randomBytes} from 'node:crypto';
 import {tmpdir} from 'node:os';
@@ -38,7 +38,9 @@ export type UnsavedTree = {
   label: string;
 };
 
-const foldKey = (path: string) => process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path);
+// One key per tree: a symlinked spelling (macOS /var is /private/var, which git prints) is the same tree.
+const real = (path: string) => { try { return realpathSync(path); } catch { return resolve(path); } };
+const foldKey = (path: string) => process.platform === 'win32' ? real(path).toLowerCase() : real(path);
 const lockPath = (root: string) => join(root, 'state', 'write-locks-v1.sqlite3');
 const logPath = (root: string) => join(root, 'state', 'session-save.jsonl');
 

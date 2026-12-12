@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {isMain} from './fsutil.mts';
 
 // Platform compatibility notes (docs/platform-uyum.md): each row says when its three platform statuses were
 // confirmed. A row is stale when a later commit names one of its ADRs or touches one of its watched paths;
@@ -40,7 +41,7 @@ export function stale(root: string): {row: Row; commits: string[]}[] {
   }).filter(item => item.commits.length);
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (isMain(import.meta.url)) {
   const root = fileURLToPath(new URL('.', import.meta.url));
   const found = stale(root);
   if (!found.length) console.log('Tüm satırlar doğrulandıkları commit\'ten beri değişmedi.');

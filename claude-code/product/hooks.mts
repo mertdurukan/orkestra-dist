@@ -40,6 +40,7 @@ import {modelRefusal, syncClaudeSettings} from './model-guard.mts';
 import {syncBlockedTools} from './tools.mts';
 import {delegateNote, log as logDelegate, quotaView, refreshIfStale} from './delegate.mts';
 import {commandKey, LONG_MS, predicted, recordDuration} from './background.mts';
+import {isMain} from './fsutil.mts';
 
 type Bag = Record<string, any>;
 export type Phase = 'pre'|'post'|'failed'|'prompt'|'stop'|'compact'|'start'|'end'|'other';
@@ -3489,7 +3490,7 @@ export async function sessionSetup() {
     if (process.env.ORKESTRA_MEMORY !== '0' && claudeDir && home && within(home, claudeDir)) disableAutoMemory(claudeDir);
   } catch (error) { console.error('orkestra auto memory: ' + (error instanceof Error ? error.message : 'failed')); }
 }
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   const [platform, eventName] = process.argv.slice(2);
   const chunks: Buffer[] = [];
   for await (const chunk of process.stdin) chunks.push(chunk as Buffer);

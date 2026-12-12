@@ -13,6 +13,7 @@ import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {rootPath, type Store} from './state.mts';
 import {openSuccessor} from './successor.mts';
+import {isMain} from './fsutil.mts';
 // hooks.mts is loaded only by serve(): the command hook imports this module (ensure) while its own
 // top-level await is still running, so a static import back into hooks.mts would deadlock.
 type Hooks = typeof import('./hooks.mts');
@@ -389,7 +390,7 @@ export async function sessionStart(input: string, port = portFrom(), env: NodeJS
   return {...ensured, forwarded};
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   const [command] = process.argv.slice(2);
   if (command === 'serve') {
     adoptEnv(process.argv.slice(3));

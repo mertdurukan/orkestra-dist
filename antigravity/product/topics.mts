@@ -2,7 +2,7 @@
 // topic key, what each live session first asked and which repository files it wrote. The hook reads
 // it only when a prompt names a topic, on a session's first prompt and once per written file: no
 // model call, no context text.
-import {existsSync, mkdirSync, readFileSync} from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, realpathSync} from 'node:fs';
 import {dirname, isAbsolute, join, relative, resolve} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {present, readText, transaction} from './state.mts';
@@ -69,7 +69,9 @@ export function jaccard(a: string[], b: string[]) {
 
 // ---- repository -------------------------------------------------------------------------------
 // The repository a work tree belongs to: a worktree's `.git` file names `<repo>/.git/worktrees/<name>`.
-// Plain fs reads, no git process.
+// Plain fs reads, no git process. Real paths: git writes the gitdir so, while the main checkout may be
+// reached through a symlink (macOS /var is /private/var).
+const real = (path: string) => { try { return realpathSync(path); } catch { return resolve(path); } };
 export function repositoryOf(tree: string): string {
   const dotgit = join(tree, '.git');
   try {
@@ -78,10 +80,10 @@ export function repositoryOf(tree: string): string {
     if (match) {
       const gitdir = resolve(tree, match[1].trim());
       const marker = gitdir.replace(/\\/g, '/').toLowerCase().lastIndexOf('/.git/worktrees/');
-      if (marker >= 0) return resolve(gitdir.slice(0, marker)).toLowerCase();
+      if (marker >= 0) return real(gitdir.slice(0, marker)).toLowerCase();
     }
   } catch { /* a directory: the main checkout */ }
-  return resolve(tree).toLowerCase();
+  return real(tree).toLowerCase();
 }
 export function treeOf(target: string): string | null {
   for (let directory = resolve(target); ; directory = dirname(directory)) {

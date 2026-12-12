@@ -12,7 +12,7 @@
 // Recall: a chat's first prompt gets an index of the live entries, one line each, newest first, within a budget (ADR-0501).
 // Personal preferences (`--user`) are one ledger every chat on this computer reads. Claude Code's own memory is
 // off (ADR-0501): its files move into these ledgers, so a decision has one writable home.
-import {appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, writeFileSync} from 'node:fs';
+import {appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, writeFileSync} from 'node:fs';
 import {basename, dirname, join, relative, resolve, isAbsolute} from 'node:path';
 import {digest, redact} from './state.mts';
 import {ASKED_CHARS} from './handoff.mts';
@@ -34,17 +34,20 @@ const slug = (name: string) => name.replace(/[^\p{L}\p{N}._-]+/gu, '-').slice(0,
 
 // The nearest checkout holding `start` and its shared git folder: a `.git` folder is its own; a worktree's
 // `.git` file points at `<repo>/.git/worktrees/<name>`, whose `commondir` names the shared folder.
+// `common` is the real path: git writes a worktree's gitdir so, while a workspace may be reached through a
+// symlink (macOS /var is /private/var); one repository keeps one identity either way.
+const real = (path: string) => { try { return realpathSync(path); } catch { return path; } };
 export function checkout(start: string): {root: string; common: string} | null {
   for (let dir = start; ; dir = dirname(dir)) {
     const dot = join(dir, '.git');
     try {
-      if (statSync(dot).isDirectory()) return {root: dir, common: resolve(dot)};
+      if (statSync(dot).isDirectory()) return {root: dir, common: real(resolve(dot))};
       const gitdir = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dot, 'utf8'))?.[1];
       if (!gitdir) return null;
       const own = resolve(dir, gitdir);
       let common = own;
       try { common = resolve(own, readFileSync(join(own, 'commondir'), 'utf8').trim()); } catch { /* no commondir: a plain gitdir */ }
-      return {root: dir, common};
+      return {root: dir, common: real(common)};
     } catch { /* no .git here */ }
     if (dirname(dir) === dir) return null;
   }
