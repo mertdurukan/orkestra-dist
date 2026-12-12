@@ -53,7 +53,7 @@ export const USAGE: Record<string, string> = {
   connectors: 'connectors status | connectors suggest | connectors off|on [SERVER] [--apply]',
   'env-check': 'env-check --sql | env-check TASK --work FILE --reference FILE',
   credential: 'credential list --project ID | credential show|set NAME --project ID | credential import --project ID [--apply]',
-  decision: 'decision add TEXT [--reason TEXT] [--supersedes K-N] [--topic FOLDER]',
+  decision: 'decision add TEXT [--reason TEXT] [--supersedes K-N] [--topic FOLDER | --user]',
   knowledge: 'knowledge scan [FOLDER] | knowledge add PATH --type decision|finding|document|script --tags A,B --line TEXT --summary TEXT [--env test|prod|none] [--depends R-N,K-N] [--source PATH ...] [--db NAME --schema FILE] | knowledge fresh [FOLDER] [--schema FILE] | knowledge find TOPIC[,TOPIC] [--folder FOLDER] [--hops N] | knowledge pairs',
   work: 'work show | work add result|open TEXT [--where PATH] | work done N [--topic FOLDER]',
   tools: 'tools [status] | tools on|off NAME... | tools default (aç|kapat|varsayılan)',
@@ -91,7 +91,7 @@ async function command(argv: string[], root: string) {
     repair: { type: 'boolean' }, all: { type: 'boolean' }, from: { type: 'string' }, quote: { type: 'string' }, gate: { type: 'string' },
     seq: { type: 'string' }, verdict: { type: 'string' }, shortcut: { type: 'boolean' },
     sql: { type: 'boolean' }, work: { type: 'string' }, reference: { type: 'string' },
-    reason: { type: 'string' }, where: { type: 'string' }, supersedes: { type: 'string' }, topic: { type: 'string' }, brief: { type: 'string' },
+    reason: { type: 'string' }, where: { type: 'string' }, supersedes: { type: 'string' }, topic: { type: 'string' }, user: { type: 'boolean' }, brief: { type: 'string' },
     level: { type: 'string' }, task: { type: 'string' }, provider: { type: 'string' }, continue: { type: 'boolean' }, thread: { type: 'string' }, 'read-only': { type: 'boolean' }, refresh: { type: 'boolean' },
     check: { type: 'string' }, paths: { type: 'string' }, allow: { type: 'string', multiple: true }, review: { type: 'boolean' }, 'no-review': { type: 'boolean' }, days: { type: 'string' },
     type: { type: 'string' }, tags: { type: 'string' }, line: { type: 'string' }, summary: { type: 'string' }, env: { type: 'string' },
@@ -151,7 +151,7 @@ async function command(argv: string[], root: string) {
   }
   if (command === 'decision') {
     // Decision ledger (ADR-0448): a free-text decision, or one that replaces an earlier entry.
-    return decisionCommand(root, process.cwd(), subject, stage, {reason: values.reason, supersedes: values.supersedes, topic: values.topic});
+    return decisionCommand(root, process.cwd(), subject, stage, {reason: values.reason, supersedes: values.supersedes, topic: values.topic, user: values.user});
   }
   if (command === 'mcp') {
     // On-demand MCP server in this workspace's MCP file (ADR-0372); dry run unless --apply.

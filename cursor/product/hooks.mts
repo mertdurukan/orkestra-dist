@@ -27,7 +27,7 @@ import {agentInputRefusal} from './agent-inputs.mts';
 import {agentResult, documentLines, largeDocuments, largeReadRules, MAX_BYTES, wholeRead} from './large-reads.mts';
 import {knownSummary, noteDocument, workFolder} from './work-state.mts';
 import {enforcement, findIndex, missingRecord, noteKnowledgeRead, recordFor, settlePending} from './knowledge.mts';
-import {checkout, decisionBlock, ledgers, projectMemory, recall, recordDecision} from './memory.mts';
+import {checkout, decisionBlock, decisionIndex, disableAutoMemory, importClaudeMemory, projectMemory, recordDecision} from './memory.mts';
 import {message, STATE_HEADING} from './messages.mts';
 import {viewableCopy, viewableMentions} from './viewable.mts';
 import {describeEnvironments, needsEnvironments} from './environments.mts';
@@ -3102,13 +3102,18 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       const errors = fault && !state.question ? message(languageOf(root, event.cwd, env), 'silent_error_rule') : null;
       // Info question (ADR-0392): a short answer, every question turn; one line, after the other notes.
       const brief = state.question ? message(languageOf(root, event.cwd, env), 'question_rule') : null;
-      // ADR-0447, ADR-0448: the ledger entries the chat's first prompt matches, once per session.
+      // ADR-0501: the index of the live ledger entries, once per session; Claude Code's memory files of this
+      // folder move into the ledgers first. A successor's handoff carries the topic's decisions: it gets the
+      // personal ones only.
       let remembered: string | null = null;
-      // A successor's handoff prompt carries no words to match; the user's next prompt recalls (K-27).
-      if (!state.recalled && env.ORKESTRA_MEMORY !== '0' && !automated(event.prompt ?? '') && !successorKey(event.prompt)) {
+      if (!state.recalled && env.ORKESTRA_MEMORY !== '0' && !automated(event.prompt ?? '')) {
         state.recalled = true;
-        try { const entries = recall(ledgers(root, event.cwd), event.prompt ?? ''); remembered = entries ? message('en', 'project_memory', entries) : null; }
-        catch (error) { console.error('orkestra project memory: ' + (error instanceof Error ? error.message : String(error))); }
+        try {
+          const home = env.USERPROFILE || env.HOME, claudeDir = env.CLAUDE_CONFIG_DIR || (home ? join(home, '.claude') : '');
+          if (platform === 'claude-code' && claudeDir) importClaudeMemory(root, claudeDir, event.cwd, now);
+          const entries = decisionIndex(root, event.cwd, !successorKey(event.prompt));
+          remembered = entries ? message('en', 'project_memory', entries) : null;
+        } catch (error) { console.error('orkestra project memory: ' + (error instanceof Error ? error.message : String(error))); }
       }
       if (platform === 'cursor') {
         state.carry = [state.carry, rules, opening, anchored, environments, delegation, remembered, handed?.context].filter(Boolean).join('\n\n') || undefined;
@@ -3472,6 +3477,12 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       const claudeDir = process.env.CLAUDE_CONFIG_DIR || (home ? join(home, '.claude') : '');
       if (claudeDir && home && within(home, claudeDir)) syncBlockedTools(rootPath(), claudeDir, true);
     } catch (error) { console.error('orkestra blocked tools: ' + (error instanceof Error ? error.message : 'failed')); }
+    // ADR-0501: Claude Code's own memory off; decisions and preferences live in the Orkestra ledgers.
+    try {
+      const home = process.env.USERPROFILE || process.env.HOME;
+      const claudeDir = process.env.CLAUDE_CONFIG_DIR || (home ? join(home, '.claude') : '');
+      if (process.env.ORKESTRA_MEMORY !== '0' && claudeDir && home && within(home, claudeDir)) disableAutoMemory(claudeDir);
+    } catch (error) { console.error('orkestra auto memory: ' + (error instanceof Error ? error.message : 'failed')); }
   }
   // ADR-0469: the Cursor plugin has no session start hook; its prompt hook writes the command instead
   // (an unchanged file is only compared), so `/planla` can open the task from the agent's shell.

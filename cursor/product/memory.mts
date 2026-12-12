@@ -9,14 +9,16 @@
 // `birebir`; the model's entry is one line, `K-n · date · decision · Gerekçe: … · Yerine geçer: K-m`, with
 // no source label (ADR-0460). A replaced entry carries `geçersiz (K-n)` after its date. One Markdown file
 // per topic under the root's state folder; the user can read, edit or delete it.
-// Recall: a chat's first prompt gets the live entries whose words it shares, newest first, within a budget.
-import {appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync} from 'node:fs';
+// Recall: a chat's first prompt gets an index of the live entries, one line each, newest first, within a budget (ADR-0501).
+// Personal preferences (`--user`) are one ledger every chat on this computer reads. Claude Code's own memory is
+// off (ADR-0501): its files move into these ledgers, so a decision has one writable home.
+import {appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, writeFileSync} from 'node:fs';
 import {basename, dirname, join, relative, resolve, isAbsolute} from 'node:path';
 import {digest, redact} from './state.mts';
-import {stems} from './topics.mts';
 import {ASKED_CHARS} from './handoff.mts';
+import {renameWithRetry} from './fsutil.mts';
 
-export const ANSWER_CHARS = 600, RECALL_ENTRIES = 3, RECALL_BUDGET = 2500, DECISION_CHARS = 600;
+export const ANSWER_CHARS = 600, DECISION_CHARS = 600, INDEX_CHARS = 4500, INDEX_LINE = 120;
 const OPTION = /\*\*[A-Z]\)\*\*/;
 const HEADER = /^.*\*\*(?:Senden|Your part):\*\*/m;
 const ENTRY = /\n(?=## |K-\d+ · )/;
@@ -58,6 +60,13 @@ export function topicFile(root: string, folder: string) {
 export function projectMemory(root: string, cwd: string) {
   const found = checkout(resolve(cwd));
   return found ? memoryFile(root, found.common) : topicFile(root, cwd);
+}
+// Personal preferences: one ledger for every chat on this computer.
+export const userLedger = (root: string) => join(root, 'state', 'memory', 'kisisel.md');
+function personal(root: string) {
+  const file = userLedger(root);
+  if (!existsSync(file)) { mkdirSync(dirname(file), {recursive: true}); writeFileSync(file, '# Kişisel tercihler\n\nHer projedeki sohbetlere giden tercihler (ADR-0501). Düzenlenebilir, silinebilir.\n'); }
+  return file;
 }
 // The ledgers a chat in `cwd` reads: its own and those of topic folders inside its repository or folder.
 export function ledgers(root: string, cwd: string) {
@@ -126,31 +135,13 @@ export function addDecision(file: string, entry: {text: string; reason?: string;
   }
   return id;
 }
-// Live entries that share at least two words (stems) and a third of the prompt's words: the best
-// matches (newer first on a tie), as many as fit the budget; null when none. A replaced entry is not recalled.
-export function recall(files: string | string[], prompt: string, budget = RECALL_BUDGET) {
-  const wanted = new Set(stems(prompt));
-  if (wanted.size < 2) return null;
-  let order = 0;
-  const entries = [files].flat().filter(file => existsSync(file)).flatMap(file => readFileSync(file, 'utf8').split(ENTRY).slice(1).map(text => {
-    const shared = new Set(stems(text).filter(stem => wanted.has(stem))).size;
-    return {text: text.trim(), index: order++, shared, live: !REPLACED.test(text.split('\n')[0]) && !HANDED.test(text)};
-  })).filter(item => item.live && item.shared >= 2 && item.shared / wanted.size >= 1 / 3)
-    .sort((a, b) => b.shared - a.shared || b.index - a.index);
-  const chosen: typeof entries = [];
-  let used = 0;
-  for (const item of entries.slice(0, RECALL_ENTRIES)) {
-    if (used + item.text.length > budget) break;
-    chosen.push(item); used += item.text.length;
-  }
-  // Oldest first, so a later decision reads after the one it overrides.
-  return chosen.length ? chosen.sort((a, b) => a.index - b.index).map(item => item.text).join('\n\n') : null;
-}
 // `orkestra decision add TEXT [--reason R] [--supersedes K-n] [--topic FOLDER]`: the topic folder's
 // ledger, else the ledger of the folder the command runs in.
 export function decisionCommand(root: string, cwd: string, action: string | undefined, text: string | undefined,
-  options: {reason?: string; supersedes?: string; topic?: string}, at = Date.now()) {
+  options: {reason?: string; supersedes?: string; topic?: string; user?: boolean}, at = Date.now()) {
   if (action !== 'add' || !text) throw new Error('decision needs add TEXT');
+  if (options.user && options.topic) throw new Error('--user and --topic name different ledgers; give one');
+  if (options.user) { const file = personal(root); return {id: addDecision(file, {text, reason: options.reason, supersedes: options.supersedes, at}), file}; }
   const topic = options.topic ? resolve(cwd, options.topic) : undefined;
   if (topic && !(existsSync(topic) && statSync(topic).isDirectory())) throw new Error('no folder ' + topic);
   // `--topic` naming the checkout root is the repository's own ledger.
@@ -168,4 +159,82 @@ export function decisionCommand(root: string, cwd: string, action: string | unde
   }
   const folder = own ?? (checkout(resolve(topic ?? cwd)) ? undefined : resolve(topic ?? cwd));
   return {id: addDecision(file, {text, reason: options.reason, supersedes: options.supersedes, at, folder}), file};
+}
+
+// A live entry as one index line: `K-n · decision` (the hook's entry: the user's answer).
+function indexLine(entry: string, max: number) {
+  const head = entry.split('\n')[0], id = /^(?:## )?(K-\d+) · /.exec(head)?.[1];
+  if (!id) return null;
+  const body = head.startsWith('## ') ? 'Cevap: ' + (/\*\*Cevap:\*\* (.*)/.exec(entry)?.[1] ?? '')
+    : head.replace(/^K-\d+ · \d{4}-\d{2}-\d{2} · /, '').replace(/ · (?:Gerekçe|Yerine geçer): .*$/, '');
+  return id + ' · ' + clip(body.replace(/\s+/g, ' ').trim(), max);
+}
+const liveEntries = (file: string) => existsSync(file)
+  ? readFileSync(file, 'utf8').split(ENTRY).slice(1).filter(text => !REPLACED.test(text.split('\n')[0]) && !HANDED.test(text)) : [];
+// ADR-0501: every live entry the chat's ledgers hold, one line each, within one budget (the hook context reaches the
+// model whole only under 10,000 characters, ADR-0472): the personal ones first and whole, then each topic ledger
+// newest first with an equal share of what is left; `project` false gives only the personal ones (a handoff carries the rest).
+export function decisionIndex(root: string, cwd: string, project = true, budget = INDEX_CHARS) {
+  const lines = (file: string) => liveEntries(file).map(entry => indexLine(entry, INDEX_LINE)!).filter(Boolean).reverse();
+  const groups = [{file: userLedger(root), lines: lines(userLedger(root)).reverse(), head: 'Personal preferences, every project (' + userLedger(root) + ', change with --user):'},
+    ...(project ? ledgers(root, cwd) : []).map(file => {
+      const folder = FOLDER.exec(existsSync(file) ? readFileSync(file, 'utf8').slice(0, 1000) : '')?.[1];
+      return {file, lines: lines(file), head: 'Ledger ' + file + (folder ? ' (--topic ' + folder + ')' : '') + ', newest first:'};
+    })].filter(group => group.lines.length);
+  let left = budget;
+  const parts = groups.map((group, index) => {
+    // The personal ones hold in every chat: they take what they need; the topic ledgers share the rest.
+    let share = (group.file === userLedger(root) ? left : Math.floor(left / (groups.length - index))) - group.head.length;
+    const shown: string[] = [];
+    for (const line of group.lines) { if (line.length + 3 > share) break; shown.push(line); share -= line.length + 3; }
+    const rest = group.lines.length - shown.length;
+    const text = [group.head, ...shown.map(line => '- ' + line), ...(rest ? ['- ' + rest + ' older live entries: read the file'] : [])].join('\n');
+    left -= text.length;
+    return text;
+  });
+  return parts.length ? parts.join('\n\n') : null;
+}
+// Claude Code's folder for a project: every character other than a letter or digit becomes '-'.
+export const claudeProjectName = (path: string) => resolve(path).replace(/[^A-Za-z0-9]/g, '-');
+// ADR-0501: Claude Code's memory files of this folder (its own, its checkout's, the main repository's) move into
+// Orkestra: each becomes an entry (its description; a `user` memory in the personal ledger), the file goes to
+// `<root>/state/memory/claude-hafiza/<folder>/` and the entry names it. A file is moved before its entry is
+// written, so two sessions never import it twice. Returns the moved files.
+export function importClaudeMemory(root: string, claudeDir: string, cwd: string, at = Date.now()) {
+  const found = checkout(resolve(cwd)), moved: string[] = [];
+  const names = new Set([resolve(cwd), ...(found ? [found.root, dirname(found.common)] : [])].map(claudeProjectName));
+  for (const name of names) {
+    const dir = join(claudeDir, 'projects', name, 'memory');
+    let files: string[];
+    try { files = readdirSync(dir).filter(file => file.endsWith('.md')); } catch { continue; }
+    const archive = join(root, 'state', 'memory', 'claude-hafiza', name);
+    mkdirSync(archive, {recursive: true});
+    for (const file of files) {
+      const source = join(dir, file);
+      let kept = join(archive, file);
+      if (existsSync(kept)) kept = join(archive, file.replace(/\.md$/, '') + '-' + at + '.md');
+      try { renameSync(source, kept); } catch (error) { console.error('orkestra memory import: ' + source + ': ' + (error instanceof Error ? error.message : String(error))); continue; }
+      moved.push(kept);
+      if (file === 'MEMORY.md') continue;
+      const head = readFileSync(kept, 'utf8').split(/^---\s*$/m)[1] ?? '';
+      const field = (key: string) => new RegExp('^\\s*' + key + ':\\s*(.+)$', 'm').exec(head)?.[1].trim().replace(/^"(.*)"$/, '$1').replace(/\\(["\\])/g, '$1');
+      const user = field('type') === 'user';
+      addDecision(user ? personal(root) : projectMemory(root, cwd), {text: field('description') || field('name') || file.replace(/\.md$/, ''),
+        reason: 'Claude hafızasından taşındı; ayrıntı: ' + kept, at, folder: user || found ? undefined : resolve(cwd)});
+    }
+    try { rmdirSync(dir); } catch { /* a file written meanwhile stays for the next session */ }
+  }
+  return moved;
+}
+// ADR-0501: Claude Code's own memory off in the user settings (`autoMemoryEnabled: false`); true when written.
+export function disableAutoMemory(claudeDir: string) {
+  const file = join(claudeDir, 'settings.json');
+  const settings = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) throw new Error('invalid Claude settings: ' + file);
+  if (settings.autoMemoryEnabled === false) return false;
+  mkdirSync(dirname(file), {recursive: true});
+  const temporary = file + '.' + process.pid + '.tmp';
+  writeFileSync(temporary, JSON.stringify({...settings, autoMemoryEnabled: false}, null, 2) + '\n');
+  renameWithRetry(temporary, file);
+  return true;
 }

@@ -52,8 +52,8 @@ export const MESSAGES: Record<string, Record<string, Text>> = {
     // arg: the output language (`language`, tr|en); appended to the working rules as their last item.
     reply_language: arg => '10. Reply in ' + (arg === 'en' ? 'English' : 'Turkish') + ' whatever the input language'
       + (arg === 'en' ? '' : '; technical terms may stay English') + '; quote output and code verbatim.',
-    // ADR-0447: arg is the matching project memory entries, verbatim.
-    project_memory: arg => 'Earlier decisions of this topic from its decision ledger (K-n; choice answers verbatim, recorded decisions with their reason; newest last, a later one overrides an earlier one; check them against the current state):\n' + arg,
+    // ADR-0501: arg is the index of the live ledger entries, one line each.
+    project_memory: arg => 'Live decisions and preferences (Orkestra ledgers, the only memory; ids count per ledger; the file holds each entry\'s reason; check them against the current state; replace one with `orkestra decision add … --supersedes K-n`, never copy one elsewhere):\n' + arg,
     question_rule: () => 'Info question: answer directly in at most 5 sentences; no tables, status reports or scans beyond the claims; check every claim you state; detail only on request.',
     silent_error_rule: () => 'No silent errors: every catch writes the error to a durable record (log, event, state file); showing only a toast or swallowing the error is forbidden. Before an attempt that asks the user to act, dry-run the same call once yourself and read its result.',
     shell_code: arg => 'Shell-authored code: ' + arg + ' was written through the shell; shell layers can eat backslashes and escapes. Check it, and write source files with Write or Edit.',
