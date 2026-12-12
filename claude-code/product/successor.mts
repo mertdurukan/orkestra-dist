@@ -160,6 +160,8 @@ const ANTIGRAVITY_SCRIPT = `
 let input = ''; process.stdin.on('data', d => input += d).on('end', async () => {
   const {servers, conversation, title, prompt, model, archive} = JSON.parse(input);
   const out = {opened: false, archived: false, error: ''};
+  // fetch says only 'fetch failed'; the reason (ECONNREFUSED, a timeout) is in error.cause.
+  const reason = error => String(error.message || error) + (error.cause ? ' (' + (error.cause.code || error.cause.message || error.cause) + ')' : '');
   for (const server of servers) {
     const call = async (method, body) => {
       const response = await fetch('http://' + server.address + '/product.v1.ConversationService/' + method, {method: 'POST',
@@ -173,7 +175,8 @@ let input = ''; process.stdin.on('data', d => input += d).on('end', async () => 
     // Antigravity 2.35 answers GetConversation with the conversation itself ({id, metadata, ...}, live
     // 27.11.2026); CreateConversation wraps it in {conversation}. Both shapes are read.
     try { const got = await call('GetConversation', {conversationId: conversation}); current = got.conversation ?? (got.id ? got : null); }
-    catch (error) { out.error = String(error.message || error); continue; }
+    // The first error stays: later servers are old daemon files whose refusals hid the real one.
+    catch (error) { out.error = out.error || (server.address + ': ' + reason(error)); continue; }
     if (!current) continue;
     try {
       const body = {title, tags: ['orkestra-devir'], prompt: [{text: prompt}]};
@@ -184,7 +187,7 @@ let input = ''; process.stdin.on('data', d => input += d).on('end', async () => 
       else await call('CreateConversation', body);
       out.opened = true;
       if (archive) { await call('UpdateConversation', {conversationId: conversation, annotations: {archived: true}}); out.archived = true; }
-    } catch (error) { out.error = String(error.message || error); }
+    } catch (error) { out.error = reason(error); }
     break;
   }
   process.stdout.write(JSON.stringify(out));
