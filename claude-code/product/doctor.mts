@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+import { realPath } from './fsutil.mts';
 import { fileURLToPath } from 'node:url';
 import { configCommand, loadProfile, parse } from './policy.mts';
 import { tableAge, unpricedModels } from './models.mts';
@@ -68,7 +69,8 @@ export function updateStatus(runtime: string, env: NodeJS.ProcessEnv = process.e
   return {stamp, status: 'ok' as const, detail: `${running}; son denetim ${hours} saat önce, güncel`};
 }
 
-const samePath = (a: string, b: string) => resolve(a).toLowerCase() === resolve(b).toLowerCase();
+const samePath = (a: string, b: string) => resolve(a).toLowerCase() === resolve(b).toLowerCase()
+  || realPath(a).toLowerCase() === realPath(b).toLowerCase();   // through a symlink (ADR-0507)
 
 // Claude Code: a plugin install (marketplace) or hooks written into settings.json. A package that is
 // only built works in `claude --plugin-dir` sessions and is reported so, never as installed.

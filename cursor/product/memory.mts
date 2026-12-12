@@ -35,19 +35,20 @@ const slug = (name: string) => name.replace(/[^\p{L}\p{N}._-]+/gu, '-').slice(0,
 // The nearest checkout holding `start` and its shared git folder: a `.git` folder is its own; a worktree's
 // `.git` file points at `<repo>/.git/worktrees/<name>`, whose `commondir` names the shared folder.
 // `common` is the real path: git writes a worktree's gitdir so, while a workspace may be reached through a
-// symlink (macOS /var is /private/var); one repository keeps one identity either way.
+// symlink (macOS /var is /private/var); one repository keeps one identity either way. `spelled` is the
+// shared folder as written before ADR-0507, which named the ledgers until then (repositoryLedger).
 const real = (path: string) => { try { return realpathSync(path); } catch { return path; } };
-export function checkout(start: string): {root: string; common: string} | null {
+export function checkout(start: string): {root: string; common: string; spelled: string} | null {
   for (let dir = start; ; dir = dirname(dir)) {
     const dot = join(dir, '.git');
     try {
-      if (statSync(dot).isDirectory()) return {root: dir, common: real(resolve(dot))};
+      if (statSync(dot).isDirectory()) return {root: dir, common: real(resolve(dot)), spelled: resolve(dot)};
       const gitdir = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dot, 'utf8'))?.[1];
       if (!gitdir) return null;
       const own = resolve(dir, gitdir);
       let common = own;
       try { common = resolve(own, readFileSync(join(own, 'commondir'), 'utf8').trim()); } catch { /* no commondir: a plain gitdir */ }
-      return {root: dir, common: real(common)};
+      return {root: dir, common: real(common), spelled: common};
     } catch { /* no .git here */ }
     if (dirname(dir) === dir) return null;
   }
@@ -55,6 +56,14 @@ export function checkout(start: string): {root: string; common: string} | null {
 // The repository's ledger; `common` is its shared git folder (`<repo>/.git`).
 export function memoryFile(root: string, common: string) {
   return join(root, 'state', 'memory', slug(basename(dirname(common))) + '-' + digest([key(common)]).slice(0, 8) + '.md');
+}
+// The repository's ledger by its real shared folder. A ledger named after the folder as written (before
+// ADR-0507; differs on a symlink, a Windows junction or macOS /var) moves to that name the first time.
+export function repositoryLedger(root: string, found: {common: string; spelled: string}) {
+  const own = memoryFile(root, found.common), old = memoryFile(root, found.spelled);
+  if (old === own || existsSync(own) || !existsSync(old)) return own;
+  try { renameWithRetry(old, own); return own; }
+  catch (error) { console.error('orkestra memory rename: ' + old + ': ' + (error instanceof Error ? error.message : String(error))); return old; }
 }
 // A topic folder's own ledger (outside git, or `--topic`); its first lines name the folder.
 export function topicFile(root: string, folder: string) {
@@ -98,7 +107,7 @@ export function topicLedger(root: string, folder: string) {
 export function projectMemory(root: string, cwd: string) {
   const found = checkout(resolve(cwd));
   if (!found) return topicLedger(root, cwd);
-  const own = memoryFile(root, found.common), head = repositoryHead(found);
+  const own = repositoryLedger(root, found), head = repositoryHead(found);
   if (!existsSync(own)) {
     const other = findLedger(root, text => {
       // A folder outside git on the other machine that is a clone here (vibe-cinematic, 12.12.2026) has its folder's ledger.

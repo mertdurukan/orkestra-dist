@@ -12,8 +12,8 @@ import {existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSyn
 import {basename, dirname, isAbsolute, join, relative, resolve} from 'node:path';
 import {homedir} from 'node:os';
 import {digest, redact} from './state.mts';
-import {checkout, memoryFile, topicFile} from './memory.mts';
-import {renameWithRetry} from './fsutil.mts';
+import {checkout, repositoryLedger, topicFile} from './memory.mts';
+import {realPath, renameWithRetry} from './fsutil.mts';
 
 export const SECTIONS = ['Open work', 'Results', 'Documents read'] as const;
 type Section = typeof SECTIONS[number];
@@ -26,7 +26,8 @@ const clip = (text: string, max: number) => text.length > max ? text.slice(0, ma
 const flat = (text: string) => text.replace(/\s+/g, ' ').trim();
 const key = (path: string) => resolve(path).toLowerCase().replaceAll('\\', '/');
 const slug = (name: string) => name.replace(/[^\p{L}\p{N}._-]+/gu, '-').slice(0, 40) || 'is';
-const within = (parent: string, child: string) => { const path = relative(parent, child); return !path.startsWith('..') && !isAbsolute(path); };
+const inside = (parent: string, child: string) => { const path = relative(parent, child); return !path.startsWith('..') && !isAbsolute(path); };
+const within = (parent: string, child: string) => inside(parent, child) || inside(realPath(parent), realPath(child));   // through a symlink (ADR-0507)
 
 // Topic folders that have a ledger (their `Klasör:` line), longest first.
 function topicFolders(root: string) {
@@ -43,7 +44,7 @@ export function workFolder(root: string, path: string): {folder: string; ledger:
   const topic = topicFolders(root).find(folder => within(folder, target));
   if (topic) return {folder: topic, ledger: topicFile(root, topic)};
   const found = checkout(existsSync(target) && statSync(target).isFile() ? dirname(target) : target);
-  if (found) return {folder: found.root, ledger: memoryFile(root, found.common)};
+  if (found) return {folder: found.root, ledger: repositoryLedger(root, found)};
   const folder = existsSync(target) && statSync(target).isFile() ? dirname(target) : target;
   return {folder, ledger: topicFile(root, folder)};
 }

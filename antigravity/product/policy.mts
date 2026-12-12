@@ -5,7 +5,7 @@ import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import yaml from './vendor/yaml/dist/index.js';
 import { digest, identifier, present, readText } from './state.mts';
-import { renameWithRetry } from './fsutil.mts';
+import { realPath, renameWithRetry } from './fsutil.mts';
 import { validateEnvironments } from './environments.mts';
 import { validateAgentInputs } from './agent-inputs.mts';
 import { validateLargeReads } from './large-reads.mts';
@@ -243,10 +243,12 @@ export const COVERAGE=Object.freeze({
   platform_native_tools:'denetlenemez: CLI ya da IDE oturumunun kendi araçları',
   ide_authorized_tools:'denetlenemez: kullanıcının IDE oturumunda ayrıca yetkilendirdiği araçlar',
 });
-export function contains(parent: string, child: string) {
+export function contains(parent: string, child: string): boolean {
   const a=resolve(parent).toLowerCase(), b=resolve(child).toLowerCase();
   const difference=relative(a,b);
-  return difference==='' || (!difference.startsWith('..') && !isAbsolute(difference));
+  if (difference==='' || (!difference.startsWith('..') && !isAbsolute(difference))) return true;
+  const [p, c]=[realPath(parent), realPath(child)];   // the same folder through a symlink (ADR-0507)
+  return (p!==resolve(parent) || c!==resolve(child)) && contains(p, c);
 }
 
 // Credential values never live in configuration, events, archives or argv: device.yaml holds a

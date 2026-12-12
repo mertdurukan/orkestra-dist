@@ -3,13 +3,15 @@
 import { DatabaseSync, backup } from 'node:sqlite';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, copyFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { realPath } from './fsutil.mts';
 import { homedir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { LOCATION_FILE, present, rootInfo } from './state.mts';
 import { atomic, contains, parse, validateDevice } from './policy.mts';
 
-const same = (a: string, b: string) => resolve(a).toLowerCase() === resolve(b).toLowerCase();
+const same = (a: string, b: string) => resolve(a).toLowerCase() === resolve(b).toLowerCase()
+  || realPath(a).toLowerCase() === realPath(b).toLowerCase();   // through a symlink (ADR-0507)
 
 // Workspaces named in device.yaml: the data root may neither sit inside one nor contain one.
 function workspaces(root: string): string[] {

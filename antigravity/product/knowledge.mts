@@ -17,7 +17,7 @@ import {basename, dirname, extname, isAbsolute, join, relative, resolve} from 'n
 import {redact} from './state.mts';
 import {checkout} from './memory.mts';
 import {workFolder} from './work-state.mts';
-import {renameWithRetry} from './fsutil.mts';
+import {realPath, renameWithRetry} from './fsutil.mts';
 
 export const INDEX = 'knowledge-index.jsonl';
 export const TYPES = ['decision', 'finding', 'document', 'script'] as const;
@@ -39,7 +39,8 @@ const slash = (path: string) => path.replaceAll('\\', '/');
 // A topic matches with or without Turkish letters: "altın" and "altin" are one topic.
 const fold = (text: string) => text.toLocaleLowerCase('tr').replaceAll('ı', 'i').normalize('NFKD').replace(/\p{M}/gu, '').normalize('NFKC');
 const key = (path: string) => slash(resolve(path)).toLowerCase();
-const within = (parent: string, child: string) => { const path = relative(parent, child); return !path.startsWith('..') && !isAbsolute(path); };
+const inside = (parent: string, child: string) => { const path = relative(parent, child); return !path.startsWith('..') && !isAbsolute(path); };
+const within = (parent: string, child: string) => inside(parent, child) || inside(realPath(parent), realPath(child));   // through a symlink (ADR-0507)
 const num = (id: string) => Number(id.replace(/^R-/, ''));
 const day = (at: number) => new Date(at).toISOString().slice(0, 10);
 export const indexed = (path: string) => [...DOCUMENTS, ...SCRIPTS].includes(extname(path).toLowerCase());

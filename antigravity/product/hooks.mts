@@ -40,7 +40,7 @@ import {modelRefusal, syncClaudeSettings} from './model-guard.mts';
 import {syncBlockedTools} from './tools.mts';
 import {delegateNote, log as logDelegate, quotaView, refreshIfStale} from './delegate.mts';
 import {commandKey, LONG_MS, predicted, recordDuration} from './background.mts';
-import {isMain} from './fsutil.mts';
+import {isMain, realPath} from './fsutil.mts';
 
 type Bag = Record<string, any>;
 export type Phase = 'pre'|'post'|'failed'|'prompt'|'stop'|'compact'|'start'|'end'|'other';
@@ -697,9 +697,11 @@ export function shellCode(command: string, cwd: string): string | null {
 }
 const writes = (event: HookEvent) => event.tool === 'write' || event.tool === 'delete'
   || (event.tool === 'shell' && /\bgit\s+commit\b/i.test(event.command ?? ''));
-function within(parent: string, child: string) {
+function within(parent: string, child: string): boolean {
   const difference = relative(resolve(parent).toLowerCase(), resolve(child).toLowerCase());
-  return difference === '' || (!difference.startsWith('..') && !isAbsolute(difference));
+  if (difference === '' || (!difference.startsWith('..') && !isAbsolute(difference))) return true;
+  const [p, c] = [realPath(parent), realPath(child)];   // the same folder through a symlink (ADR-0507)
+  return (p !== resolve(parent) || c !== resolve(child)) && within(p, c);
 }
 function inScope(event: HookEvent, scope: string[], workspace: string) {
   if (!scope.length || !event.path) return true;
@@ -1553,7 +1555,8 @@ const readPath = (args: Bag | undefined) => typeof args?.file_path === 'string' 
 // `own`: the handoff document this session took over; the successor is told to read it whole (`handoff_document`).
 function largeReadRefusal(root: string, event: HookEvent, policy: Bag | undefined, own?: string): string | null {
   const filePath = isReadTool(event.name) ? readPath(event.args) : null;
-  const same = (path: string) => !!own && resolve(event.cwd, path).toLowerCase() === resolve(own).toLowerCase();
+  const same = (path: string) => !!own && (resolve(event.cwd, path).toLowerCase() === resolve(own).toLowerCase()
+    || realPath(resolve(event.cwd, path)).toLowerCase() === realPath(own).toLowerCase());
   const paths = (isReadTool(event.name) ? (wholeRead(event.args) && filePath ? [filePath] : [])
     : event.tool === 'shell' && event.command ? shellReads(event.command, event.cwd) : []).filter(path => !same(path));
   if (!paths.length) return null;

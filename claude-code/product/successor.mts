@@ -11,6 +11,7 @@
 //                             | (the prompt is submitted at creation)        |
 import {existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync} from 'node:fs';
 import {join, resolve, sep} from 'node:path';
+import {realPath} from './fsutil.mts';
 import {homedir} from 'node:os';
 import {spawn, spawnSync} from 'node:child_process';
 
@@ -107,8 +108,8 @@ export const DESKTOP_MOD = 'orkestra-devir';
 export const claudeDir = (env: Bag = process.env) => env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
 const readJson = (file: string): any => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return undefined; } };
 const within = (folder: string, project: string) => {
-  const a = resolve(folder).toLowerCase(), b = resolve(project).toLowerCase();
-  return a === b || a.startsWith(b.endsWith(sep) ? b : b + sep);
+  const inside = (f: string, p: string) => { const a = f.toLowerCase(), b = p.toLowerCase(); return a === b || a.startsWith(b.endsWith(sep) ? b : b + sep); };
+  return inside(resolve(folder), resolve(project)) || inside(realPath(folder), realPath(project));   // through a symlink (ADR-0507)
 };
 export type ModState = {state: 'ready' | 'missing' | 'disabled'; key: string; install: string};
 export function desktopMod(workspace: string, dir: string): ModState {

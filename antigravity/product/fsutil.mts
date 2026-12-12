@@ -2,7 +2,7 @@
 // antivirus scanner or a concurrent reader holds open fails for a moment with EPERM, EACCES or EBUSY;
 // the same codes on POSIX mean a real permission problem, so only Windows retries.
 import { realpathSync, renameSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const TRANSIENT = new Set(['EPERM', 'EACCES', 'EBUSY']);
@@ -30,6 +30,17 @@ export function replaceWithRetry(replace: () => void, options: Options = {}) {
 
 export function renameWithRetry(from: string, to: string, options: Options = {}) {
   replaceWithRetry(() => renameSync(from, to), options);
+}
+
+// The real path of `path`, also for one that does not exist yet (a file about to be written): the
+// nearest existing folder's real path with the rest appended. A symlink (macOS /var is /private/var,
+// a Windows junction) then compares equal to its target; path checks try the spelling first, then this.
+export function realPath(path: string) {
+  const full = resolve(path);
+  for (let dir = full, rest: string[] = []; ; rest.unshift(basename(dir)), dir = dirname(dir)) {
+    try { return join(realpathSync(dir), ...rest); } catch { /* not there yet: try its folder */ }
+    if (dirname(dir) === dir) return full;
+  }
 }
 
 // Whether the module at `url` is the program node started. Node loads the main module from its real
