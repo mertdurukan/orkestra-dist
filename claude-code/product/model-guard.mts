@@ -116,6 +116,9 @@ export function cursorModel(home: string): string | null {
   try {
     const config = JSON.parse(readFileSync(file, 'utf8'));
     const id = config?.selectedModel?.modelId ?? config?.model?.modelId;
-    return typeof id === 'string' && id ? id : null;
+    if (typeof id !== 'string' || !id) return null;
+    // ADR-0506: a model with efforts is kept as its family and a `reasoning_effort` parameter; the listed id joins them.
+    const effort = (config?.selectedModel?.parameters ?? []).find((entry: any) => entry?.id === 'reasoning_effort')?.value;
+    return typeof effort === 'string' && effort && !id.endsWith('-' + effort) ? `${id}-${effort}` : id;
   } catch { return null; }
 }

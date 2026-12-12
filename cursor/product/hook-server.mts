@@ -428,6 +428,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       const result = await sessionStart(Buffer.concat(chunks).toString('utf8'));
       if (!result.running) console.error('orkestra hook server: ' + (result.reason ?? 'not running'));
     } catch (error) { console.error('orkestra hook server: ' + (error instanceof Error ? error.message : 'start failed')); }
+    // ADR-0506: the session's setup on this machine (the `orkestra` command, model defaults, ...) on every start.
+    try { await (await import('./hooks.mts')).sessionSetup(); }
+    catch (error) { console.error('orkestra session setup: ' + (error instanceof Error ? error.message : 'failed')); }
   } else {
     console.error('usage: hook-server.mts serve|worker|ensure|revive|session-start');
     process.exitCode = 2;

@@ -3132,10 +3132,10 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
         state.carryTurn = [notice, diagnosis, errors, brief].filter(Boolean).join('\n\n') || undefined;
         return topic?.notice ? {notice: topic.notice} : {};
       }
-      const join = (handoff: string | undefined) => [rules, opening, anchored, environments, delegation, remembered, handoff, notice, diagnosis, errors, brief].filter(Boolean).join('\n\n');
-      let context = join(handed?.context);
+      const compose = (handoff: string | undefined) => [rules, opening, anchored, environments, delegation, remembered, handoff, notice, diagnosis, errors, brief].filter(Boolean).join('\n\n');
+      let context = compose(handed?.context);
       // ADR-0472: a document that would push the context past the hook limit goes by path; the successor reads it once.
-      if (platform === 'claude-code' && handed?.document && context.length > HOOK_CONTEXT_CHARS) context = join(message('en', 'handoff_document', handed.document));
+      if (platform === 'claude-code' && handed?.document && context.length > HOOK_CONTEXT_CHARS) context = compose(message('en', 'handoff_document', handed.document));
       return {...(context ? {context} : {}), ...(topic?.notice ? {notice: topic.notice} : {})};
     } finally { save(); }
   }
@@ -3455,6 +3455,40 @@ async function userCommand() {
     if (within(home, folder)) ensureCommand(packageRoot, {folder});
   } catch (error) { console.error('orkestra user command: ' + (error instanceof Error ? error.message : 'failed')); }
 }
+// Session setup on this machine (ADR-0506: from every Claude Code session start, plain or after a compaction;
+// it ran only after a compaction since the start went through the hook server, ADR-0373).
+export async function sessionSetup() {
+  // The settings page's desktop shortcut: made on the first session after install, refreshed when
+  // the package moved, never brought back once the user deleted it. Only on the user's own desktop
+  // (a run with a redirected home folder, as in tests, leaves it alone). Best effort.
+  if (process.env.ORKESTRA_SHORTCUT !== 'off') {
+    try {
+      const {desktopFolder, ensureShortcut} = await import('./location.mts');
+      const home = process.env.USERPROFILE || process.env.HOME, folder = desktopFolder();
+      if (home && within(home, folder)) ensureShortcut(rootPath(), {folder});
+    } catch { /* a missing desktop never blocks a session */ }
+  }
+  await userCommand();
+  // Model defaults (ADR-0403): the `defaults` profile's Claude Code models go into the user settings,
+  // for the next session; only with the user's own configuration folder (tests redirect it).
+  try {
+    const home = process.env.USERPROFILE || process.env.HOME;
+    const claudeDir = process.env.CLAUDE_CONFIG_DIR || (home ? join(home, '.claude') : '');
+    if (claudeDir && home && within(home, claudeDir)) syncClaudeSettings(rootPath(), claudeDir, true);
+  } catch (error) { console.error('orkestra model defaults: ' + (error instanceof Error ? error.message : 'failed')); }
+  // Blocked tools (ADR-0481): the default list and the user's `tools on|off` choices, on every computer.
+  try {
+    const home = process.env.USERPROFILE || process.env.HOME;
+    const claudeDir = process.env.CLAUDE_CONFIG_DIR || (home ? join(home, '.claude') : '');
+    if (claudeDir && home && within(home, claudeDir)) syncBlockedTools(rootPath(), claudeDir, true);
+  } catch (error) { console.error('orkestra blocked tools: ' + (error instanceof Error ? error.message : 'failed')); }
+  // ADR-0501: Claude Code's own memory off; decisions and preferences live in the Orkestra ledgers.
+  try {
+    const home = process.env.USERPROFILE || process.env.HOME;
+    const claudeDir = process.env.CLAUDE_CONFIG_DIR || (home ? join(home, '.claude') : '');
+    if (process.env.ORKESTRA_MEMORY !== '0' && claudeDir && home && within(home, claudeDir)) disableAutoMemory(claudeDir);
+  } catch (error) { console.error('orkestra auto memory: ' + (error instanceof Error ? error.message : 'failed')); }
+}
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [platform, eventName] = process.argv.slice(2);
   const chunks: Buffer[] = [];
@@ -3465,36 +3499,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   if (platform === 'claude-code' && eventName === 'SessionStart') {
     try { await (await import('./hook-server.mts')).ensure(); }
     catch (error) { console.error('orkestra hook server: ' + (error instanceof Error ? error.message : 'start failed')); }
-    // The settings page's desktop shortcut: made on the first session after install, refreshed when
-    // the package moved, never brought back once the user deleted it. Only on the user's own desktop
-    // (a run with a redirected home folder, as in tests, leaves it alone). Best effort.
-    if (process.env.ORKESTRA_SHORTCUT !== 'off') {
-      try {
-        const {desktopFolder, ensureShortcut} = await import('./location.mts');
-        const home = process.env.USERPROFILE || process.env.HOME, folder = desktopFolder();
-        if (home && within(home, folder)) ensureShortcut(rootPath(), {folder});
-      } catch { /* a missing desktop never blocks a session */ }
-    }
-    await userCommand();
-    // Model defaults (ADR-0403): the `defaults` profile's Claude Code models go into the user settings,
-    // for the next session; only with the user's own configuration folder (tests redirect it).
-    try {
-      const home = process.env.USERPROFILE || process.env.HOME;
-      const claudeDir = process.env.CLAUDE_CONFIG_DIR || (home ? join(home, '.claude') : '');
-      if (claudeDir && home && within(home, claudeDir)) syncClaudeSettings(rootPath(), claudeDir, true);
-    } catch (error) { console.error('orkestra model defaults: ' + (error instanceof Error ? error.message : 'failed')); }
-    // Blocked tools (ADR-0481): the default list and the user's `tools on|off` choices, on every computer.
-    try {
-      const home = process.env.USERPROFILE || process.env.HOME;
-      const claudeDir = process.env.CLAUDE_CONFIG_DIR || (home ? join(home, '.claude') : '');
-      if (claudeDir && home && within(home, claudeDir)) syncBlockedTools(rootPath(), claudeDir, true);
-    } catch (error) { console.error('orkestra blocked tools: ' + (error instanceof Error ? error.message : 'failed')); }
-    // ADR-0501: Claude Code's own memory off; decisions and preferences live in the Orkestra ledgers.
-    try {
-      const home = process.env.USERPROFILE || process.env.HOME;
-      const claudeDir = process.env.CLAUDE_CONFIG_DIR || (home ? join(home, '.claude') : '');
-      if (process.env.ORKESTRA_MEMORY !== '0' && claudeDir && home && within(home, claudeDir)) disableAutoMemory(claudeDir);
-    } catch (error) { console.error('orkestra auto memory: ' + (error instanceof Error ? error.message : 'failed')); }
+    await sessionSetup();
   }
   // ADR-0469: the Cursor plugin has no session start hook; its prompt hook writes the command instead
   // (an unchanged file is only compared), so `/planla` can open the task from the agent's shell.

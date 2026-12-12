@@ -354,7 +354,7 @@ export function doctor(root: string, options: Options = {}) {
       } catch (error) { add('model:claude', 'warn', 'Claude Code ayarı okunamadı: ' + (error as Error).message); }
     }
     const wanted = models.cursor?.model, current = cursorModel(home);
-    if (wanted && current && current !== wanted) add('model:cursor', 'warn', `Cursor modeli ${current}, profil ${wanted}; Cursor'da modeli ${wanted} seç (bütün projeler için tek ayar)`);
+    if (wanted && current && current !== wanted) add('model:cursor', 'warn', `Cursor CLI modeli ${current}, profil ${wanted}; terminalde cursor-agent açıp /model ${wanted} seç (Cursor uygulamasındaki seçim bu ayarı değiştirmez)`);
     else if (wanted && current) add('model:cursor', 'ok', `Cursor modeli profille aynı (${wanted})`);
     if (models.antigravity?.model) add('model:antigravity', 'ok', `Antigravity kalıcı model ayarı tutmuyor; oturumu agy --model ${models.antigravity.model} ile aç ya da uygulamada seç`);
   }
