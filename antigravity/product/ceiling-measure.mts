@@ -4,6 +4,7 @@
 // the measurement only shows whether that value still holds on each device.
 import {createHash} from 'node:crypto';
 import {existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
 import {hostname} from 'node:os';
 import {join} from 'node:path';
 
@@ -113,7 +114,18 @@ export function measure(claudeDir: string) {
 
 // Host name plus the Claude folder: two devices with one host name (or two homes on one) never share a file,
 // so the sync's rebase never meets a conflict here.
-const device = (claudeDir: string) => (hostname().toLowerCase().replace(/[^a-z0-9._-]/g, '-').replace(/^[^a-z0-9]+/, '') || 'device')
+// The computer's name as its owner set it: macOS keeps it apart from the network host name, which DHCP can turn into
+// an IP address (this Mac: 192.168.1.10, ComputerName "WiseMan MacBook Pro"); Windows and Linux give it as hostname.
+export function computerName(platform: string = process.platform, run = (command: string, args: string[]) =>
+  spawnSync(command, args, {encoding: 'utf8', timeout: 5000, windowsHide: true})) {
+  if (platform === 'darwin') for (const key of ['ComputerName', 'LocalHostName']) {
+    const result = run('scutil', ['--get', key]);
+    if (result.status === 0 && result.stdout?.trim()) return result.stdout.trim();
+  }
+  return hostname();
+}
+export const deviceSlug = (name: string) => name.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^[^a-z0-9]+|-+$/g, '') || 'device';
+const device = (claudeDir: string) => deviceSlug(computerName())
   + '-' + sha16(claudeDir).slice(0, 6);
 export const measurementFile = (root: string, claudeDir: string) => join(root, 'config', 'measurements', 'handoff-ceiling', device(claudeDir) + '.json');
 
@@ -125,7 +137,7 @@ export function noteCeilingMeasurement(root: string, claudeDir: string, now = Da
   try {
     mkdirSync(join(root, 'state'), {recursive: true});
     writeFileSync(stamp, ''); utimesSync(stamp, now / 1000, now / 1000);
-    const result = {device: hostname(), at: new Date(now).toISOString(), ...measure(claudeDir)};
+    const result = {device: computerName(), at: new Date(now).toISOString(), ...measure(claudeDir)};
     const file = measurementFile(root, claudeDir);
     mkdirSync(join(file, '..'), {recursive: true});
     writeFileSync(file + '.tmp', JSON.stringify(result, null, 1) + '\n');
