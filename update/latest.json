@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "stamp": "0e90889b4f9a",
-  "published": "2026-12-13T01:06:27Z",
+  "stamp": "cf78ddadb8c1",
+  "published": "2026-12-13T16:47:44Z",
   "product": {
     "agent-inputs.mts": "51384f77d88703522ea71f850b831d1f4f3883090ffc45075de2995f9a0f7223",
     "awaited.mts": "34eede60652e90cc8637548531e89cc3d49e5d7f9f0102f7731e8d5288013c37",
@@ -18,7 +18,7 @@
     "delegate-isolate.mts": "24e145daf8b0359b90c8dc545ef187e325215905e75b4334cd6efeab72017641",
     "delegate.mts": "d0670171a91eac14267b946542d29ca8daad8d9cb0751200567074af1dda4eac",
     "doc-audit.mts": "649919dc68f393ecb43113ec144dd37f960fb135aeea25bbb57224ea41e0108b",
-    "doctor.mts": "e6bfda6b99da3895536246472c849d9af5a32c00603a2928924dac1b2fe9cfe3",
+    "doctor.mts": "223316fc4e6b57dfe4316067471eb7f76c3ccbff76ae3024e73542866efde8b9",
     "environments.mts": "a3fdb03d5e77c74dd6ca5e2b12cd30e4a5f23cda75bad5c749288f790d061b4b",
     "execution.mts": "fcefe30d4cbdf2e07d0f1fb3915c1d90a2c737ebcf96ffa89335a0fd99aea157",
     "foreign-asks.mts": "e45ab807226cb0980f3160f854e5d42656a594f86e165e0f87a5bce9129dd1ae",
@@ -27,6 +27,7 @@
     "handoff.mts": "2f4a015077c59e282d56d900408b7901cd490d738b4838ad249b3f9eb9161e4e",
     "health.mts": "4b3e8c5920cd3698075be6d4f4a95d05d36892715b82b3c0458d75255aa03696",
     "hook-server.mts": "763413c60a44a8e951a771652e2ee8729ee6dfc1fe406da1524b75991c139841",
+    "hook-tools.mts": "33ef90e0fd0d6b4ecaac7077417f454f2d6527849a8e6b7673141f50558132c6",
     "hooks.mts": "70a1db2972991609e709c78fc409214f3af36e4287f57dddf6b0a01d4ad71a90",
     "knowledge.mts": "a2d50d829bdc17d4dabc7e2fd5c175dc3582754a23b7e8c289380e208abfafbc",
     "KURALLAR.md": "eb0bf11f042c7b6629c0a40b9af3d762affd169bf1508baf98aa342e10ca5ad6",
@@ -40,10 +41,10 @@
     "model-guard.mts": "e405bfdb78aa25320f29938f472b42481e2531c9a4e23d13e142895cff4d5c66",
     "models.json": "79100e53a00633d861783af044b25671aa7e1f90ee51dfad86d505aeabc1eba4",
     "models.mts": "9914bd44d8b2082a6bedb11489853f260eec793966bc4c44256f290aac73e7ed",
-    "package.json": "6570b163dcf4caf66f181cd311d9758567dd3efe388ff53bc613e4eb4bc0655d",
+    "package.json": "87779d98f87a2fd540ebd4b7709790e8145a1e0153e39ef8b2dfdbe12dbc192a",
     "platform-uyum.mts": "b82a129bd76da430d67fdaee9282f37322a35d77e04d6c20434714b2fc06e69e",
     "policy.mts": "2af8b25fb3868a4e70155e50d7a87ea768fc4bd4ff5c1ee35ec8c06c88f97680",
-    "portable.mts": "762a8373b9ebe2f82361d26ebc8c97617c07bb102a1eab8589901b5bdb55a560",
+    "portable.mts": "bc0fcfd9547fc3751976f72673a08b1bc054ed0a421f76fea585e3f92533b87d",
     "postgresql.mts": "06767ee1bf804cf9becf83f45a20a333077ccb6775567d13ae08cd41fe629aaa",
     "prompt-audit.mts": "841673917bd7a7b6157cb24010e8c3e3d10e48d51c3f4f2a86ea9af64f1ce4ca",
     "services.mts": "942863bf59bece67dfbf777e75c11b797c40d149e2d0c06e03883308e5a898b3",
@@ -139,8 +140,8 @@
   },
   "packages": {
     "claude-code": {
-      ".claude-plugin/marketplace.json": "75db2a3b6021f97ab3c29339f1169e65d694990bd9c56dd994520253e9047e62",
-      ".claude-plugin/plugin.json": "0a1fd19d8cad77bd6cb63c6d3c94b4a7ed65624b37c2d9890dd7ff5c91fee42a",
+      ".claude-plugin/marketplace.json": "975eede9f6abf13ae35e437de918c4334d05382178e96737e4a96cd61936c2df",
+      ".claude-plugin/plugin.json": "dbd05c6b6563d0f25e642c6de57b85823f983afe54ebcba4248ead082b8e4792",
       "commands/araclar.md": "c412ba5ccd61c1233c8b3c7adb49389fd22eafe41b4e838b8e35443e5ccd2500",
       "commands/architect-review.md": "2cf4d722443797d0c2dc8da0f58e322f91d34ee65aefa9fea4ccb37fb1589ea9",
       "commands/catchup.md": "f86167a332174a7abd07472f7132d1bb17dc0c7a63218831a3d02f5eebbc0883",
@@ -252,7 +253,7 @@
       "skills/work-report/SKILL.md": "dd71bfec2ab83f9ad89ea7f0aa7bc87b38d99118a570e9a529144bd9dc68bbaf"
     }
   },
-  "commit": "f68042c85d9abff45ffce43f20381b6dcef18431",
+  "commit": "fe34e3d60e5f3fbeb32e321344a5f62d41c5e9a3",
   "source": "claude-code",
-  "signature": "d8XAgI0M9ocZ9txf1BxbttY/naipOSD6ngOx6kwpFwNjmYm/6q7JD1UENPziWyCO7ecm0in47NzeLiue66VYDg=="
+  "signature": "lzYriAB2KxoQ4Mcn1PBAwv69AJt8P+adTVrVMXe619ZmbbXzazaeTQ/2Bjug05vhIhJD4beNvJhz4WQeNPgsDA=="
 }
