@@ -3150,7 +3150,10 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
         try {
           const home = env.USERPROFILE || env.HOME, claudeDir = env.CLAUDE_CONFIG_DIR || (home ? join(home, '.claude') : '');
           if (platform === 'claude-code' && claudeDir) importClaudeMemory(root, claudeDir, event.cwd, now);
-          const entries = decisionIndex(root, event.cwd, !successorKey(event.prompt));
+          // ADR-0516: a successor skips the project ledgers only when its document carries them (the work state's
+          // decisions); 131 of 177 documents without a state block had no work state, so those successors saw none.
+          const carried = (handed?.context ?? '').includes('### Decisions (live entries');
+          const entries = decisionIndex(root, event.cwd, !successorKey(event.prompt) || !carried);
           remembered = entries ? message('en', 'project_memory', entries) : null;
         } catch (error) { console.error('orkestra project memory: ' + (error instanceof Error ? error.message : String(error))); }
       }
