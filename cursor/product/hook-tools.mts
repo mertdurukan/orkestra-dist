@@ -1,0 +1,106 @@
+// Hook programs (ADR-0517): the sync repository carries Claude Code's settings.json, hooks included, to every
+// device; the programs those hooks call do not travel with it. A hook whose program is missing fails on every
+// tool call and its saving is lost (13.12.2026: `rtk hook claude` came to a Mac without rtk). After each sync,
+// setup and doctor --repair, a missing program with a known package is installed with the device's package
+// manager; one with no known package, or an install that fails, is written to `state/hook-tools.json` and doctor
+// names it with the command to run. A failed install is retried after RETRY_MS, not on every two-minute sync.
+import {existsSync, readFileSync, statSync} from 'node:fs';
+import {isAbsolute, join} from 'node:path';
+import {atomicWrite} from './lean.mts';
+import type {Run} from './portable.mts';
+
+export const RETRY_MS = 24 * 3600_000;
+// Program -> install command per platform; only package managers (never a downloaded script run unseen).
+export const KNOWN_PACKAGES: Record<string, Partial<Record<NodeJS.Platform, string[]>>> = {
+  rtk: {
+    darwin: ['brew', 'install', 'rtk'],
+    linux: ['brew', 'install', 'rtk'],
+    win32: ['winget', 'install', '--id', 'rtk-ai.rtk', '--exact', '--silent', '--accept-source-agreements', '--accept-package-agreements'],
+  },
+};
+// Interpreters and shell words a hook command may start with; never a program to install.
+const SHELL = new Set(['node', 'sh', 'bash', 'zsh', 'cmd', 'powershell', 'pwsh', 'python', 'python3', 'env', 'exec', 'npx']);
+
+// The program each hook command of `<claudeDir>/settings.json` starts with (the first word, quotes removed).
+export function hookPrograms(claudeDir: string): string[] {
+  let settings: any;
+  try { settings = JSON.parse(readFileSync(join(claudeDir, 'settings.json'), 'utf8')); } catch { return []; }
+  const found = new Set<string>();
+  for (const groups of Object.values(settings?.hooks ?? {})) {
+    if (!Array.isArray(groups)) continue;
+    for (const group of groups) for (const hook of group?.hooks ?? []) {
+      if (hook?.type !== 'command' || typeof hook.command !== 'string') continue;
+      const first = hook.command.trim().match(/^"([^"]+)"|^'([^']+)'|^(\S+)/);
+      const word = first ? first[1] ?? first[2] ?? first[3] : '';
+      if (!word || word.includes('$') || word.includes('%') || /^[A-Z_]+=/.test(word)) continue;
+      const name = word.replace(/\.exe$/i, '');
+      if (!SHELL.has(name.toLowerCase())) found.add(word);
+    }
+  }
+  return [...found].sort();
+}
+
+// `program` on PATH (with PATHEXT on Windows), or an absolute path that exists.
+export function onPath(program: string, path: string | undefined, platform: NodeJS.Platform = process.platform, pathext = process.env.PATHEXT) {
+  if (isAbsolute(program)) return existsSync(program);
+  const extensions = platform === 'win32' ? ['', ...(pathext ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)] : [''];
+  const separator = platform === 'win32' ? ';' : ':';
+  return (path ?? '').split(separator).filter(Boolean).some(dir => extensions.some(extension => {
+    try { return statSync(join(dir, program + extension)).isFile(); } catch { return false; }
+  }));
+}
+
+// Where the package manager is when the session's PATH lacks it (a GUI app on macOS starts without Homebrew's folder).
+const MANAGER_PATHS: Record<string, string[]> = {brew: ['/opt/homebrew/bin', '/usr/local/bin', '/home/linuxbrew/.linuxbrew/bin']};
+
+export type ToolState = {program: string; state: 'present' | 'installed' | 'failed' | 'unknown'; command?: string; error?: string; at?: string};
+export type EnsureOptions = {run: Run; platform?: NodeJS.Platform; path?: string; now?: number; install?: boolean; force?: boolean};
+const recordFile = (root: string) => join(root, 'state', 'hook-tools.json');
+const commandText = (command: string[]) => command.map(part => /\s/.test(part) ? `"${part}"` : part).join(' ');
+
+export function readRecord(root: string): ToolState[] {
+  try { return JSON.parse(readFileSync(recordFile(root), 'utf8')).tools ?? []; } catch { return []; }
+}
+
+// Every hook program's state on this device; with `install`, a missing one with a known package is installed.
+// The result is written to `state/hook-tools.json` (the durable record doctor reads), never thrown.
+export function ensureHookTools(root: string, claudeDir: string, options: EnsureOptions): ToolState[] {
+  const platform = options.platform ?? process.platform, now = options.now ?? Date.now(), run = options.run;
+  let path = options.path ?? process.env.PATH ?? process.env.Path;
+  const before = new Map(readRecord(root).map(entry => [entry.program, entry]));
+  const result: ToolState[] = [];
+  for (const program of hookPrograms(claudeDir)) {
+    if (onPath(program, path, platform)) { result.push({program, state: 'present'}); continue; }
+    const command = KNOWN_PACKAGES[program.replace(/\.exe$/i, '')]?.[platform];
+    if (!command) { result.push({program, state: 'unknown', error: 'bilinen paketi yok; programı bu cihaza elle kur'}); continue; }
+    const text = commandText(command), last = before.get(program);
+    const recent = !options.force && last?.state === 'failed' && last.at && now - Date.parse(last.at) < RETRY_MS;
+    if (!options.install || recent) { result.push({program, state: 'failed', command: text, error: last?.error ?? 'kurulu değil', at: last?.at}); continue; }
+    const manager = MANAGER_PATHS[command[0]]?.map(dir => join(dir, command[0])).find(file => existsSync(file));
+    const executable = onPath(command[0], path, platform) ? command[0] : manager;
+    if (!executable) { result.push({program, state: 'failed', command: text, error: `${command[0]} bulunamadı`, at: new Date(now).toISOString()}); continue; }
+    const done = run(executable, command.slice(1));
+    // A Homebrew found outside PATH puts the program beside itself.
+    if (manager && executable === manager) path = [manager.slice(0, -command[0].length - 1), path].filter(Boolean).join(platform === 'win32' ? ';' : ':');
+    if (done.ok && (platform === 'win32' || onPath(program, path, platform))) result.push({program, state: 'installed', command: text, at: new Date(now).toISOString()});
+    else result.push({program, state: 'failed', command: text, error: done.ok ? 'kuruldu ama PATH üzerinde bulunamadı' : 'kurulum başarısız: ' + (done.out.slice(-300) || 'çıktı yok'), at: new Date(now).toISOString()});
+  }
+  // No hook program and no record yet: nothing is written (a device without hooks keeps no state for them).
+  if (result.length || existsSync(recordFile(root))) atomicWrite(recordFile(root), JSON.stringify({at: new Date(now).toISOString(), tools: result}, null, 1) + '\n');
+  return result;
+}
+
+// Doctor's line: the programs a hook calls that this device lacks, each with the command that installs it.
+export function hookToolsCheck(states: ToolState[]): {status: 'ok' | 'fail'; detail: string} {
+  const missing = states.filter(entry => entry.state === 'failed' || entry.state === 'unknown');
+  if (!states.length) return {status: 'ok', detail: 'hook programı yok'};
+  if (!missing.length) return {status: 'ok', detail: states.map(entry => entry.program).join(', ') + ' kurulu'};
+  return {status: 'fail', detail: 'hook programı bu cihazda yok, hook her araç çağrısında başarısız: '
+    + missing.map(entry => `${entry.program} (${entry.error ?? 'kurulu değil'}${entry.command ? '; kur: ' + entry.command : ''})`).join(', ')
+    + '; kurulumu yeniden denemek için: orkestra doctor'};
+}
+// Doctor's scan: finds the missing hook programs and installs them in the same run, a recent failure retried too.
+export function scanHookTools(root: string, claudeDir: string, run: Run, path?: string) {
+  const states = ensureHookTools(root, claudeDir, {run, install: true, force: true, path});
+  return {...hookToolsCheck(states), installed: states.filter(entry => entry.state === 'installed').map(entry => entry.program)};
+}

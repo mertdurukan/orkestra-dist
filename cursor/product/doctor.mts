@@ -11,7 +11,8 @@ import { listRules, RULES_CHARS, slugOf, syncStatus } from './config-sync.mts';
 import { cursorModel, syncClaudeSettings } from './model-guard.mts';
 import { commandFolder, commandStatus } from './location.mts';
 import { desktopMod } from './successor.mts';
-import { accountRepositories, brokenMaps, defaultRepository, findPathMap, findWorkspaces, githubAccounts, REPOSITORY, runTool, setup, syncAll, unmappedFolders, unsynced, type Run } from './portable.mts';
+import { accountRepositories, brokenMaps, defaultRepository, findPathMap, findWorkspaces, githubAccounts, REPOSITORY, runTool, setup, syncAll, unmappedFolders, unsynced, type Run, runInstall } from './portable.mts';
+import { scanHookTools } from './hook-tools.mts';
 import { waitingHandoffs } from './travel.mts';
 
 type Check = {check: string; status: 'ok'|'warn'|'fail'; detail: string};
@@ -284,6 +285,11 @@ export function doctor(root: string, options: Options = {}) {
       add('github hesabı', problems.length ? 'warn' : 'ok', problems.length ? problems.join('; ') : `${accounts.active}; eşitleme deposu bu hesapta`);
     }
   }
+  // ADR-0517: the programs the synced hooks call; the scan installs a missing one with a known package itself.
+  const installer: Run = options.run ?? (options.home !== undefined ? () => ({ok: false, out: ''}) : runInstall);
+  const hookTools = scanHookTools(root, claudeDir, installer, env.PATH ?? env.Path);
+  for (const program of hookTools.installed) repaired.push('hook programı kuruldu: ' + program);
+  add('hook programları', hookTools.status, hookTools.installed.length && hookTools.status === 'ok' ? 'kuruldu: ' + hookTools.installed.join(', ') + '; ' + hookTools.detail : hookTools.detail);
   // ADR-0505: handoffs written on another machine, waiting here; `/devam` in a new chat of the folder takes one.
   const waitingHere = waitingHandoffs(root, {now: options.now, home, foreign: true});
   if (waitingHere.length) add('devirler', 'ok', `bu cihazda devralınmayı bekleyen ${waitingHere.length} devir: `

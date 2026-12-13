@@ -14,6 +14,7 @@ import { mapped } from './memory.mts';
 import { commandFolder, ensureCommand } from './location.mts';
 import { handoffDirectories } from './travel.mts';
 import { noteCeilingMeasurement } from './ceiling-measure.mts';
+import { ensureHookTools } from './hook-tools.mts';
 
 export const SYNC_EVERY_MS = 2 * 60_000;
 const LOCK_STALE_MS = 10 * 60_000;
@@ -152,17 +153,31 @@ export function syncAll(root: string, claudeDir: string, now = Date.now()) {
     const result = sync(root, now);
     mirrorIn(root, claudeDir, exported);
     rmSync(error, {force: true});
-    return {...result, files: exported.size, skipped};
+    return {...result, files: exported.size, skipped, hookTools: hookTools(root, claudeDir)};
   } catch (failure) {
     put(error, new Date(now).toISOString() + ' ' + (failure instanceof Error ? failure.message : String(failure)) + '\n');
     throw failure;
   } finally { rmSync(lock, {force: true}); }
+}
+// ADR-0517: the programs the synced hooks call, installed where missing; its own record, never a failed sync.
+function hookTools(root: string, claudeDir: string) {
+  if (process.env.ORKESTRA_HOOK_TOOLS === 'off' || !claudeDir) return [];
+  try { return ensureHookTools(root, claudeDir, {run: runInstall, install: true}); }
+  catch (failure) {
+    put(join(root, 'state', 'hook-tools.json'), JSON.stringify({at: new Date().toISOString(), error: failure instanceof Error ? failure.message : String(failure), tools: []}, null, 1) + '\n');
+    return [];
+  }
 }
 // ADR-0504: the tools setup and doctor ask (gh); tests pass their own. `env` adds variables (another account's GH_TOKEN).
 export type Run = (command: string, args: string[], env?: Record<string, string>) => {ok: boolean; out: string};
 export const runTool: Run = (command, args, env = {}) => {
   const result = spawnSync(command, args, {encoding: 'utf8', windowsHide: true, timeout: 60_000, env: {...process.env, GH_PROMPT_DISABLED: '1', ...env}});
   return {ok: result.status === 0, out: (result.stdout ?? '').trim()};
+};
+// A package install (brew, winget) takes minutes; its error output is kept for the record.
+export const runInstall: Run = (command, args, env = {}) => {
+  const result = spawnSync(command, args, {encoding: 'utf8', windowsHide: true, timeout: 15 * 60_000, env: {...process.env, HOMEBREW_NO_AUTO_UPDATE: '1', ...env}});
+  return {ok: result.status === 0, out: ((result.stdout ?? '') + (result.stderr ?? '') + (result.error ? ' ' + result.error.message : '')).trim()};
 };
 export const REPOSITORY = 'orkestra-ayarlar';
 // ADR-0506 K1: every github.com sign-in of gh, the active one first; an older gh without `--json`: the active one only.
@@ -347,7 +362,8 @@ export function setup(root: string, claudeDir: string, url?: string, maps: strin
   const workspaces = findWorkspaces(root, claudeDir, true);
   const left = [...unmappedFolders(root, platform).map(path => `klasörü bulunamadı: ${path}; orkestra setup --map "${path}=BU_CIHAZDAKI_KLASOR"`),
     ...workspaces.missing.map(name => `${name} projesinin bu cihazdaki klasörü bilinmiyor${workspaces.ambiguous[name] ? ' (birden çok klon: ' + workspaces.ambiguous[name].join(', ') + ')' : ''}; orkestra setup --workspace "${name}=KLASOR"`),
-    ...command.filter(entry => !entry.written && entry.reason !== 'güncel').map(entry => `orkestra komutu yazılmadı (${entry.reason}): ${entry.path}`)];
+    ...command.filter(entry => !entry.written && entry.reason !== 'güncel').map(entry => `orkestra komutu yazılmadı (${entry.reason}): ${entry.path}`),
+    ...result.hookTools.filter(entry => entry.state === 'failed' || entry.state === 'unknown').map(entry => `hook programı kurulamadı: ${entry.program} (${entry.error})${entry.command ? '; kur: ' + entry.command : ''}`)];
   return {connected: connected.connected, backup: connected.backup, ...result, paths, workspaces: workspaces.added, command: command.map(entry => entry.path), left};
 }
 // Session start and a new decision: a sync in the background, at most every SYNC_EVERY_MS; never waits.
