@@ -155,7 +155,7 @@ export function validateConfig(data: unknown) {
   if (settings.defaults!==undefined) entries.push(['defaults',settings.defaults]);
   for (const [name,v] of entries) within(name, () => {
     identifier(name);
-    const p=object(v,['mode','imported_mode','language','allowed_models','models','limits','environments','agent_inputs','large_reads','knowledge','mcp',...Object.keys(fields),
+    const p=object(v,['mode','imported_mode','language','allowed_models','models','limits','environments','agent_inputs','large_reads','knowledge',...Object.keys(fields),
       ...REMOVED_SECTIONS]);
     for (const section of REMOVED_SECTIONS) delete p[section];
     if (p.limits!==undefined) validateLimits(p.limits);
@@ -165,9 +165,6 @@ export function validateConfig(data: unknown) {
     // ADR-0484: the write gate of an indexed folder: warn (default), block or off.
     if (p.knowledge!==undefined) for (const [key,item] of Object.entries(object(p.knowledge,['enforce'])))
       if (key!=='enforce' || !['warn','block','off'].includes(item as string)) throw new Error('invalid setting: knowledge.' + key);
-    // ADR-0524: the MCP servers the project's chats may load; every other known server is denied.
-    if (p.mcp!==undefined && (!Array.isArray(p.mcp) || p.mcp.some((s:unknown)=>typeof s!=='string'||!/^[A-Za-z0-9:_.-]{1,128}$/.test(s))))
-      throw new Error('invalid mcp servers');
     if (p.mode!==undefined && !MODES.includes(p.mode)) throw new Error('invalid mode');
     if (p.imported_mode!==undefined && !MODES.includes(p.imported_mode)) throw new Error('invalid mode');
     if (p.language!==undefined && !LANGUAGES.includes(p.language)) throw new Error('invalid language');

@@ -1,5 +1,6 @@
-// Project tools (ADR-0524): a project's profile names the MCP servers its chats may load (`mcp`, a list of
-// server names); every other known server is denied (`mcp__<id>` in `.claude/settings.local.json`) in each
+// Project tools (ADR-0524): each project has a list of the MCP servers its chats may load, kept in
+// `state/project-tools.json` (`projects`), not in the profile: an older installed Orkestra fails closed on a
+// profile key it does not know and refused every tool call (14.12.2026); every other known server is denied (`mcp__<id>` in `.claude/settings.local.json`) in each
 // folder where the project's chats start and in their existing worktrees, and `.worktreeinclude` copies the
 // file into new worktrees. A denied server's tool names and instructions leave the prompt (measured
 // 14.12.2026 in C:\Mert\RNV\repos: 349 tool names without the deny, 75 with it).
@@ -14,11 +15,17 @@ import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {atomicWrite, SETTINGS, INCLUDE} from './lean.mts';
 import {census, PROTECTED, projectSlug, projectsDir, RECENT} from './connectors.mts';
-import {contains, findProject, loadProfile, parse, setSetting} from './policy.mts';
+import {contains, findProject, parse} from './policy.mts';
 
 type Known = {servers: string[]; aliases: Record<string, string>};
 const unique = (items: string[]) => [...new Set(items)].sort();
 const stateFile = (root: string) => join(root, 'state', 'project-tools.json');
+const readState = (root: string): Record<string, any> => {
+  try { const data = JSON.parse(readFileSync(stateFile(root), 'utf8')); return data && typeof data === 'object' ? data : {}; } catch { return {}; }
+};
+const writeState = (root: string, patch: Record<string, unknown>) =>
+  atomicWrite(stateFile(root), JSON.stringify({...readState(root), ...patch}, null, 2) + '\n');
+const NAME = /^[A-Za-z0-9:_.-]{1,128}$/;
 const server = (tool: string) => /^mcp__(.+?)__/.exec(tool)?.[1] ?? null;
 const jsonl = (folder: string) => {
   try { return readdirSync(folder).filter(name => name.endsWith('.jsonl')).map(name => join(folder, name)); } catch { return []; }
@@ -53,9 +60,7 @@ export function offered(files: string[], bytes = 1 << 20): Known {
 // Known servers: the kept set, the newest chats on this computer and `~/.claude.json`; kept back when `apply`.
 export function knownServers(root: string, options: {projects?: string; claudeJson?: string; apply?: boolean; folders?: number} = {}) {
   const projects = options.projects ?? projectsDir();
-  const file = stateFile(root);
-  let kept: Known = {servers: [], aliases: {}};
-  try { const data = JSON.parse(readFileSync(file, 'utf8')); kept = {servers: data.servers ?? [], aliases: data.aliases ?? {}}; } catch {}
+  const data = readState(root), kept: Known = {servers: data.servers ?? [], aliases: data.aliases ?? {}};
   let folders: string[] = [];
   try { folders = readdirSync(projects).map(name => join(projects, name)); } catch {}
   const recent = newest(folders).slice(0, options.folders ?? 10).map(folder => newest(jsonl(folder))[0]).filter(Boolean);
@@ -66,7 +71,7 @@ export function knownServers(root: string, options: {projects?: string; claudeJs
     user = [...Object.keys(data.mcpServers ?? {}), ...Object.values(data.projects ?? {}).flatMap((item: any) => Object.keys(item?.mcpServers ?? {}))];
   } catch {}
   const known: Known = {servers: unique([...kept.servers, ...seen.servers, ...user]), aliases: {...kept.aliases, ...seen.aliases}};
-  if (options.apply && JSON.stringify(known) !== JSON.stringify(kept)) atomicWrite(file, JSON.stringify(known, null, 2) + '\n');
+  if (options.apply && JSON.stringify(known) !== JSON.stringify(kept)) writeState(root, known);
   return known;
 }
 
@@ -138,10 +143,11 @@ export function seedList(workspace: string, known: Known, projects = projectsDir
   return unique(Object.keys(census(files).used).filter(id => !PROTECTED.test(id) && !APP.test(id)).map(id => known.aliases[id] ?? id));
 }
 
-const projectList = (root: string, project: string): string[] | null => {
-  const list = loadProfile(root, project).policy?.mcp;
-  return Array.isArray(list) ? list : null;
+export const projectList = (root: string, project: string): string[] | null => {
+  const list = readState(root).projects?.[project];
+  return Array.isArray(list) ? list.filter((item: unknown): item is string => typeof item === 'string' && NAME.test(item)) : null;
 };
+const setList = (root: string, project: string, list: string[]) => writeState(root, {projects: {...readState(root).projects, [project]: unique(list)}});
 // One project's folders follow its list; files are written only when they change and `apply` is set.
 export function syncProject(root: string, project: string, workspace: string, options: {apply?: boolean; projects?: string; known?: Known} = {}) {
   const list = projectList(root, project);
@@ -170,11 +176,12 @@ export function syncProject(root: string, project: string, workspace: string, op
 }
 
 // PreToolUse: the server of an `mcp__` call that the project's list leaves out, or null.
-export function mcpRefusal(root: string, tool: string, list: unknown) {
+export function mcpRefusal(root: string, tool: string, project: string) {
   const id = server(tool);
-  if (!id || !Array.isArray(list)) return null;
-  let aliases: Record<string, string> = {};
-  try { aliases = JSON.parse(readFileSync(stateFile(root), 'utf8')).aliases ?? {}; } catch {}
+  if (!id) return null;
+  const data = readState(root), list = data.projects?.[project];
+  if (!Array.isArray(list)) return null;
+  const aliases: Record<string, string> = data.aliases ?? {};
   return allowedBy(list, id, aliases) ? null : aliases[id] ?? id;
 }
 
@@ -193,7 +200,7 @@ export function projectToolsCommand(root: string, cwd: string, action: string, o
   const known = knownServers(root, {projects: options.projects, apply: action !== 'project'});
   const seed = (project: string, workspace: string) => {
     if (projectList(root, project)) return false;
-    setSetting(root, project + '.mcp', JSON.stringify(seedList(workspace, known, options.projects)));
+    setList(root, project, seedList(workspace, known, options.projects));
     return true;
   };
   if (action === 'project') {
@@ -206,13 +213,13 @@ export function projectToolsCommand(root: string, cwd: string, action: string, o
   }
   if (action === 'allow' || action === 'disallow') {
     const name = options.server;
-    if (!name || !/^[A-Za-z0-9:_.-]{1,128}$/.test(name)) throw new Error('tools ' + action + ' SERVER [--project P]');
+    if (!name || !NAME.test(name)) throw new Error('tools ' + action + ' SERVER [--project P]');
     if (PROTECTED.test(name) || APP.test(name)) throw new Error('the desktop app\'s own server ' + name + ' is always allowed');
     const [project, workspace] = targets[0];
     seed(project, workspace);
     const list = projectList(root, project)!;
     const next = action === 'allow' ? unique([...list, name]) : list.filter(item => !names(name, known.aliases).includes(item));
-    setSetting(root, project + '.mcp', JSON.stringify(next));
+    setList(root, project, next);
     return {...syncProject(root, project, workspace, {apply: true, projects: options.projects, known}), note: 'Yeni sohbette geçerli; açık sohbetler değişmez.'};
   }
   if (action !== 'sync') throw new Error('tools project [PROJECT] | tools allow|disallow SERVER [--project P] | tools sync [--project P]');

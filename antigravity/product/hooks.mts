@@ -3285,7 +3285,7 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       // the line); otherwise, and for every other gate, the session folder's project.
       const base = loadProfile(root, project);
       // ADR-0524: an MCP server the project's list leaves out is refused (its deny counts from the next chat).
-      const server = mcpRefusal(root, event.name, base.policy?.mcp);
+      const server = mcpRefusal(root, event.name, project);
       if (server) return {decision:'deny', reason:message('en', 'mcp_denied', server)};
       const places = event.tool === 'shell' && event.command ? pushPlaces(event.command, event.cwd) : null;
       const owners = [...new Set((places ?? []).map(place => findProject(root, place.repo, env)?.project ?? project))];
