@@ -158,7 +158,10 @@ function upgradeTool(program: string, path: string | undefined, platform: NodeJS
 export function hookToolsCheck(states: ToolState[]): {status: 'ok' | 'fail'; detail: string} {
   const missing = states.filter(entry => entry.state === 'failed' || entry.state === 'unknown');
   if (!states.length) return {status: 'ok', detail: 'hook programı yok'};
-  if (!missing.length) return {status: 'ok', detail: states.map(entry => entry.program).join(', ') + ' kurulu'};
+  // ADR-0525 G5: a failed upgrade is no failure, but doctor names it with its version and error.
+  const stale = states.filter(entry => entry.state === 'present' && entry.error)
+    .map(entry => `${entry.program}${entry.version ? ' (' + entry.version + ')' : ''} güncellenemedi: ${entry.error}; elle: ${entry.command}`);
+  if (!missing.length) return {status: 'ok', detail: states.map(entry => entry.program).join(', ') + ' kurulu' + (stale.length ? '; ' + stale.join('; ') : '')};
   return {status: 'fail', detail: 'bu cihazda eksik (hook programı her araç çağrısında başarısız olur, eklenti hiç çalışmaz): '
     + missing.map(entry => `${entry.program} (${entry.error ?? 'kurulu değil'}${entry.command ? '; kur: ' + entry.command : ''})`).join(', ')
     + '; kurulumu yeniden denemek için: orkestra doctor'};
