@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { realPath } from './fsutil.mts';
@@ -37,6 +37,19 @@ const PLATFORMS: {name: string; label: string; files: (cwd: string, home: string
     // The signed package; once installed the updater keeps it current (ADR-0431).
     install: h => `git clone --depth 1 ${DIST} "${join(h, '.orkestra', 'orkestra-dist')}", ardından agy plugin install "${join(h, '.orkestra', 'orkestra-dist', 'antigravity')}"`},
 ];
+
+// ADR-0533: Claude Code keeps orkestra-dist cloned and current as its marketplace; its cursor and antigravity folders
+// are the signed packages. Returns the error, or undefined when there was nothing to install from or it ran.
+export function installPlatform(name: string, home: string, run: Run) {
+  const source = join(home, '.claude', 'plugins', 'marketplaces', MARKETPLACE, name);
+  if (!existsSync(source)) return undefined;
+  try {
+    if (name === 'cursor') { cpSync(source, join(home, '.cursor', 'plugins', 'local', PLUGIN), {recursive: true}); return undefined; }
+    // agy may be a .cmd shim on Windows, which spawn cannot start without cmd.
+    const result = process.platform === 'win32' ? run('cmd.exe', ['/d', '/c', 'agy', 'plugin', 'install', source]) : run('agy', ['plugin', 'install', source]);
+    return result.ok ? undefined : `agy plugin install: ${result.out || 'başarısız'}`;
+  } catch (error) { return (error as Error).message; }
+}
 
 function hookInstalled(files: string[]) {
   return files.find(f => {
@@ -350,7 +363,14 @@ export function doctor(root: string, options: Options = {}) {
       }
       continue;
     }
-    const found = hookInstalled(p.files(cwd, home));
+    let found = hookInstalled(p.files(cwd, home));
+    if (!found && p.present?.(home, env.PATH ?? env.Path)) {
+      // ADR-0533: the tool is here but its hook is not; install it from the Claude Code marketplace copy of orkestra-dist.
+      const error = installPlatform(p.name, home, installer);
+      found = hookInstalled(p.files(cwd, home));
+      if (found) { repaired.push(`${p.label} eklentisi kuruldu: ${found}`); add(`hook:${p.name}`, 'ok', `${p.label} hook kuruldu: ${found}` + (p.name === 'cursor' ? '; Cursor penceresini yeniden yükle' : '')); continue; }
+      if (error) { add(`hook:${p.name}`, 'warn', `${p.label} hook kurulamadı: ${error}` + (p.install ? '; elle: ' + p.install(home) : '')); continue; }
+    }
     if (found) add(`hook:${p.name}`, 'ok', `${p.label} hook kurulu: ${found}`);
     else if (p.present && !p.present(home, env.PATH ?? env.Path)) add(`hook:${p.name}`, 'ok', `${p.label} bu cihazda yok; hook gerekmez`);
     else add(`hook:${p.name}`, 'warn', `${p.label} hook kurulu değil` + (p.install ? '; kur: ' + p.install(home) : ''));
