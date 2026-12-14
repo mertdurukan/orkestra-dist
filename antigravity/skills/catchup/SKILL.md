@@ -26,4 +26,7 @@ Purpose: the user comes back to this chat remembering nothing and re-orients in 
 **Karar bekleyenler:** numbered; each: its cause in one line, the options, your recommendation. None: "yok".
 **Sıradaki:** one action, verb first, with who does it.
 
+## Closing check: `$ARGUMENTS` is "kapat" or the user is closing the chat
+Account for every user request of this chat, none skipped: done (evidence named, as above), dropped (the user's words), or open: partly done, not done, or waiting on a user decision. A claim without evidence is open. Replace the output above with `**Açık işler (N):**`, one line per open item without a line limit: the remaining work ending in an action, then ` — ` and in one sentence what is lost or blocked if it stays undone. None open: `Açık iş yok: sohbetteki her istek kapandı.` Start none of the open items.
+
 Rules: facts and outcomes, no replayed reasoning; one fact per line; at most 20 lines. Under 3 exchanges: Amaç, Durduğumuz yer and Sıradaki only. No closing question. "aç" → expand any section without limit.
