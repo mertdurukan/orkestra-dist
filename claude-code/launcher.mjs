@@ -33,7 +33,7 @@ function listCommands() {
   const skills = join(root, "skills");
   if (existsSync(skills)) {
     for (const name of readdirSync(skills).sort()) {
-      if (existsSync(join(skills, name, "SKILL.md"))) entries.push({ kind: "skill", name, description: describe(join(skills, name, "SKILL.md")) });
+      if (existsSync(join(skills, name, "SKILL.md"))) entries.push({ kind: "skill", name: `/orkestra:${name}`, description: describe(join(skills, name, "SKILL.md")) });
     }
   }
   return entries;
