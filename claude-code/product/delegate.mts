@@ -474,7 +474,9 @@ export async function runDelegate(root: string, cwd: string, options: RunOptions
       const thread = named ? (named[1] === provider ? named[2] : null) : known && now() - Date.parse(known.at) < THREAD_MS ? known.id : null;
       const result = await call(provider, level, prompt, workdir, readOnly, thread, options.timeout ?? TIMEOUT_MS);
       const model = provider === 'gpt' ? TIERS[level].gpt.model + ' ' + TIERS[level].gpt.effort : TIERS[level][provider].model;
+      // `session`: the Claude Code chat that ran it, whose status band sums the run's tokens.
       log(root, {event: 'run', id, provider, model, level, ok: result.ok, seconds: result.seconds, usage: result.usage, thread: result.thread, continued: !!thread,
+        session: process.env.CLAUDE_CODE_SESSION_ID ?? null,
         ...(result.ok ? {} : {error: result.error.slice(0, 1500)})}, now());
       if (!result.ok) {
         if (QUOTA.test(result.error)) {

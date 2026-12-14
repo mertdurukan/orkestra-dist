@@ -13,6 +13,10 @@ export type Band = {
   outside?: readonly Outside[]
   // The band's provider button opened the limits rows above it.
   limitsOpen?: boolean
+  // Tokens this chat has spent: its own loop, its Claude subagents and its external delegate runs.
+  spent?: Spent
+  // The band's token button opened the per-agent rows above it.
+  tokensOpen?: boolean
   agents: number
   shells: readonly string[]
   children: number
@@ -44,6 +48,10 @@ export type Outside = {
   name: string; paused: string | null; five: number | null; week: number | null
   weekResets: string | null; at: number | null
 }
+
+// One agent's spend: who ran it (`Claude`, `GPT`, `Gemini`, `Cursor`), what for, on which model.
+export type SpentRow = { name: string; label: string; model: string; tokens: number }
+export type Spent = { main: number; model: string | null; agents: readonly SpentRow[]; outside: readonly SpentRow[] }
 
 // What still holds the chat open and, when git holds it, which kind.
 export type Left = { why: string; git?: 'dirty' | 'unpushed' | 'unmerged' } | null

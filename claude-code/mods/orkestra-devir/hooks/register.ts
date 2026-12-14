@@ -7,7 +7,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { Band, Left, Outside } from '../types'
+import type { Band, Left, Outside, Spent, SpentRow } from '../types'
 
 type Request = {
   session: string; key: string; name: string; prompt: string; workspace: string
@@ -625,6 +625,62 @@ async function outside($: any): Promise<Outside[]> {
     }
   })
 }
+// Tokens the chat spent (user, 14.12.2026): every token a request carried or produced, cache reads and writes
+// included, so the figure grows at each step as the context is read again.
+const EMPTY: Spent = { main: 0, model: null, agents: [], outside: [] }
+// shortcut: the providers' own spellings of input, output, cache read and cache write (Codex's
+// `cached_input_tokens` is a part of its input and stays out); a renamed field counts 0 until it is added here.
+const TOKEN_KEYS = ['input_tokens', 'inputTokens', 'output_tokens', 'outputTokens', 'cache_read_input_tokens', 'cache_read_tokens',
+  'cacheReadTokens', 'cache_creation_input_tokens', 'cache_write_input_tokens', 'cacheWriteTokens']
+const sum = (usage: Record<string, unknown> | null | undefined) =>
+  TOKEN_KEYS.reduce((n, key) => n + (Number.isFinite(usage?.[key]) ? Number(usage![key]) : 0), 0)
+// "940", "12K", "3,4M".
+const short = (n: number) => n >= 1e6 ? `${(n / 1e6).toFixed(1).replace('.', ',')}M` : n >= 1e3 ? `${Math.round(n / 1e3)}K` : String(n)
+
+// The chat's own loop and its Claude subagents, kept in a file so a new process of the app goes on counting.
+type Ledger = { sid: string; main: number; model: string | null; agents: Record<string, SpentRow> }
+let ledger: Ledger | null = null
+const home = async ($: any) => (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
+const ledgerPath = async ($: any, sid: string) => `${await home($)}/.orkestra/state/tokens/claude-code/${sid.replace(/[^\w.-]/g, '_')}.json`
+async function loadLedger($: any): Promise<Ledger> {
+  const sid = String(await $.session.id())
+  if (ledger?.sid === sid) return ledger
+  const path = await ledgerPath($, sid)
+  const kept = await $.fs.exists(path) ? JSON.parse(await $.fs.read(path)) : {}
+  // Another step may have loaded it meanwhile; its count stands.
+  if (ledger?.sid !== sid) ledger = { sid, main: kept.main ?? 0, model: kept.model ?? null, agents: kept.agents ?? {} }
+  return ledger
+}
+async function account($: any, agentId: string | undefined, usage: { model: string } & Record<string, unknown>) {
+  const l = await loadLedger($)
+  let label = agentId
+  if (agentId && !l.agents[agentId]) {
+    const info = ((await $.agent.list()) as { id: string; type: string; description: string }[]).find(agent => agent.id === agentId)
+    if (info) label = `${info.type} — ${info.description}`.slice(0, 60)
+  }
+  if (agentId) {
+    const row = l.agents[agentId] ??= { name: 'Claude', label: label!, model: usage.model, tokens: 0 }
+    row.tokens += sum(usage)
+    row.model = usage.model
+  } else {
+    l.main += sum(usage)
+    l.model = usage.model
+  }
+  await update($, band, b => ({ ...b, spent: { ...(b.spent ?? EMPTY), main: l.main, model: l.model, agents: Object.values(l.agents) } }))
+  await $.fs.write(await ledgerPath($, l.sid), JSON.stringify({ main: l.main, model: l.model, agents: l.agents }))
+}
+// The external delegate runs (ADR-0474) this chat started, one row a run, from the orkestra delegate log.
+async function delegated($: any, sid: string): Promise<SpentRow[]> {
+  const path = `${await home($)}/.orkestra/state/delegate/log.ndjson`
+  if (!(await $.fs.exists(path))) return []
+  return String(await $.fs.read(path)).split('\n').flatMap(line => {
+    let entry: any
+    try { entry = JSON.parse(line) } catch { return [] }
+    return entry?.event === 'run' && entry.session === sid
+      ? [{ name: NAMES[entry.provider] ?? String(entry.provider), label: String(entry.level ?? ''), model: String(entry.model ?? ''), tokens: sum(entry.usage) }]
+      : []
+  })
+}
 const ahead = (iso: string | null | undefined, now: number) => iso && Date.parse(iso) > now ? iso : null
 const DAYS = ['Paz', 'Pzt', 'Sal', 'Çar', 'Per', 'Cum', 'Cmt']
 // A reset time as the clock shows it: "14:05" today, "Pzt 14:05" on another day.
@@ -655,6 +711,11 @@ async function refresh($: any, working = false, withLinked = true): Promise<void
     // An unreadable file keeps what the band last showed; its reason goes to the record.
     let providers: Outside[] | undefined
     try { providers = await outside($) } catch (error) { await recordCommit($, { ok: false, step: 'delegate', error: error instanceof Error ? error.message : String(error) }) }
+    let l: Ledger | undefined, runs: SpentRow[] | undefined
+    try {
+      l = await loadLedger($)
+      runs = await delegated($, l.sid)
+    } catch (error) { await recordCommit($, { ok: false, step: 'tokens', error: error instanceof Error ? error.message : String(error) }) }
     // ADR-0478: the handoff point the orkestra hooks wrote at the last measurement; none: the band's own share.
     let point: Band['point'] = null
     try {
@@ -673,7 +734,9 @@ async function refresh($: any, working = false, withLinked = true): Promise<void
     // Only the fields read here are written, onto the band as it is now: live 01.12.2026 a band read
     // before the awaits above was written back whole, dropping a background command started meanwhile.
     await update($, band, b => {
-      const next: Band = { ...b, ...linked, context: usage.context.percent ?? null, tokens: usage.context.tokens ?? null, point, weekly: weekly(usage.rateLimits), fiveHour: fiveHour(usage.rateLimits), agents, handedOff, outside: providers ?? b.outside }
+      const next: Band = { ...b, ...linked, context: usage.context.percent ?? null, tokens: usage.context.tokens ?? null, point, weekly: weekly(usage.rateLimits), fiveHour: fiveHour(usage.rateLimits), agents, handedOff, outside: providers ?? b.outside,
+        // The ledger as it stands now: a step counted during the reads above stays.
+        spent: l && runs ? { main: l.main, model: l.model, agents: Object.values(l.agents), outside: runs } : b.spent }
       // Waiting on started chats ends when none of them is left, running or idle.
       if (withLinked && 'children' in linked && !next.children && !next.idleChildren) next.waits = false
       return next
@@ -745,6 +808,13 @@ export const register: Register = on => {
     if (e.changed.includes('rateLimits')) await update($, band, b => ({ ...b, weekly: weekly(e.rateLimits) ?? b.weekly, fiveHour: fiveHour(e.rateLimits) ?? b.fiveHour }))
     return result
   })
+  // Each answered request adds its tokens to the band as it lands; the count never holds the step back.
+  on('turn.step', async function* ($, e, next) {
+    const result = yield* next(e)
+    if (result.usage) void account($, e.agentId, result.usage)
+      .catch(error => recordCommit($, { ok: false, step: 'tokens', error: error instanceof Error ? error.message : String(error) }))
+    return result
+  })
   // A background command is followed from its start to its notification or a TaskStop.
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const result = await next(e)
@@ -794,6 +864,14 @@ export const register: Register = on => {
       const red = at ? b.tokens! >= at.point : b.context >= 24
       parts.push(h(Text, red ? { color: 'error' } : { dimColor: true }, `Bağlam %${b.context}`))
     }
+    // Tokens the chat has spent so far, subagents included; a press opens one row an agent above the band.
+    const spent = b.spent
+    const helpers = spent ? [...spent.agents, ...spent.outside] : []
+    const total = spent ? spent.main + helpers.reduce((n, row) => n + row.tokens, 0) : 0
+    if (total) parts.push(h(Button, {
+      key: 'tokens', label: `Token ${short(total)}`, plain: true, dimColor: true,
+      onPress: async () => { await update($, band, s => ({ ...s, tokensOpen: !s.tokensOpen })) },
+    }))
     const running = (e.props.isWorking && !b.asking) || b.agents > 0 || b.shells.length > 0 || b.children > 0
     // Red "Beklenen": the user owes an answer, a step or a decision; it outranks what git leaves open.
     const awaiting = b.handedOff ? null : b.asking ? 'soru cevap bekliyor' : b.open
@@ -883,11 +961,17 @@ export const register: Register = on => {
     })
     if (!right.length) buttons.forEach(button => { row.push(h(Text, {}, ' '), button) })
     const line = h(Box, { flexDirection: 'row' }, ...row)
-    if (!right.length) return line as ReturnType<typeof next> extends Promise<infer R> ? R : never
     // The band spans the width: the state on the left; the providers, the weekly use and the buttons flush right.
-    const side = h(Box, { flexDirection: 'row' }, ...[...right, ...buttons].flatMap((item, i) => i ? [h(Text, {}, ' '), item] : [item]))
-    const view = h(Box, { flexDirection: 'row', width: '100%', justifyContent: 'space-between' }, line, side)
-    if (!out || !b.limitsOpen) return view as ReturnType<typeof next> extends Promise<infer R> ? R : never
+    const view = !right.length ? line : h(Box, { flexDirection: 'row', width: '100%', justifyContent: 'space-between' }, line,
+      h(Box, { flexDirection: 'row' }, ...[...right, ...buttons].flatMap((item, i) => i ? [h(Text, {}, ' '), item] : [item])))
+    // The token rows: how many subagents ran and of which kind, then the chat's own loop and one row an agent.
+    const tokenRows = total && b.tokensOpen ? [
+      h(Text, { dimColor: true }, `Alt ajan: ${helpers.length}${helpers.length ? ` (${[...new Set(helpers.map(r => r.name))]
+        .map(name => `${name} ${helpers.filter(r => r.name === name).length}`).join(', ')})` : ''}`),
+      h(Text, { dimColor: true }, `Ana sohbet${spent!.model ? ` · ${spent!.model}` : ''}: ${short(spent!.main)}`),
+      ...helpers.map(r => h(Text, { dimColor: true }, `${r.name} · ${[r.label, r.model].filter(Boolean).join(' · ')}: ${short(r.tokens)}`)),
+    ] : []
+    if (!out || !b.limitsOpen) return (tokenRows.length ? h(Box, { flexDirection: 'column', width: '100%' }, ...tokenRows, view) : view) as ReturnType<typeof next> extends Promise<infer R> ? R : never
     // The limits rows above the band, one per provider (user, 05.12.2026: no labels, no Claude row, the share
     // left rather than used, only the weekly reset as day and hour): the five-hour then the weekly window left,
     // when the weekly one resets, and how many minutes old the figures are.
@@ -897,7 +981,7 @@ export const register: Register = on => {
       p.paused ? ` · ${at(p.paused, now)}'e dek duraklı` : '',
       p.at === null ? ' · okunmadı' : ` · ${Math.max(0, Math.round((now - p.at) / 60000))} dk`,
     ].join('')))
-    const panel = h(Box, { flexDirection: 'column', width: '100%' }, ...rows, view)
+    const panel = h(Box, { flexDirection: 'column', width: '100%' }, ...tokenRows, ...rows, view)
     return panel as ReturnType<typeof next> extends Promise<infer R> ? R : never
   })
 }

@@ -290,6 +290,55 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await off.ui.unmount()
   })
 
+  // User, 14.12.2026: the tokens the chat spent stand right of the context fill and grow at each answered
+  // request; a press lists the subagents, Claude's and the external delegate runs, each with its tokens.
+  test(`${surface}: the spent tokens grow at each step and break down by agent`, async ($, on) => {
+    const LOG = 'C:/home/.orkestra/state/delegate/log.ndjson'
+    const LEDGER = 'C:/home/.orkestra/state/tokens/claude-code/s1.json'
+    const world: World = { files: { [LOG]: [
+      { event: 'run', provider: 'gpt', model: 'gpt-6.2-sol medium', level: 'complex', session: 's1',
+        usage: { input_tokens: 1_000_000, cached_input_tokens: 900_000, output_tokens: 5_000 } },
+      { event: 'run', provider: 'cursor', model: 'gemini-4-neon-medium', level: 'standard', session: 'other', usage: { inputTokens: 9 } },
+    ].map(entry => JSON.stringify(entry)).join('\n') + '\nnot json\n' },
+    agents: [{ id: 'a1', type: 'Explore', description: 'Find X', status: 'completed' }] }
+    const clock = engine(on, world)
+    let usage: object | null = null
+    on('turn.step', async function* () {
+      return { turnId: 't', index: 0, answer: '', toolUses: [], stopReason: 'end_turn', usage }
+    })
+    // A step's stream read to its end, as the engine reads it.
+    const step = async (agentId?: string) => {
+      const stream = $.turn.step({ turnId: 't', index: 0, model: 'm', messageCount: 1, agentId })
+      for await (const _ of stream) { /* no chunks */ }
+      await stream.result
+      await clock.settle()
+    }
+    await $.turn.complete(END)
+    await clock.settle()
+    const before = await texts($, surface)
+    expect((await before.ui.findAll({ type: 'Button' })).find((b: any) => b.key === 'tokens')?.props.label).toBe('Token 1,0M')
+    await before.ui.unmount()
+
+    usage = { input_tokens: 1000, output_tokens: 200, cache_read_input_tokens: 50_000, cache_creation_input_tokens: 0, model: 'claude-opus-5-5' }
+    await step()
+    usage = { input_tokens: 1500, output_tokens: 500, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, model: 'claude-sonnet-5-5' }
+    await step('a1')
+    const view = await $.ui.mount({ ...BAND, surface, props: props() })
+    const [tokens] = (await view.findAll({ type: 'Button' })).filter((b: any) => b.key === 'tokens')
+    expect(tokens.props.label).toBe('Token 1,1M')
+    await view.press({ key: 'tokens' })
+    await clock.settle()
+    const rows = (await view.findAll({ type: 'Text' })).map((t: any) => t.text)
+    expect(rows).toContain('Alt ajan: 2 (Claude 1, GPT 1)')
+    expect(rows).toContain('Ana sohbet · claude-opus-5-5: 51K')
+    expect(rows).toContain('Claude · Explore — Find X · claude-sonnet-5-5: 2K')
+    expect(rows).toContain('GPT · complex · gpt-6.2-sol medium: 1,0M')
+    expect(rows.join('')).not.toContain('Cursor')
+    await view.unmount()
+    // The ledger outlives the app's process.
+    expect(JSON.parse(world.files![LEDGER]).main).toBe(51_200)
+  })
+
   test(`${surface}: a turn in progress shows working`, async ($, on) => {
     const clock = engine(on, {})
     await $.turn.complete(END)
