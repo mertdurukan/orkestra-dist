@@ -65,6 +65,9 @@ export function noteUnpriced(root: string, platform: string, model: string) {
   mkdirSync(directory, {recursive: true});
   writeFileSync(path, JSON.stringify(rows, null, 2));
 }
+// A model noted once stays in the file; one the table has priced since is left out (14.12.2026: grok-4.7 got a profile).
 export function unpricedModels(root: string): {platform: string; model: string; at: string}[] {
-  try { return JSON.parse(readFileSync(join(root, 'state', 'unpriced-models.json'), 'utf8')); } catch { return []; }
+  let rows: {platform: string; model: string; at: string}[];
+  try { rows = JSON.parse(readFileSync(join(root, 'state', 'unpriced-models.json'), 'utf8')); } catch { return []; }
+  return rows.filter(row => writeUnits(profileFor(row.model), null) === null);
 }

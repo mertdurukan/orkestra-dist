@@ -6,7 +6,8 @@
     "anthropic": "https://platform.claude.com/docs/en/about-claude/pricing",
     "openai": "https://developers.openai.com/api/docs/pricing ; https://developers.openai.com/api/docs/guides/prompt-caching",
     "google": "https://aistudio.google.com/docs/pricing ; https://aistudio.google.com/docs/caching",
-    "cursor": "https://cursor.com/docs/models (third-party models bill at the provider's API list price; Cursor's own models list no cache write price)"
+    "cursor": "https://cursor.com/docs/models (third-party models bill at the provider's API list price; Cursor's own models list no cache write price)",
+    "xai": "https://docs.grok.com/docs/models ; https://docs.grok.com/developers/models/grok-4.7 (2026-12-14: input $2, cached input $0.50 per 1M below 200k prompt tokens; no cache write price or lifetime published, so a write is billed as input: write 1; Cursor's fast variant assumed the same)"
   },
   "prices_note": "Claude API list prices, USD per million tokens (claude-api skill table, cached 2026-11-03). Only `orkestra usage` reads them; cache reads and writes cost the model's read and write multipliers times input. First match wins.",
   "prices": [
@@ -33,6 +34,7 @@
     {"id": "gpt-5 .. gpt-5.5 (mini, nano, codex; not pro; Cursor effort suffix)", "match": "^gpt-5(?:-[1-5])?(?:-(?:mini|nano|codex(?:-max|-mini)?|chat-latest))*(?!-pro)(?:-(?:low|medium|high|xhigh))?(?:-fast)?$", "provider": "openai", "read": 0.1, "write": 1, "ttl": 1800, "window": null},
     {"id": "gemini-4-neon, gemini-4-hydrogen", "match": "^gemini-4-(?:neon|hydrogen)", "provider": "google", "read": 0.05, "write": 1, "ttl": null, "window": 1000000},
     {"id": "gemini-4-carbon, gemini-4-argon", "match": "^gemini-4-(?:carbon|argon)", "provider": "google", "read": 0.05, "write": 1, "ttl": null, "window": null},
-    {"id": "gemini-3.x flash/pro/flash-lite", "match": "^gemini-3(?:-[1-8])?-(?:flash|pro)", "provider": "google", "read": 0.1, "write": 1, "ttl": null, "window": null}
+    {"id": "gemini-3.x flash/pro/flash-lite", "match": "^gemini-3(?:-[1-8])?-(?:flash|pro)", "provider": "google", "read": 0.1, "write": 1, "ttl": null, "window": null},
+    {"id": "grok-4.7 (Cursor: grok-4.7, grok-4.7-high-fast)", "match": "^grok-4-7(?!\\d)", "provider": "xai", "read": 0.25, "write": 1, "ttl": null, "window": 500000}
   ]
 }

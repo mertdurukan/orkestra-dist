@@ -154,13 +154,22 @@ export function syncAll(root: string, claudeDir: string, now = Date.now()) {
     const result = sync(root, now);
     mirrorIn(root, claudeDir, exported);
     rmSync(error, {force: true});
-    return {...result, files: exported.size, skipped, hookTools: hookTools(root, claudeDir)};
+    return {...result, files: exported.size, skipped, hookTools: hookTools(root, claudeDir), workspaces: workspaces(root, claudeDir)};
   } catch (failure) {
     put(error, new Date(now).toISOString() + ' ' + (failure instanceof Error ? failure.message : String(failure)) + '\n');
     // ADR-0525: hook programs do not depend on the repository; an unreachable one must not leave them missing or old.
     hookTools(root, claudeDir);
     throw failure;
   } finally { rmSync(lock, {force: true}); }
+}
+// ADR-0531: a profile's folder found among the folders opened here is written to device.yaml at every sync
+// (session start included), so opening a project's clone once maps it; its own record, never a failed sync.
+function workspaces(root: string, claudeDir: string) {
+  try { return findWorkspaces(root, claudeDir, true).added; }
+  catch (failure) {
+    put(join(root, 'state', 'workspaces-error.txt'), new Date().toISOString() + ' ' + (failure instanceof Error ? failure.message : String(failure)) + '\n');
+    return {};
+  }
 }
 // ADR-0517: the programs the synced hooks call, installed where missing; its own record, never a failed sync.
 function hookTools(root: string, claudeDir: string) {

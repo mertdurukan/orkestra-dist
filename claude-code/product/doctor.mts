@@ -12,7 +12,7 @@ import { cursorModel, syncClaudeSettings } from './model-guard.mts';
 import { commandFolder, commandStatus } from './location.mts';
 import { desktopMod } from './successor.mts';
 import { accountRepositories, brokenMaps, defaultRepository, findPathMap, findWorkspaces, githubAccounts, REPOSITORY, runTool, setup, syncAll, unmappedFolders, unsynced, type Run, runInstall } from './portable.mts';
-import { scanHookTools } from './hook-tools.mts';
+import { onPath, scanHookTools } from './hook-tools.mts';
 import { waitingHandoffs } from './travel.mts';
 
 type Check = {check: string; status: 'ok'|'warn'|'fail'; detail: string};
@@ -22,13 +22,20 @@ type Options = {project?: string; cwd?: string; home?: string; nodeVersion?: str
   runtime?: string; env?: NodeJS.ProcessEnv; run?: Run};
 
 const PROBE = 'doctor-probe';
-const PLATFORMS: {name: string; label: string; files: (cwd: string, home: string) => string[]}[] = [
+// ADR-0531: `present` says the tool is on this device; a hook is missing only where the tool is (14.12.2026: every
+// device without Antigravity warned). `install` is the command doctor names.
+const DIST = 'https://github.com/mertdurukan/orkestra-dist';
+const PLATFORMS: {name: string; label: string; files: (cwd: string, home: string) => string[];
+  present?: (home: string, path: string | undefined) => boolean; install?: (home: string) => string}[] = [
   {name: 'claude', label: 'Claude Code', files: (c, h) => [join(c, '.claude', 'settings.json'), join(h, '.claude', 'settings.json')]},
   // Plugin installs (platforms.build) keep hooks in the plugin folder; the older paths are direct hook installs.
   {name: 'cursor', label: 'Cursor', files: (c, h) => [join(c, '.cursor', 'hooks.json'), join(h, '.cursor', 'hooks.json'),
-    join(h, '.cursor', 'plugins', 'local', 'orkestra', 'hooks', 'hooks.json')]},
+    join(h, '.cursor', 'plugins', 'local', 'orkestra', 'hooks', 'hooks.json')], present: h => existsSync(join(h, '.cursor'))},
   {name: 'antigravity', label: 'Antigravity', files: (c, h) => [join(c, '.agents', 'hooks.json'), join(h, '.gemini', 'antigravity', 'hooks.json'),
-    join(h, '.gemini', 'config', 'plugins', 'orkestra', 'hooks.json')]},
+    join(h, '.gemini', 'config', 'plugins', 'orkestra', 'hooks.json')],
+    present: (h, path) => ['antigravity', 'antigravity-cli'].some(name => existsSync(join(h, '.gemini', name))) || onPath('agy', path),
+    // The signed package; once installed the updater keeps it current (ADR-0431).
+    install: h => `git clone --depth 1 ${DIST} "${join(h, '.orkestra', 'orkestra-dist')}", ardından agy plugin install "${join(h, '.orkestra', 'orkestra-dist', 'antigravity')}"`},
 ];
 
 function hookInstalled(files: string[]) {
@@ -167,6 +174,7 @@ const MIGRATED = 'migrated-v1.json';
 export function doctor(root: string, options: Options = {}) {
   const checks: Check[] = [];
   const repaired: string[] = [];
+  let folderCheck = false;
   const add = (check: string, status: Check['status'], detail: string) => checks.push({check, status, detail});
 
   // First, before `--repair` writes an empty configuration into the new root.
@@ -220,20 +228,14 @@ export function doctor(root: string, options: Options = {}) {
   }
 
   const deviceFile = join(root, 'config', 'device.yaml');
-  if (!existsSync(deviceFile)) add('device.yaml', 'ok', 'yok (isteğe bağlı)');
+  if (!existsSync(deviceFile)) { add('device.yaml', 'ok', 'yok (isteğe bağlı)'); folderCheck = orchestratorOk && existsSync(configFile); }
   else {
     try {
       loadProfile(root, options.project ?? PROBE);
       add('device.yaml', 'ok', 'geçerli');
       // A profile with no workspace here is never found by its folder: sessions there get the default
       // profile without a word (27.11.2026: an entry lost from device.yaml went unnoticed).
-      if (orchestratorOk && existsSync(configFile)) {
-        const workspaces = (parse(deviceFile) as any)?.projects ?? {};
-        const unmapped = Object.keys((parse(configFile) as any)?.projects ?? {})
-          .filter(name => typeof workspaces[name]?.workspace !== 'string').sort();
-        if (unmapped.length) add('proje klasörleri', 'warn', `device.yaml'da klasörü olmayan profil: ${unmapped.join(', ')}; `
-          + 'bu projelerin klasöründe varsayılan profil uygulanır');
-      }
+      if (orchestratorOk && existsSync(configFile)) folderCheck = true;
     } catch (error) {
       if (!orchestratorOk) add('device.yaml', 'warn', 'orchestrator.yaml geçersiz olduğundan denetlenemedi');
       else add('device.yaml', 'fail', `geçersiz: ${(error as Error).message}`);
@@ -246,6 +248,19 @@ export function doctor(root: string, options: Options = {}) {
   const claudeDir = options.claudeDir
     ?? (options.home !== undefined ? join(home, '.claude') : process.env.CLAUDE_CONFIG_DIR || join(home, '.claude'));
   const env = options.env ?? process.env;
+  // ADR-0531: the scan writes the folder of a profile whose repository is cloned in a folder opened here; a profile
+  // with no folder on this device is normal (not every project is on every device), named but no warning.
+  if (folderCheck) {
+    const found = findWorkspaces(root, claudeDir, true);
+    for (const [name, folder] of Object.entries(found.added)) repaired.push(`proje klasörü: ${name} → ${folder}`);
+    const workspaces = (existsSync(deviceFile) ? (parse(deviceFile) as any)?.projects : undefined) ?? {};
+    const unmapped = Object.keys((parse(configFile) as any)?.projects ?? {})
+      .filter(name => typeof workspaces[name]?.workspace !== 'string' && !found.ambiguous[name]).sort();
+    const ambiguous = Object.entries(found.ambiguous).map(([name, folders]) => `${name} (${folders.join(', ')})`);
+    if (ambiguous.length) add('proje klasörleri', 'warn', `birden çok klonu olan profil: ${ambiguous.join('; ')}; doğrusunu seç: orkestra setup --workspace "PROJE=KLASOR"`);
+    else if (unmapped.length) add('proje klasörleri', 'ok', `bu cihazda klasörü olmayan profil: ${unmapped.join(', ')}; `
+      + 'deposu olan profilin klasörü, o klasör burada açılınca kendiliğinden eklenir; öbürü için: orkestra setup --workspace "PROJE=KLASOR"');
+  }
   // A test passing `home` must not ask the device's GitHub sign-in either.
   const run: Run = options.run ?? (options.home !== undefined ? () => ({ok: false, out: ''}) : runTool);
 
@@ -298,13 +313,6 @@ export function doctor(root: string, options: Options = {}) {
   if (waitingHere.length) add('devirler', 'ok', `bu cihazda devralınmayı bekleyen ${waitingHere.length} devir: `
     + waitingHere.slice(0, 5).map(record => `${record.folder ?? 'klasörü bulunamadı'} — ${record.name} (${record.at.slice(0, 16).replace('T', ' ')})`).join('; ')
     + '; o klasörde yeni sohbet açıp /devam yazın');
-  // ADR-0506 K6: without device.yaml (a new machine) a profile of a GitHub repository has no folder here either.
-  if (!existsSync(join(root, 'config', 'device.yaml'))) {
-    const workspaces = findWorkspaces(root, claudeDir);
-    if (workspaces.missing.length) add('proje klasörleri', 'warn', `bu cihazda klasörü bilinmeyen profil: ${workspaces.missing.join(', ')}; `
-      + 'bu projelerde varsayılan profil uygulanır (push kapalı); '
-      + (Object.keys(workspaces.added).length ? 'bulmak için: orkestra doctor --repair' : 'orkestra setup --workspace "PROJE=KLASOR"'));
-  }
   const broken = brokenMaps(root);
   if (broken.length) add('yol eşlemesi', 'warn', 'klasörü bu cihazda olmayan eşleme: ' + broken.join(', ') + '; silmek için: orkestra doctor --repair');
   const unmapped = unmappedFolders(root);
@@ -344,7 +352,8 @@ export function doctor(root: string, options: Options = {}) {
     }
     const found = hookInstalled(p.files(cwd, home));
     if (found) add(`hook:${p.name}`, 'ok', `${p.label} hook kurulu: ${found}`);
-    else add(`hook:${p.name}`, 'warn', `${p.label} hook kurulu değil`);
+    else if (p.present && !p.present(home, env.PATH ?? env.Path)) add(`hook:${p.name}`, 'ok', `${p.label} bu cihazda yok; hook gerekmez`);
+    else add(`hook:${p.name}`, 'warn', `${p.label} hook kurulu değil` + (p.install ? '; kur: ' + p.install(home) : ''));
   }
 
   // The `orkestra` terminal command (ADR-0412).
