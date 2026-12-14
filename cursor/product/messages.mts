@@ -138,6 +138,8 @@ export const MESSAGES: Record<string, Record<string, Text>> = {
     topic_similar: arg => { const c = JSON.parse(arg); return 'A similar topic may be open in another chat: ' + named(c) + ', last active ' + ago(c, false) + '. If it is the same work, continue there.'; },
     topic_overlap: arg => { const c = JSON.parse(arg); return 'The same file is changing in another chat too: ' + c.path + ' — ' + named(c) + ', ' + ago(c, false) + '. Keep the work in one chat so the merge does not conflict.'; },
     approval_ask: arg => 'Orkestra: ' + arg + ' needs approval in the project profile.',
+    // ADR-0528: the archive delivery of an earlier chat of this repository failed; the branch stayed as it was.
+    delivery_failed: arg => 'Archive delivery failed, branch left as it was: ' + arg + '. Tell the user in one line; rebase it onto origin main and push only if they ask.',
   },
 };
 // Prompt refusals and notices the user reads; the model never sees them (ADR-0367, ADR-0377).

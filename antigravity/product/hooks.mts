@@ -20,7 +20,7 @@ import {AUTOMATED, calibration, compactionPoint, handoffPoint, conversation, dec
   sessionKey, stateBlock, successorPrompt, writeRecord, type BaseSample, type Decision, type FoundRecord, type HandoffRecord, type Launch} from './handoff.mts';
 import {desktopRequests, launchPrompt, openSuccessor, requestFile, type Open} from './successor.mts';
 import {sweepInBackground} from './branch-archive.mts';
-import {deliverToMain, saveTrees} from './session-save.mts';
+import {deliverToMain, saveTrees, takeDeliveryFailures} from './session-save.mts';
 import {awaited, SENDEN} from './awaited.mts';
 import {chainIds, foreignAsks, noteForeign, responseText} from './foreign-asks.mts';
 import {agentInputRefusal} from './agent-inputs.mts';
@@ -2891,6 +2891,12 @@ function handleCall(platform: string, eventName: string, raw: Bag, options: Opti
   if (platform === 'cursor' && PHASES[eventName] === 'post') outcome = withCarry(platform, eventName, raw, options, outcome);
   const wound = outcome.block || outcome.decision === 'deny' ? null : windUp(platform, eventName, raw, options);
   if (wound) outcome = {...outcome, context: outcome.context ? outcome.context + '\n\n' + wound : wound};
+  // ADR-0528: an archived chat whose branch did not reach the default branch is named in the repository's next session.
+  if (PHASES[eventName] === 'start' && raw.source !== 'compact') {
+    const failed = takeDeliveryFailures(options.root ?? rootPath(), normalize(platform, eventName, raw).cwd ?? '');
+    const note = failed.map(item => message('en', 'delivery_failed', `${item.branch} («${item.label}»): ${item.error}`)).join('\n');
+    if (note) outcome = {...outcome, context: outcome.context ? outcome.context + '\n\n' + note : note};
+  }
   // A compaction summary drops what the first prompt put in: the rules (ADR-0383), the chat scope
   // anchor (ADR-0395) and the environment contract (ADR-0396) go back in with it.
   if (platform === 'claude-code' && PHASES[eventName] === 'start' && raw.source === 'compact') {
@@ -3055,7 +3061,8 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       for (const record of saved) {
         if (record.state !== 'clean' && record.state !== 'committed') continue;
         let merge = false;
-        try { merge = loadProfile(root, findProject(root, record.tree, env)?.project ?? 'default').policy?.archive?.merge !== false; } catch { /* invalid profile: no delivery */ }
+        try { merge = loadProfile(root, findProject(root, record.tree, env)?.project ?? 'default').policy?.archive?.merge !== false; }
+        catch (error) { console.error('orkestra delivery: ' + (error instanceof Error ? error.message : String(error))); }
         if (merge) deliverToMain(record.tree, {label, session: event.session, root, push: pushAllowedFor(root, record.tree, env)});
       }
     save();

@@ -4,7 +4,7 @@
 // HEAD it writes a snapshot ref without touching the working tree or checked-out branch. `orkestra
 // unsaved` lists every work tree known to the write-locks DB (and its repository's git worktrees)
 // that still has uncommitted files or commits not on any remote.
-import {appendFileSync, copyFileSync, existsSync, mkdirSync, realpathSync, rmSync} from 'node:fs';
+import {appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {randomBytes} from 'node:crypto';
 import {tmpdir} from 'node:os';
@@ -226,39 +226,49 @@ export function pushCommittedTree(
   });
 }
 
-// Archive delivery (ADR-0528): a Claude Desktop session branch (claude/…) is rebased onto the default
-// branch, the default branch fast-forwards to it and is pushed. Runs after saveTree; only when the push
-// policy opens the default branch; a conflict aborts the rebase and is logged, nothing else moves.
+// Archive delivery (ADR-0528): a Claude Desktop session branch (claude/…) is rebased onto origin's default
+// branch and pushed there. The user's checkout and local default branch are not touched. Runs after
+// saveTree, only when the push policy opens the default branch. A conflict or a failed push puts the
+// branch back where it was; the failure waits in delivery-failed.jsonl for the repository's next SessionStart.
+const failedPath = (root: string) => join(root, 'state', 'delivery-failed.jsonl');
+const repoOf = (tree: string) => { const dir = git(tree, ['rev-parse', '--git-common-dir']); return dir.ok && dir.out ? foldKey(resolve(tree, dir.out)) : ''; };
 export function deliverToMain(tree: string, options: {label: string; session: string; root?: string; push?: (branch: string) => boolean}): SaveRecord | null {
   const branch = git(tree, ['branch', '--show-current']).out;
   if (!branch.startsWith('claude/') || !hasOrigin(tree)) return null;
   const main = [...defaultBranches(tree)][0];
   if (!options.push?.(main)) return null;
-  const at = new Date().toISOString();
-  const record = (state: SaveState, pushed: PushState, error?: string) => appendRecord(options.root, {
-    at, session: options.session, label: options.label, tree, branch: main, state,
-    head: git(tree, ['rev-parse', '--short', 'HEAD']).out, pushed, ...(error ? {error} : {}),
-  });
+  const at = new Date().toISOString(), start = git(tree, ['rev-parse', 'HEAD']).out;
+  const record = (state: SaveState, pushed: PushState, error?: string) => {
+    if (error && options.root) try {
+      mkdirSync(join(options.root, 'state'), {recursive: true});
+      appendFileSync(failedPath(options.root), JSON.stringify({at, repo: repoOf(tree), tree, branch, label: options.label, error}) + '\n', 'utf8');
+    } catch (failure) { console.error('orkestra delivery: ' + (failure instanceof Error ? failure.message : String(failure))); }
+    return appendRecord(options.root, {at, session: options.session, label: options.label, tree, branch: main, state,
+      head: git(tree, ['rev-parse', '--short', 'HEAD']).out, pushed, ...(error ? {error} : {})});
+  };
   if (git(tree, ['status', '--porcelain']).out) return record('failed', false, 'uncommitted files left in the session tree');
   const fetched = git(tree, ['fetch', '-q', 'origin', main]);
   if (!fetched.ok) return record('failed', false, fetched.err || 'git fetch');
-  const local = `refs/heads/${main}`, remote = `refs/remotes/origin/${main}`;
-  const contains = (older: string, newer: string) => git(tree, ['merge-base', '--is-ancestor', older, newer]).ok;
-  const hasLocal = git(tree, ['rev-parse', '--verify', '--quiet', local]).ok;
-  // The base is whichever of the local and remote default branch contains the other.
-  const base = !hasLocal || contains(local, remote) ? remote : contains(remote, local) ? local : null;
-  if (!base) return record('failed', false, `${main} and origin/${main} diverged`);
-  if (git(tree, ['rev-list', '--count', `${base}..HEAD`]).out === '0') return null;
-  const rebased = git(tree, ['rebase', '-q', base]);
+  const remote = `refs/remotes/origin/${main}`;
+  if (git(tree, ['rev-list', '--count', `${remote}..HEAD`]).out === '0') return null;
+  const rebased = git(tree, ['rebase', '-q', remote]);
   if (!rebased.ok) { git(tree, ['rebase', '--abort']); return record('failed', false, rebased.err || 'git rebase'); }
-  const head = git(tree, ['rev-parse', 'HEAD']).out;
-  // The work tree that has the default branch checked out fast-forwards; otherwise the ref moves.
-  const listed = git(tree, ['worktree', 'list', '--porcelain']).raw.split(/\r?\n\r?\n/);
-  const holder = listed.find(block => block.split(/\r?\n/).includes(`branch ${local}`))?.match(/^worktree (.+)$/m)?.[1];
-  const moved = holder ? git(holder, ['merge', '--ff-only', '-q', head]) : git(tree, ['update-ref', local, head]);
-  if (!moved.ok) return record('failed', false, moved.err || 'fast-forward');
-  const pushed = git(tree, ['push', 'origin', `${local}:${local}`]);
-  return record('merged', pushed.ok, pushed.ok ? undefined : pushed.err || 'git push');
+  const pushed = git(tree, ['push', 'origin', `HEAD:refs/heads/${main}`]);
+  if (pushed.ok) return record('merged', true);
+  git(tree, ['reset', '-q', '--hard', start]);
+  return record('failed', false, pushed.err || 'git push');
+}
+// The failures of the repository the session starts in, once: they leave the file when read.
+export function takeDeliveryFailures(root: string, cwd: string): {branch: string; label: string; error: string}[] {
+  const file = failedPath(root);
+  if (!cwd || !existsSync(file)) return [];
+  const repo = repoOf(cwd);
+  if (!repo) return [];
+  const lines = readFileSync(file, 'utf8').split('\n').filter(Boolean);
+  const mine = lines.filter(line => { try { return JSON.parse(line).repo === repo; } catch { return false; } });
+  if (!mine.length) return [];
+  writeFileSync(file, lines.filter(line => !mine.includes(line)).map(line => line + '\n').join(''), 'utf8');
+  return mine.map(line => JSON.parse(line));
 }
 
 // ---- unsaved work listing (`orkestra unsaved`) -------------------------------------------------
