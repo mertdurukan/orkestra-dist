@@ -21,7 +21,8 @@ const LOCK_STALE_MS = 10 * 60_000;
 const CLI = join(dirname(fileURLToPath(import.meta.url)), 'cli.mts');
 const ATTRIBUTES = 'memory/**/*.md merge=union\n';
 // Claude Code's hand-written settings; never its sign-in, history, sessions or caches.
-const CLAUDE_FILES = ['settings.json', 'CLAUDE.md', 'keybindings.json'];
+// .ponytail-band: Ponytail's band visibility ('off' hides it); the user's choice travels to every device.
+const CLAUDE_FILES = ['settings.json', 'CLAUDE.md', 'keybindings.json', '.ponytail-band'];
 const CLAUDE_DIRS = ['agents', 'rules', 'skills', 'scheduled-tasks'];
 const CLAUDE_SKIP = new Set(['skills/synced', 'skills/.trash']);
 // Secrets that stop a sync: only shapes a real secret has. The masking patterns (`redact`) also catch prose
