@@ -5,6 +5,7 @@
 // manager; one with no known package, or an install that fails, is written to `state/hook-tools.json` and doctor
 // names it with the command to run. A failed install is retried after RETRY_MS, not on every two-minute sync.
 import {existsSync, readFileSync, statSync} from 'node:fs';
+import {homedir} from 'node:os';
 import {isAbsolute, join} from 'node:path';
 import {atomicWrite} from './lean.mts';
 import type {Run} from './portable.mts';
@@ -39,6 +40,25 @@ export function hookPrograms(claudeDir: string): string[] {
   }
   return [...found].sort();
 }
+
+// Plugins the synced settings.json turns on (enabledPlugins true) from a GitHub marketplace it names
+// (extraKnownMarketplaces); the plugin itself does not travel with the settings. Orkestra's own plugin is setup's job.
+const REPO = /^[\w.-]+\/[\w.-]+$/;
+export function syncedPlugins(claudeDir: string): {key: string; repo: string}[] {
+  let settings: any;
+  try { settings = JSON.parse(readFileSync(join(claudeDir, 'settings.json'), 'utf8')); } catch { return []; }
+  const found: {key: string; repo: string}[] = [];
+  for (const [key, on] of Object.entries(settings?.enabledPlugins ?? {})) {
+    const marketplace = key.split('@')[1];
+    const source = settings?.extraKnownMarketplaces?.[marketplace]?.source;
+    if (on !== true || !marketplace || marketplace === 'orkestra' || source?.source !== 'github' || !REPO.test(source?.repo ?? '')) continue;
+    found.push({key, repo: source.repo});
+  }
+  return found.sort((a, b) => a.key.localeCompare(b.key));
+}
+const pluginInstalled = (claudeDir: string, key: string) => {
+  try { return Array.isArray(JSON.parse(readFileSync(join(claudeDir, 'plugins', 'installed_plugins.json'), 'utf8')).plugins?.[key]); } catch { return false; }
+};
 
 // `program` on PATH (with PATHEXT on Windows), or an absolute path that exists.
 export function onPath(program: string, path: string | undefined, platform: NodeJS.Platform = process.platform, pathext = process.env.PATHEXT) {
@@ -85,6 +105,23 @@ export function ensureHookTools(root: string, claudeDir: string, options: Ensure
     if (done.ok && (platform === 'win32' || onPath(program, path, platform))) result.push({program, state: 'installed', command: text, at: new Date(now).toISOString()});
     else result.push({program, state: 'failed', command: text, error: done.ok ? 'kuruldu ama PATH üzerinde bulunamadı' : 'kurulum başarısız: ' + (done.out.slice(-300) || 'çıktı yok'), at: new Date(now).toISOString()});
   }
+  for (const {key, repo} of syncedPlugins(claudeDir)) {
+    const program = 'eklenti ' + key;
+    if (pluginInstalled(claudeDir, key)) { result.push({program, state: 'present'}); continue; }
+    const steps = [['plugin', 'marketplace', 'add', repo], ['plugin', 'install', key, '--scope', 'user']];
+    const text = steps.map(step => commandText(['claude', ...step])).join(' ; '), last = before.get(program);
+    const recent = !options.force && last?.state === 'failed' && last.at && now - Date.parse(last.at) < RETRY_MS;
+    if (!options.install || recent) { result.push({program, state: 'failed', command: text, error: last?.error ?? 'kurulu değil', at: last?.at}); continue; }
+    // A GUI app's PATH may lack the CLI; its native installer puts it in ~/.local/bin.
+    const local = join(homedir(), '.local', 'bin', platform === 'win32' ? 'claude.exe' : 'claude');
+    const claude = onPath('claude', path, platform) ? 'claude' : existsSync(local) ? local : '';
+    if (!claude) { result.push({program, state: 'failed', command: text, error: 'claude bulunamadı', at: new Date(now).toISOString()}); continue; }
+    // A marketplace already added makes `marketplace add` fail; only the install's result counts.
+    run(claude, steps[0]);
+    const done = run(claude, steps[1]);
+    result.push(done.ok ? {program, state: 'installed', command: text, at: new Date(now).toISOString()}
+      : {program, state: 'failed', command: text, error: 'kurulum başarısız: ' + (done.out.slice(-300) || 'çıktı yok'), at: new Date(now).toISOString()});
+  }
   // No hook program and no record yet: nothing is written (a device without hooks keeps no state for them).
   if (result.length || existsSync(recordFile(root))) atomicWrite(recordFile(root), JSON.stringify({at: new Date(now).toISOString(), tools: result}, null, 1) + '\n');
   return result;
@@ -95,7 +132,7 @@ export function hookToolsCheck(states: ToolState[]): {status: 'ok' | 'fail'; det
   const missing = states.filter(entry => entry.state === 'failed' || entry.state === 'unknown');
   if (!states.length) return {status: 'ok', detail: 'hook programı yok'};
   if (!missing.length) return {status: 'ok', detail: states.map(entry => entry.program).join(', ') + ' kurulu'};
-  return {status: 'fail', detail: 'hook programı bu cihazda yok, hook her araç çağrısında başarısız: '
+  return {status: 'fail', detail: 'bu cihazda eksik (hook programı her araç çağrısında başarısız olur, eklenti hiç çalışmaz): '
     + missing.map(entry => `${entry.program} (${entry.error ?? 'kurulu değil'}${entry.command ? '; kur: ' + entry.command : ''})`).join(', ')
     + '; kurulumu yeniden denemek için: orkestra doctor'};
 }
