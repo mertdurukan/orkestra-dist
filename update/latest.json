@@ -1,7 +1,7 @@
 {
   "format": 1,
   "stamp": "16219bc42c04",
-  "published": "2026-12-14T15:14:59Z",
+  "published": "2026-12-14T15:15:38Z",
   "product": {
     "agent-inputs.mts": "51384f77d88703522ea71f850b831d1f4f3883090ffc45075de2995f9a0f7223",
     "awaited.mts": "34eede60652e90cc8637548531e89cc3d49e5d7f9f0102f7731e8d5288013c37",
@@ -142,8 +142,8 @@
   },
   "packages": {
     "claude-code": {
-      ".claude-plugin/marketplace.json": "0a35ee48fc25a06e4da9a23705588bbc5aa692532716157751d3cc9a1d550365",
-      ".claude-plugin/plugin.json": "b46a811207bc4876800444f0d647de4f5ed3eed7318eac7d5cd8ee092c1dbd89",
+      ".claude-plugin/marketplace.json": "67ba67786ea1e92ca2e52f587f5d67f3e8898c1d519e127b85dbe51802d8c44d",
+      ".claude-plugin/plugin.json": "3f8c1effaf2a4083b70fbc301c0efa6979ec5d559438b93098dc4a98e4044ce8",
       "commands/araclar.md": "c412ba5ccd61c1233c8b3c7adb49389fd22eafe41b4e838b8e35443e5ccd2500",
       "commands/architect-review.md": "2cf4d722443797d0c2dc8da0f58e322f91d34ee65aefa9fea4ccb37fb1589ea9",
       "commands/catchup.md": "9d7d9587021cbf8fb74a005baef7e0a065dd186fe6ef89496c33c9d60bcc7275",
@@ -174,7 +174,7 @@
       "entry.mjs": "df56fe45cc9097eb45e44af0b2b7823d82a1e554f5f741677a1c7ba2669f36df",
       "examples/orchestrator.example.yaml": "64f69c7363700918c0043fce0f36cea4ad3e14382c11352c111052887f89969e",
       "hooks/hooks.json": "4fcd3dc80161a9ec4dabc4c4f1fa6848648d246a2357b1803c31fb9a2ae3c678",
-      "launcher.mjs": "1f777256f95f297ed6220970894cf8b60625bde2c2f3f430a0e8c2ccb84f5727",
+      "launcher.mjs": "6bc3cfd77a3bda73bf1f7a571a562ec1953a567420f437548b3cdb2cec7c0625",
       "launcher.py": "0881aba70741f8a9211306362b99e5a9bb1007fdc81ee2c11d8bf1f63fce3c9b",
       "LICENSE": "c0efa1a90538210e7c6036221b9dc4b2d1db710101f6ffc58dbfefe7b601c57a",
       "mods/orkestra-devir/.claude-plugin/plugin.json": "2820fadab3e7b35dd4cda270ac5f088863c7db1a7327fc0db7545eb0c386a575",
@@ -213,7 +213,7 @@
       "entry.mjs": "df56fe45cc9097eb45e44af0b2b7823d82a1e554f5f741677a1c7ba2669f36df",
       "examples/orchestrator.example.yaml": "64f69c7363700918c0043fce0f36cea4ad3e14382c11352c111052887f89969e",
       "hooks/hooks.json": "057bfc9dcf911987cc290b57e41b52d16f21d8178141330239353903895dd4b4",
-      "launcher.mjs": "1f777256f95f297ed6220970894cf8b60625bde2c2f3f430a0e8c2ccb84f5727",
+      "launcher.mjs": "6bc3cfd77a3bda73bf1f7a571a562ec1953a567420f437548b3cdb2cec7c0625",
       "launcher.py": "0881aba70741f8a9211306362b99e5a9bb1007fdc81ee2c11d8bf1f63fce3c9b",
       "LICENSE": "c0efa1a90538210e7c6036221b9dc4b2d1db710101f6ffc58dbfefe7b601c57a",
       "probe.mjs": "88574ea7bd11a8f4e3b1dfef3be55ae657380fb0e8b1b9a0e39f88b179dac1f3",
@@ -231,7 +231,7 @@
       "entry.mjs": "df56fe45cc9097eb45e44af0b2b7823d82a1e554f5f741677a1c7ba2669f36df",
       "examples/orchestrator.example.yaml": "64f69c7363700918c0043fce0f36cea4ad3e14382c11352c111052887f89969e",
       "hooks.json": "187ac6352621f5a880a50fe1351f85318ba013aa16c980c0ef789eb5a08c108a",
-      "launcher.mjs": "1f777256f95f297ed6220970894cf8b60625bde2c2f3f430a0e8c2ccb84f5727",
+      "launcher.mjs": "6bc3cfd77a3bda73bf1f7a571a562ec1953a567420f437548b3cdb2cec7c0625",
       "launcher.py": "0881aba70741f8a9211306362b99e5a9bb1007fdc81ee2c11d8bf1f63fce3c9b",
       "LICENSE": "c0efa1a90538210e7c6036221b9dc4b2d1db710101f6ffc58dbfefe7b601c57a",
       "probe.mjs": "88574ea7bd11a8f4e3b1dfef3be55ae657380fb0e8b1b9a0e39f88b179dac1f3",
@@ -259,7 +259,7 @@
       "skills/work-report/SKILL.md": "dd71bfec2ab83f9ad89ea7f0aa7bc87b38d99118a570e9a529144bd9dc68bbaf"
     }
   },
-  "commit": "b3990cdac3a8f6705194d36cddd2848105023f14",
+  "commit": "a0e25975750a680a7131d8465ec3e53a1e522fad",
   "source": "claude-code",
-  "signature": "09ye1v/JsY4WRDWFhLfYx4njTx7ISO8/oxQp55b4VXzkD6cJwuhHyXZXh2Gd4ZbstQfYZWhpKMtiUkarvXiZAg=="
+  "signature": "L9idVZlX1Z9gNgn/YvwbnOThP61JbmrGVmCyYZEg81Np/opVZ6sCLGTFWWTLNU2XmK3qfRPX6kAddctGaeLtAQ=="
 }
