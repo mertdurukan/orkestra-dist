@@ -284,7 +284,7 @@ export function doctor(root: string, options: Options = {}) {
       const ownerSignedIn = accounts.logins.some(login => login.toLowerCase() === owner);
       const problems = [...(!ownerSignedIn ? [`depo ${owner} hesabında ama gh'de bu hesap girişli değil; eşitleme ulaşamaz: gh auth login --web (${owner} ile), ardından etkin hesabı geri al: gh auth switch -u ${accounts.active}`] : []),
         ...others.map(login => `${login}/${REPOSITORY} de var; cihazlar iki ayrı depoyla eşitleniyor olabilir, öbür cihazlarda: orkestra setup --from ${synced.url}`)];
-      add('github hesabı', problems.length ? 'warn' : 'ok', problems.length ? problems.join('; ') : `${accounts.active}; eşitleme deposu bu hesapta`);
+      add('github hesabı', problems.length ? 'warn' : 'ok', problems.length ? problems.join('; ') : (accounts.active.toLowerCase() === owner ? `${accounts.active}; eşitleme deposu bu hesapta` : `etkin hesap ${accounts.active}; eşitleme ${owner} hesabının girişiyle yapılır`));
     }
   }
   // ADR-0517: the programs the synced hooks call; the scan installs a missing one with a known package itself.

@@ -87,8 +87,10 @@ export type EnsureOptions = {run: Run; platform?: NodeJS.Platform; path?: string
 const recordFile = (root: string) => join(root, 'state', 'hook-tools.json');
 const commandText = (command: string[]) => command.map(part => /\s/.test(part) ? `"${part}"` : part).join(' ');
 // The package manager's executable: on PATH, else in a known folder (Homebrew outside a GUI app's PATH).
-const managerFor = (manager: string, path: string | undefined, platform: NodeJS.Platform) =>
-  onPath(manager, path, platform) ? manager : MANAGER_PATHS[manager]?.map(dir => join(dir, manager)).find(file => existsSync(file));
+// On Windows the name itself: winget is an App Execution Alias (WindowsApps), which fs.stat does not take for a file
+// (14.12.2026: "winget bulunamadı" on a device where winget runs); process creation resolves it, a missing one fails there.
+const managerFor = (manager: string, path: string | undefined, platform: NodeJS.Platform) => platform === 'win32' ? manager
+  : onPath(manager, path, platform) ? manager : MANAGER_PATHS[manager]?.map(dir => join(dir, manager)).find(file => existsSync(file));
 
 export function readRecord(root: string): ToolState[] {
   try { return JSON.parse(readFileSync(recordFile(root), 'utf8')).tools ?? []; } catch { return []; }
@@ -143,7 +145,9 @@ export function ensureHookTools(root: string, claudeDir: string, options: Ensure
 function upgradeTool(program: string, path: string | undefined, platform: NodeJS.Platform, now: number, options: EnsureOptions, last?: ToolState): ToolState {
   const command = KNOWN_UPGRADES[program.replace(/\.exe$/i, '')]?.[platform];
   const due = options.force || !last?.checked || now - Date.parse(last.checked) >= RETRY_MS;
-  if (!options.install || !command || !due) return {program, state: 'present', checked: last?.checked, version: last?.version};
+  // Until the next attempt the last one's error stays, so doctor keeps naming it.
+  if (!options.install || !command || !due) return {program, state: 'present', checked: last?.checked, version: last?.version,
+    ...(last?.error ? {command: last.command, error: last.error} : {})};
   const version = () => { const out = options.run(program, ['--version']); return out.ok ? out.out.trim().split('\n')[0] : undefined; };
   const was = version(), executable = managerFor(command[0], path, platform), checked = new Date(now).toISOString();
   // Homebrew's index must be refreshed to see a new release; runInstall turns its auto-update off.
