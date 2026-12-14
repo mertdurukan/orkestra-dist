@@ -38,6 +38,7 @@ import {MIN_STEMS, repositoryFile, repositoryOf, stems, topicConfig, topicKeys, 
 import {cacheLifetime, noteUnpriced, profileFor, windowFor, writeUnits} from './models.mts';
 import {modelRefusal, syncClaudeSettings} from './model-guard.mts';
 import {syncBlockedTools} from './tools.mts';
+import {mcpRefusal, syncProject} from './project-tools.mts';
 import {delegateNote, log as logDelegate, quotaView, refreshIfStale} from './delegate.mts';
 import {commandKey, LONG_MS, predicted, recordDuration} from './background.mts';
 import {isMain, realPath} from './fsutil.mts';
@@ -3283,6 +3284,9 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       // A push follows the GitHub rule of the repository it pushes (one project for every push of
       // the line); otherwise, and for every other gate, the session folder's project.
       const base = loadProfile(root, project);
+      // ADR-0524: an MCP server the project's list leaves out is refused (its deny counts from the next chat).
+      const server = mcpRefusal(root, event.name, base.policy?.mcp);
+      if (server) return {decision:'deny', reason:message('en', 'mcp_denied', server)};
       const places = event.tool === 'shell' && event.command ? pushPlaces(event.command, event.cwd) : null;
       const owners = [...new Set((places ?? []).map(place => findProject(root, place.repo, env)?.project ?? project))];
       const owner = owners.length === 1 && owners[0] !== project ? owners[0] : null;
@@ -3503,7 +3507,7 @@ async function userCommand() {
 }
 // Session setup on this machine (ADR-0506: from every Claude Code session start, plain or after a compaction;
 // it ran only after a compaction since the start went through the hook server, ADR-0373).
-export async function sessionSetup() {
+export async function sessionSetup(cwd?: string) {
   // The settings page's desktop shortcut: made on the first session after install, refreshed when
   // the package moved, never brought back once the user deleted it. Only on the user's own desktop
   // (a run with a redirected home folder, as in tests, leaves it alone). Best effort.
@@ -3528,6 +3532,13 @@ export async function sessionSetup() {
     const claudeDir = process.env.CLAUDE_CONFIG_DIR || (home ? join(home, '.claude') : '');
     if (claudeDir && home && within(home, claudeDir)) syncBlockedTools(rootPath(), claudeDir, true);
   } catch (error) { console.error('orkestra blocked tools: ' + (error instanceof Error ? error.message : 'failed')); }
+  // Project tools (ADR-0524): a server installed since the last chat is denied in this project's folders.
+  try {
+    const home = process.env.USERPROFILE || process.env.HOME;
+    const claudeDir = process.env.CLAUDE_CONFIG_DIR || (home ? join(home, '.claude') : '');
+    const found = cwd ? findProject(rootPath(), cwd) : null;
+    if (found && claudeDir && home && within(home, claudeDir)) syncProject(rootPath(), found.project, found.workspace, {apply: true});
+  } catch (error) { console.error('orkestra project tools: ' + (error instanceof Error ? error.message : 'failed')); }
   // ADR-0501: Claude Code's own memory off; decisions and preferences live in the Orkestra ledgers.
   try {
     const home = process.env.USERPROFILE || process.env.HOME;
@@ -3545,7 +3556,9 @@ if (isMain(import.meta.url)) {
   if (platform === 'claude-code' && eventName === 'SessionStart') {
     try { await (await import('./hook-server.mts')).ensure(); }
     catch (error) { console.error('orkestra hook server: ' + (error instanceof Error ? error.message : 'start failed')); }
-    await sessionSetup();
+    let cwd: string | undefined;
+    try { cwd = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}').cwd; } catch {}
+    await sessionSetup(cwd);
   }
   // ADR-0469: the Cursor plugin has no session start hook; its prompt hook writes the command instead
   // (an unchanged file is only compared), so `/planla` can open the task from the agent's shell.

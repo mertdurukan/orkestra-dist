@@ -16,6 +16,7 @@ import { delegateCommand } from './delegate.mts';
 import { decisionCommand } from './memory.mts';
 import { claudeDirOf, setup, syncAll, syncInBackground } from './portable.mts';
 import { toolsCommand } from './tools.mts';
+import { projectToolsCommand } from './project-tools.mts';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { knowledgeCommand } from './knowledge.mts';
@@ -60,7 +61,7 @@ export const USAGE: Record<string, string> = {
   decision: 'decision add TEXT [--reason TEXT] [--supersedes K-N[,K-M...]] [--topic FOLDER | --user]',
   knowledge: 'knowledge scan [FOLDER] | knowledge add PATH --type decision|finding|document|script --tags A,B --line TEXT --summary TEXT [--env test|prod|none] [--depends R-N,K-N] [--source PATH ...] [--db NAME --schema FILE] | knowledge fresh [FOLDER] [--schema FILE] | knowledge find TOPIC[,TOPIC] [--folder FOLDER] [--hops N] | knowledge pairs',
   work: 'work show | work add result|open TEXT [--where PATH] | work done N [--topic FOLDER]',
-  tools: 'tools [status] | tools on|off NAME... | tools default (aç|kapat|varsayılan)',
+  tools: 'tools [status] | tools on|off NAME... | tools default (aç|kapat|varsayılan) | tools project [PROJECT] | tools allow|disallow SERVER [--project P] | tools sync [--project P]',
   delegate: 'delegate status [gpt|gemini|cursor] [--refresh] | delegate on|off [gpt|gemini|cursor] | delegate run --level simple|standard|moderate|complex|very-complex|critical --task TEXT [--check COMMAND] [--paths A,B] [--allow PATH] [--review | --no-review] [--provider gpt|gemini|cursor] [--continue | --thread gpt:ID|gemini:ID|cursor:ID] [--read-only] | delegate apply RUN_ID | delegate report [--days N]',
   unsaved: 'unsaved [--json]',
 };
@@ -206,6 +207,9 @@ async function command(argv: string[], root: string) {
   }
   if (command === 'tools') {
     // Blocked tools (ADR-0481): tool groups left out of every session's prompt, by the user settings' deny list.
+    // Project tools (ADR-0524): the MCP servers each project's chats may load.
+    if (['project', 'allow', 'disallow', 'sync'].includes(subject ?? ''))
+      return projectToolsCommand(root, process.cwd(), subject, {server: stage, project: values.project});
     const claudeDir = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
     return toolsCommand(root, claudeDir, subject, [stage, ...extra].filter((name): name is string => !!name));
   }

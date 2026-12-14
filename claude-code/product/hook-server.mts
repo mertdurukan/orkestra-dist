@@ -430,7 +430,9 @@ if (isMain(import.meta.url)) {
       if (!result.running) console.error('orkestra hook server: ' + (result.reason ?? 'not running'));
     } catch (error) { console.error('orkestra hook server: ' + (error instanceof Error ? error.message : 'start failed')); }
     // ADR-0506: the session's setup on this machine (the `orkestra` command, model defaults, ...) on every start.
-    try { await (await import('./hooks.mts')).sessionSetup(); }
+    let cwd: string | undefined;
+    try { cwd = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}').cwd; } catch {}
+    try { await (await import('./hooks.mts')).sessionSetup(cwd); }
     catch (error) { console.error('orkestra session setup: ' + (error instanceof Error ? error.message : 'failed')); }
   } else {
     console.error('usage: hook-server.mts serve|worker|ensure|revive|session-start');
