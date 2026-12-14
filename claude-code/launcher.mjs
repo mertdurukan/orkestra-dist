@@ -18,25 +18,40 @@ const settingsCommands = new Set(["settings-path", "init", "settings-export", "s
 const usage = "node launcher.mjs --surface <cli|ide> <help|probe|inspect-capture|settings|transfer|init|doctor|settings-export|settings-import|settings-set|tools|usage|commands|task>";
 
 // `/orkestra:help`: read from the installed package each time, so a command or skill added later is listed too.
+// The user's everyday commands come first in this order; an alias sits right after the command it copies (ADR-0534).
+const FREQUENT = ["help", "devam", "handoff", "is-raporu", "planla", "sorgula"];
+const SAME_AS = { takeover: "handoff", "work-report": "is-raporu", probe: "sorgula" };
 function listCommands() {
-  const describe = file => {
-    const line = readFileSync(file, "utf8").split(/\r?\n/).find(l => l.startsWith("description:")) ?? "";
-    return line.slice(12).trim().replace(/^["']|["']$/g, "");
+  const read = (kind, base, file) => {
+    const text = readFileSync(file, "utf8");
+    const line = text.split(/\r?\n/).find(l => l.startsWith("description:")) ?? "";
+    const entry = { kind, name: `/orkestra:${base}`, description: line.slice(12).trim().replace(/^["']|["']$/g, ""),
+      user_only: /^disable-model-invocation:\s*true\s*$/m.test(text) };
+    if (SAME_AS[base]) entry.same_as = `/orkestra:${SAME_AS[base]}`;
+    entry.frequent = FREQUENT.includes(SAME_AS[base] ?? base);
+    return entry;
   };
   const entries = [];
   const commands = join(root, "commands");
   if (existsSync(commands)) {
-    for (const name of readdirSync(commands).filter(n => n.endsWith(".md")).sort()) {
-      entries.push({ kind: "command", name: `/orkestra:${name.slice(0, -3)}`, description: describe(join(commands, name)) });
-    }
+    for (const name of readdirSync(commands).filter(n => n.endsWith(".md")).sort()) entries.push(read("command", name.slice(0, -3), join(commands, name)));
   }
   const skills = join(root, "skills");
   if (existsSync(skills)) {
     for (const name of readdirSync(skills).sort()) {
-      if (existsSync(join(skills, name, "SKILL.md"))) entries.push({ kind: "skill", name: `/orkestra:${name}`, description: describe(join(skills, name, "SKILL.md")) });
+      if (existsSync(join(skills, name, "SKILL.md"))) entries.push(read("skill", name, join(skills, name, "SKILL.md")));
     }
   }
-  return entries;
+  const rank = entry => {
+    const base = (entry.same_as ?? entry.name).slice(10);
+    const top = FREQUENT.indexOf(base);
+    return [top < 0 ? FREQUENT.length : top, entry.kind === "command" ? 0 : 1, base, entry.same_as ? 1 : 0];
+  };
+  return entries.sort((a, b) => {
+    const [x, y] = [rank(a), rank(b)];
+    for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
+    return 0;
+  });
 }
 
 function printGuide(names) {
