@@ -19,6 +19,14 @@ export const KNOWN_PACKAGES: Record<string, Partial<Record<NodeJS.Platform, stri
     win32: ['winget', 'install', '--id', 'rtk-ai.rtk', '--exact', '--silent', '--accept-source-agreements', '--accept-package-agreements'],
   },
 };
+// Program -> upgrade command per platform (ADR-0525): an installed program is kept current, at most once a day.
+export const KNOWN_UPGRADES: Record<string, Partial<Record<NodeJS.Platform, string[]>>> = {
+  rtk: {
+    darwin: ['brew', 'upgrade', 'rtk'],
+    linux: ['brew', 'upgrade', 'rtk'],
+    win32: ['winget', 'upgrade', '--id', 'rtk-ai.rtk', '--exact', '--silent', '--accept-source-agreements', '--accept-package-agreements'],
+  },
+};
 // Interpreters and shell words a hook command may start with; never a program to install.
 const SHELL = new Set(['node', 'sh', 'bash', 'zsh', 'cmd', 'powershell', 'pwsh', 'python', 'python3', 'env', 'exec', 'npx']);
 
@@ -73,10 +81,14 @@ export function onPath(program: string, path: string | undefined, platform: Node
 // Where the package manager is when the session's PATH lacks it (a GUI app on macOS starts without Homebrew's folder).
 const MANAGER_PATHS: Record<string, string[]> = {brew: ['/opt/homebrew/bin', '/usr/local/bin', '/home/linuxbrew/.linuxbrew/bin']};
 
-export type ToolState = {program: string; state: 'present' | 'installed' | 'failed' | 'unknown'; command?: string; error?: string; at?: string};
+export type ToolState = {program: string; state: 'present' | 'installed' | 'upgraded' | 'failed' | 'unknown'; command?: string; error?: string; at?: string;
+  checked?: string; version?: string; from?: string};
 export type EnsureOptions = {run: Run; platform?: NodeJS.Platform; path?: string; now?: number; install?: boolean; force?: boolean};
 const recordFile = (root: string) => join(root, 'state', 'hook-tools.json');
 const commandText = (command: string[]) => command.map(part => /\s/.test(part) ? `"${part}"` : part).join(' ');
+// The package manager's executable: on PATH, else in a known folder (Homebrew outside a GUI app's PATH).
+const managerFor = (manager: string, path: string | undefined, platform: NodeJS.Platform) =>
+  onPath(manager, path, platform) ? manager : MANAGER_PATHS[manager]?.map(dir => join(dir, manager)).find(file => existsSync(file));
 
 export function readRecord(root: string): ToolState[] {
   try { return JSON.parse(readFileSync(recordFile(root), 'utf8')).tools ?? []; } catch { return []; }
@@ -90,14 +102,13 @@ export function ensureHookTools(root: string, claudeDir: string, options: Ensure
   const before = new Map(readRecord(root).map(entry => [entry.program, entry]));
   const result: ToolState[] = [];
   for (const program of hookPrograms(claudeDir)) {
-    if (onPath(program, path, platform)) { result.push({program, state: 'present'}); continue; }
+    if (onPath(program, path, platform)) { result.push(upgradeTool(program, path, platform, now, options, before.get(program))); continue; }
     const command = KNOWN_PACKAGES[program.replace(/\.exe$/i, '')]?.[platform];
     if (!command) { result.push({program, state: 'unknown', error: 'bilinen paketi yok; programı bu cihaza elle kur'}); continue; }
     const text = commandText(command), last = before.get(program);
     const recent = !options.force && last?.state === 'failed' && last.at && now - Date.parse(last.at) < RETRY_MS;
     if (!options.install || recent) { result.push({program, state: 'failed', command: text, error: last?.error ?? 'kurulu değil', at: last?.at}); continue; }
-    const manager = MANAGER_PATHS[command[0]]?.map(dir => join(dir, command[0])).find(file => existsSync(file));
-    const executable = onPath(command[0], path, platform) ? command[0] : manager;
+    const executable = managerFor(command[0], path, platform), manager = executable === command[0] ? undefined : executable;
     if (!executable) { result.push({program, state: 'failed', command: text, error: `${command[0]} bulunamadı`, at: new Date(now).toISOString()}); continue; }
     const done = run(executable, command.slice(1));
     // A Homebrew found outside PATH puts the program beside itself.
@@ -127,6 +138,22 @@ export function ensureHookTools(root: string, claudeDir: string, options: Ensure
   return result;
 }
 
+// ADR-0525: an installed program with a known upgrade is upgraded once a day (doctor: every scan); the version
+// before and after tells whether it changed. A failed upgrade keeps the program usable: recorded, never a doctor failure.
+function upgradeTool(program: string, path: string | undefined, platform: NodeJS.Platform, now: number, options: EnsureOptions, last?: ToolState): ToolState {
+  const command = KNOWN_UPGRADES[program.replace(/\.exe$/i, '')]?.[platform];
+  const due = options.force || !last?.checked || now - Date.parse(last.checked) >= RETRY_MS;
+  if (!options.install || !command || !due) return {program, state: 'present', checked: last?.checked, version: last?.version};
+  const version = () => { const out = options.run(program, ['--version']); return out.ok ? out.out.trim().split('\n')[0] : undefined; };
+  const was = version(), executable = managerFor(command[0], path, platform), checked = new Date(now).toISOString();
+  // Homebrew's index must be refreshed to see a new release; runInstall turns its auto-update off.
+  const done = executable ? options.run(executable, command.slice(1), {HOMEBREW_NO_AUTO_UPDATE: ''}) : {ok: false, out: `${command[0]} bulunamadı`};
+  const is = version();
+  if (was && is && was !== is) return {program, state: 'upgraded', command: commandText(command), checked, version: is, from: was};
+  // winget exits non-zero when no newer version exists, so a failure is only recorded here.
+  return {program, state: 'present', checked, version: is ?? was, ...(done.ok ? {} : {command: commandText(command), error: 'güncelleme denetimi: ' + (done.out.slice(-300) || 'çıktı yok')})};
+}
+
 // Doctor's line: the programs a hook calls that this device lacks, each with the command that installs it.
 export function hookToolsCheck(states: ToolState[]): {status: 'ok' | 'fail'; detail: string} {
   const missing = states.filter(entry => entry.state === 'failed' || entry.state === 'unknown');
@@ -139,5 +166,6 @@ export function hookToolsCheck(states: ToolState[]): {status: 'ok' | 'fail'; det
 // Doctor's scan: finds the missing hook programs and installs them in the same run, a recent failure retried too.
 export function scanHookTools(root: string, claudeDir: string, run: Run, path?: string) {
   const states = ensureHookTools(root, claudeDir, {run, install: true, force: true, path});
-  return {...hookToolsCheck(states), installed: states.filter(entry => entry.state === 'installed').map(entry => entry.program)};
+  return {...hookToolsCheck(states), installed: states.filter(entry => entry.state === 'installed').map(entry => entry.program),
+    upgraded: states.filter(entry => entry.state === 'upgraded').map(entry => `${entry.program} ${entry.from} → ${entry.version}`)};
 }

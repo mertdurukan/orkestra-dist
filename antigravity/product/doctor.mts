@@ -289,6 +289,7 @@ export function doctor(root: string, options: Options = {}) {
   const installer: Run = options.run ?? (options.home !== undefined ? () => ({ok: false, out: ''}) : runInstall);
   const hookTools = scanHookTools(root, claudeDir, installer, env.PATH ?? env.Path);
   for (const program of hookTools.installed) repaired.push('hook programı kuruldu: ' + program);
+  for (const program of hookTools.upgraded) repaired.push('hook programı güncellendi: ' + program);
   add('hook programları', hookTools.status, hookTools.installed.length && hookTools.status === 'ok' ? 'kuruldu: ' + hookTools.installed.join(', ') + '; ' + hookTools.detail : hookTools.detail);
   // ADR-0505: handoffs written on another machine, waiting here; `/devam` in a new chat of the folder takes one.
   const waitingHere = waitingHandoffs(root, {now: options.now, home, foreign: true});
