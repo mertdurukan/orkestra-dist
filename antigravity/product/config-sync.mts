@@ -94,15 +94,28 @@ export function saveRules(root: string, slug: string, text: string) {
 
 // ---- sync repository ----------------------------------------------------------------------------
 type Run = {ok: boolean; out: string; err: string};
-function git(dir: string, args: string[], timeout = 120_000): Run {
+function git(dir: string, args: string[], timeout = 120_000, env: Record<string, string> = {}): Run {
   const result = spawnSync('git', args, {cwd: dir, encoding: 'utf8', windowsHide: true, timeout,
-    env: {...process.env, GIT_TERMINAL_PROMPT: '0'}});
+    env: {...process.env, GIT_TERMINAL_PROMPT: '0', ...env}});
   return {ok: result.status === 0, out: (result.stdout ?? '').trim(), err: (result.stderr ?? result.error?.message ?? '').trim()};
 }
-function must(dir: string, args: string[], what: string) {
-  const run = git(dir, args);
+function must(dir: string, args: string[], what: string, env: Record<string, string> = {}) {
+  const run = git(dir, args, 120_000, env);
   if (!run.ok) throw new Error(`${what}: ${run.err.split('\n').filter(Boolean).at(-1) ?? 'git hatası'}`);
   return run.out;
+}
+// ADR-0527: git fetches and pushes a github.com repository with its owner's gh token, whichever gh account is
+// active (a work account may be). Passed in the environment, never in arguments or .git/config. No token: git's own sign-in.
+const ghToken = (owner: string) => {
+  const result = spawnSync('gh', ['auth', 'token', '--hostname', 'github.com', '--user', owner], {encoding: 'utf8', windowsHide: true, timeout: 30_000});
+  return result.status === 0 ? (result.stdout ?? '').trim() || undefined : undefined;
+};
+export function ownerAuth(url: string, token: (owner: string) => string | undefined = ghToken): Record<string, string> {
+  const owner = /^https:\/\/github\.com\//i.test(url.trim()) ? slugOf(url)?.split('/')[0] : undefined;
+  const value = owner ? token(owner) : undefined;
+  if (!value) return {};
+  return {GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.https://github.com/.extraheader',
+    GIT_CONFIG_VALUE_0: 'AUTHORIZATION: basic ' + Buffer.from('x-access-token:' + value).toString('base64')};
 }
 const configDir = (root: string) => join(root, 'config');
 const connected = (root: string) => existsSync(join(configDir(root), '.git'));
@@ -154,7 +167,7 @@ export function connect(root: string, url: string, now = Date.now()) {
     must(dir, ['config', 'core.autocrlf', 'false'], 'git config');
     if (!existsSync(join(dir, '.gitignore'))) writeFileSync(join(dir, '.gitignore'), IGNORE);
     must(dir, ['remote', 'add', 'origin', address], 'remote');
-    must(dir, ['fetch', '-q', 'origin'], 'depoya ulaşılamadı');
+    must(dir, ['fetch', '-q', 'origin'], 'depoya ulaşılamadı', ownerAuth(address));
     const backup: string[] = [];
     if (remoteHas(dir)) {
       const stamp = new Date(now).toISOString().replace(/[:.]/g, '-');
@@ -184,7 +197,8 @@ export function sync(root: string, now = Date.now()) {
   const dir = configDir(root);
   if (!connected(root)) throw new Error('eşitleme deposu bağlı değil');
   const committed = commitAll(dir, `Orkestra ayarları ${new Date(now).toISOString().slice(0, 16).replace('T', ' ')}`);
-  must(dir, ['fetch', '-q', 'origin'], 'depoya ulaşılamadı');
+  const auth = ownerAuth(git(dir, ['remote', 'get-url', 'origin']).out);
+  must(dir, ['fetch', '-q', 'origin'], 'depoya ulaşılamadı', auth);
   let pulled = 0;
   if (remoteHas(dir)) {
     pulled = Number(git(dir, ['rev-list', '--count', `HEAD..origin/${BRANCH}`]).out || 0);
@@ -196,6 +210,6 @@ export function sync(root: string, now = Date.now()) {
   }
   const ahead = remoteHas(dir) ? Number(git(dir, ['rev-list', '--count', `origin/${BRANCH}..HEAD`]).out || 0)
     : Number(git(dir, ['rev-list', '--count', 'HEAD']).out || 0);
-  if (ahead) must(dir, ['push', '-q', '-u', 'origin', `HEAD:${BRANCH}`], 'push');
+  if (ahead) must(dir, ['push', '-q', '-u', 'origin', `HEAD:${BRANCH}`], 'push', auth);
   return {committed, pulled, pushed: ahead};
 }

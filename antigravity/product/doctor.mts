@@ -280,7 +280,9 @@ export function doctor(root: string, options: Options = {}) {
     const owner = signedIn ? slugOf(synced.url ?? '')?.split('/')[0] : undefined, accounts = owner ? githubAccounts(run) : null;
     if (owner && accounts?.active) {
       const others = accountRepositories(run, accounts).filter(login => login.toLowerCase() !== owner);
-      const problems = [...(accounts.active.toLowerCase() !== owner ? [`depo ${owner} hesabında ama gh'de etkin hesap ${accounts.active}; push başarısız olur: gh auth switch -u ${owner}`] : []),
+      // ADR-0527: sync uses the owner's own token, so another active account matters only when the owner is not signed in.
+      const ownerSignedIn = accounts.logins.some(login => login.toLowerCase() === owner);
+      const problems = [...(!ownerSignedIn ? [`depo ${owner} hesabında ama gh'de bu hesap girişli değil; eşitleme ulaşamaz: gh auth login --web (${owner} ile), ardından etkin hesabı geri al: gh auth switch -u ${accounts.active}`] : []),
         ...others.map(login => `${login}/${REPOSITORY} de var; cihazlar iki ayrı depoyla eşitleniyor olabilir, öbür cihazlarda: orkestra setup --from ${synced.url}`)];
       add('github hesabı', problems.length ? 'warn' : 'ok', problems.length ? problems.join('; ') : `${accounts.active}; eşitleme deposu bu hesapta`);
     }
