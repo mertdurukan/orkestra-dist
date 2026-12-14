@@ -41,7 +41,8 @@ export type DelegateState = {
   // The last conversation per workspace, for `--continue`.
   threads: Record<string, Partial<Record<Provider, {id: string; at: string}>>>;
   // Runs in flight: their cost is held from the window until they end (ADR-0486).
-  running: Record<string, {provider: Provider; level: Level; at: string}>;
+  // pid and workdir (ADR-0522): `delegate status` tells a live run from a dead one by them.
+  running: Record<string, {provider: Provider; level: Level; at: string; pid?: number; workdir?: string}>;
 };
 
 // What one run of a level takes from a window, in percent (ADR-0486): the largest single GPT run per level
@@ -63,6 +64,11 @@ export const RETRY_MS = 60 * 60_000;
 // `--continue` takes up a conversation at most this old; older ones start fresh.
 export const THREAD_MS = 60 * 60_000;
 export const ANSWER_CHARS = 6000, TIMEOUT_MS = 30 * 60_000;
+// One attempt's limit per level (ADR-0522): about twice the longest successful run of the level in
+// log.ndjson to 14.12.2026 (simple 45 s, standard 225 s, moderate 579 s, complex 1172 s); TIMEOUT_MS is the largest.
+export const LEVEL_TIMEOUT_MS: Record<Level, number> = {simple: 10 * 60_000, standard: 10 * 60_000, moderate: 20 * 60_000,
+  complex: TIMEOUT_MS, 'very-complex': TIMEOUT_MS, critical: TIMEOUT_MS};
+const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; } };
 
 export const stateFile = (root: string) => join(root, 'state', 'delegate.json');
 export const logFile = (root: string) => join(root, 'state', 'delegate', 'log.ndjson');
@@ -260,7 +266,9 @@ export function settle(state: DelegateState, now = Date.now()) {
     if (full && !state.paused[provider]) state.paused[provider] = {until: full, reason: 'quota window full'};
   }
   // A run that never said it ended (its process died) holds nothing past the run timeout.
-  for (const [id, run] of Object.entries(state.running ?? {})) if (now - Date.parse(run.at) >= TIMEOUT_MS) delete state.running[id];
+  // A run whose process is gone (stopped by hand, ADR-0522) holds nothing from then on.
+  for (const [id, run] of Object.entries(state.running ?? {}))
+    if (now - Date.parse(run.at) >= TIMEOUT_MS || (run.pid && !alive(run.pid))) delete state.running[id];
 }
 // The reset time of a window at FULL, or null.
 export function spent(limits: Limits | undefined, now = Date.now()): string | null {
@@ -468,11 +476,13 @@ export async function runDelegate(root: string, cwd: string, options: RunOptions
       // The quota left after the runs in flight must hold this level (ADR-0486); else the next provider, then Claude.
       const short = shortfall(readState(root), provider, level, now());
       if (short) { tried.push({provider, reason: short}); continue; }
-      changeState(root, s => { s.running[id] = {provider, level, at: new Date(now()).toISOString()}; });
+      changeState(root, s => { s.running[id] = {provider, level, at: new Date(now()).toISOString(), pid: process.pid, workdir}; });
+      // A run stopped by hand leaves this `start` without its `run` (ADR-0522).
+      log(root, {event: 'start', id, provider, level, pid: process.pid, workdir}, now());
       ran = true;
       const known = options.continue ? state.threads[workspace]?.[provider] : undefined;
       const thread = named ? (named[1] === provider ? named[2] : null) : known && now() - Date.parse(known.at) < THREAD_MS ? known.id : null;
-      const result = await call(provider, level, prompt, workdir, readOnly, thread, options.timeout ?? TIMEOUT_MS);
+      const result = await call(provider, level, prompt, workdir, readOnly, thread, options.timeout ?? LEVEL_TIMEOUT_MS[level]);
       const model = provider === 'gpt' ? TIERS[level].gpt.model + ' ' + TIERS[level].gpt.effort : TIERS[level][provider].model;
       // `session`: the Claude Code chat that ran it, whose status band sums the run's tokens.
       log(root, {event: 'run', id, provider, model, level, ok: result.ok, seconds: result.seconds, usage: result.usage, thread: result.thread, continued: !!thread,
@@ -516,7 +526,7 @@ async function finish(root: string, workspace: string, workdir: string, iso: Iso
     check = await runCheck(options.check, workdir);
     if (!check.ok && result.thread) {
       const again = await call(provider, level, 'The orchestrator ran `' + options.check + '` and it failed:\n' + check.tail
-        + '\nFix the cause in the workspace, then end with at most 5 short lines as before.', workdir, false, result.thread, options.timeout ?? TIMEOUT_MS);
+        + '\nFix the cause in the workspace, then end with at most 5 short lines as before.', workdir, false, result.thread, options.timeout ?? LEVEL_TIMEOUT_MS[level]);
       log(root, {event: 'repair', id, provider, ok: again.ok, seconds: again.seconds, usage: again.usage}, now());
       if (again.ok) { result = {...again, thread: again.thread ?? result.thread}; seconds += again.seconds; repaired = true; check = await runCheck(options.check, workdir); }
     }
@@ -533,7 +543,7 @@ async function finish(root: string, workspace: string, workdir: string, iso: Iso
     else {
       const ask = 'Review this change, made for the task below. Reply `OK` if you find no defect; else list at most 5 defects, one line each: `file:line: problem`. No praise, no style remarks.\n## Task\n'
         + options.task + '\n## Diff\n' + clip(diff.patch, REVIEW_DIFF_CHARS);
-      const read = await call(other, level, ask, workdir, true, null, options.timeout ?? TIMEOUT_MS);
+      const read = await call(other, level, ask, workdir, true, null, options.timeout ?? LEVEL_TIMEOUT_MS[level]);
       log(root, {event: 'review', id, provider: other, ok: read.ok, seconds: read.seconds, usage: read.usage}, now());
       const findings = read.answer.split('\n').map(line => line.trim()).filter(line => line && !/^`?OK`?\.?$/i.test(line)).slice(0, 5).map(line => line.slice(0, 240));
       review = read.ok ? {by: LABEL[other], findings} : {skipped: LABEL[other] + ' failed'};
@@ -642,6 +652,21 @@ function view(state: DelegateState, now: number) {
     active: !!state.on[provider] && !state.paused[provider],
   })).map(row => ({...row, ...(row.limits ? {age_minutes: Math.round((now - Date.parse(row.limits.at)) / 60000)} : {})}));
 }
+// Runs in flight with their age and, for a writing run in its own worktree, minutes since its last file
+// change (ADR-0522); an empty answer alone does not tell a working run from a stuck one.
+export function runningView(root: string, state: DelegateState, now: number) {
+  const minutes = (ms: number) => Math.round((now - ms) / 6000) / 10;
+  return Object.entries(state.running).map(([id, run]) => {
+    let lastWrite: number | null = null;
+    if (run.workdir && resolve(run.workdir).startsWith(resolve(worksDir(root)))) {
+      const changed = spawnSync('git', ['-C', run.workdir, 'ls-files', '-m', '-o', '--exclude-standard', '-z'], {encoding: 'utf8', windowsHide: true, timeout: 10_000});
+      for (const file of (changed.stdout ?? '').split('\0').filter(Boolean))
+        try { lastWrite = Math.max(lastWrite ?? 0, statSync(join(run.workdir, file)).mtimeMs); } catch { /* removed meanwhile */ }
+    }
+    return {id, provider: run.provider, level: run.level, minutes: minutes(Date.parse(run.at)), pid: run.pid ?? null,
+      last_write_minutes: lastWrite === null ? null : minutes(lastWrite)};
+  });
+}
 
 export const USAGE = 'delegate status [--refresh] | delegate on|off [gpt|gemini|cursor] | delegate run --level LEVEL --task TEXT [--check COMMAND] [--paths A,B] [--allow PATH] [--review | --no-review] [--provider gpt|gemini|cursor] [--continue | --thread gpt:ID|gemini:ID|cursor:ID] [--read-only] | delegate apply RUN_ID | delegate report [--days N]';
 export async function delegateCommand(root: string, cwd: string, action: string | undefined, target: string | undefined, options: Omit<RunOptions, 'level' | 'task'> & {level?: string; task?: string; refresh?: boolean; days?: number}) {
@@ -658,7 +683,7 @@ export async function delegateCommand(root: string, cwd: string, action: string 
   if (action === 'status') {
     if (target && !PROVIDERS.includes(target as Provider)) throw new Error('delegate status [' + PROVIDERS.join('|') + '] [--refresh]');
     const state = options.refresh ? refresh(root, now, target ? [target as Provider] : undefined) : changeState(root, s => settle(s, now));
-    return {providers: view(state, now), fallback: 'claude', log: logFile(root)};
+    return {providers: view(state, now), running: runningView(root, state, now), fallback: 'claude', log: logFile(root)};
   }
   if (action === 'on' || action === 'off') {
     if (target && !PROVIDERS.includes(target as Provider)) throw new Error('delegate on|off [' + PROVIDERS.join('|') + ']');
