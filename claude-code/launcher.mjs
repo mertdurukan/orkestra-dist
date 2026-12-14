@@ -14,8 +14,8 @@ const taskCommands = new Set([
   "close", "archive", "handoff", "pause", "cancel", "resume", "replan",
   "approve", "summary", "metrics",
 ]);
-const settingsCommands = new Set(["settings-path", "init", "settings-export", "settings-import", "settings-set", "settings-location", "settings-ui", "doctor"]);
-const usage = "node launcher.mjs --surface <cli|ide> <help|probe|inspect-capture|settings|transfer|init|doctor|settings-export|settings-import|settings-set|task>";
+const settingsCommands = new Set(["settings-path", "init", "settings-export", "settings-import", "settings-set", "settings-location", "settings-ui", "doctor", "tools", "usage"]);
+const usage = "node launcher.mjs --surface <cli|ide> <help|probe|inspect-capture|settings|transfer|init|doctor|settings-export|settings-import|settings-set|tools|usage|task>";
 
 function printGuide(names) {
   for (const name of names) {
