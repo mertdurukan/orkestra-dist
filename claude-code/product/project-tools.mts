@@ -2,8 +2,9 @@
 // `state/project-tools.json` (`projects`), not in the profile: an older installed Orkestra fails closed on a
 // profile key it does not know and refused every tool call (14.12.2026); every other known server is denied (`mcp__<id>` in `.claude/settings.local.json`) in each
 // folder where the project's chats start and in their existing worktrees, and `.worktreeinclude` copies the
-// file into new worktrees. A denied server's tool names and instructions leave the prompt (measured
-// 14.12.2026 in C:\Mert\RNV\repos: 349 tool names without the deny, 75 with it).
+// file into new worktrees. A denied server's tool names leave the prompt (measured 14.12.2026 in
+// C:\Mert\RNV\repos: 349 tool names without the deny, 75 with it); its instructions leave only when
+// `disabledMcpServers` stops it (below).
 // Known servers: the tool names offered in the newest transcripts on this computer, the MCP servers of
 // `~/.claude.json`, and the set kept in `state/project-tools.json` (a server denied everywhere no longer shows
 // up in transcripts). A claude.ai connector has two names, the desktop app's UUID and the terminal's
@@ -12,7 +13,8 @@
 // not managed; `tools sync` seeds the list from the servers its last 30 chats called.
 import {closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync} from 'node:fs';
 import {homedir} from 'node:os';
-import {join} from 'node:path';
+import {basename, dirname, join} from 'node:path';
+import {spawnSync} from 'node:child_process';
 import {atomicWrite, SETTINGS, INCLUDE} from './lean.mts';
 import {census, PROTECTED, projectSlug, projectsDir, RECENT} from './connectors.mts';
 import {contains, findProject, parse} from './policy.mts';
@@ -50,7 +52,11 @@ export function offered(files: string[], bytes = 1 << 20): Known {
       else if (line.includes('"api-request-shape"')) servers.push(...(JSON.parse(line).shape?.tools ?? []).map((tool: any) => server(String(tool?.name))));
       else if (line.includes('"mcp_instructions_delta"')) for (const block of JSON.parse(line).attachment?.addedBlocks ?? []) {
         const named = /^## (\S+)\nThis connector is named "([^"]+)"/.exec(String(block));
+        // The terminal heads a block with the server's own name: `## claude.ai Gmail`, `## rea`.
+        const title = /^## ([^\n]+)\n/.exec(String(block))?.[1];
         if (named) aliases[named[1]] = 'claude_ai_' + named[2].replace(/ /g, '_');
+        else if (title?.startsWith('claude.ai ')) servers.push('claude_ai_' + title.slice(10).replace(/ /g, '_'));
+        else if (title && NAME.test(title) && !title.includes(':')) servers.push(title);
       }
     } catch {}
   }
@@ -94,6 +100,44 @@ export function pluginPlan(current: Record<string, unknown>, enabled: string[], 
     if (!servers.length) continue;
     if (servers.some(id => allowedBy(list, id, known.aliases))) { if (next[plugin] === false) delete next[plugin]; }
     else next[plugin] = false;
+  }
+  return next;
+}
+// A deny takes a server's tools out but Claude Code still starts it and sends its instructions (measured
+// 14.12.2026 in C:\Mert\RNV\repos: rea and Claude Docs, 9,100 characters). `disabledMcpServers` of the
+// folder's entry in `~/.claude.json` stops it; Claude Code keys the entry by the main checkout's git root,
+// which the repository's worktrees share (measured: a worktree with no entry took the checkout's).
+// shortcut: a connector alias reads `_` back as a space; a connector whose name has `_` stays on, keep its title then.
+const label = (id: string) => id.startsWith('claude_ai_') ? 'claude.ai ' + id.slice(10).replace(/_/g, ' ') : id;
+export function disablePlan(current: string[], known: Known, list: string[]) {
+  const all = unique([...known.servers, ...Object.values(known.aliases)]).filter(id => !id.startsWith('plugin_'));
+  const managed = new Set(all.map(label));
+  return unique([...current.filter(name => !managed.has(name)), ...all.filter(id => !allowedBy(list, id, known.aliases)).map(label)]);
+}
+const claudeDir = () => process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
+const claudeJson = () => join(process.env.CLAUDE_CONFIG_DIR || homedir(), '.claude.json');
+export function configKey(folder: string) {
+  const git = (arg: string) => {
+    const run = spawnSync('git', ['-C', folder, 'rev-parse', '--path-format=absolute', arg], {encoding: 'utf8', windowsHide: true, timeout: 5000});
+    return run.status === 0 ? run.stdout.trim() : '';
+  };
+  const common = git('--git-common-dir');
+  return (common && basename(common) === '.git' ? dirname(common) : git('--show-toplevel') || folder).replace(/\\/g, '/');
+}
+// User skills (`<claudeDir>/skills/*/SKILL.md`) whose description names a left-out server are "off"
+// (REA's `reverse-engineer-anything`, 537 listing characters); one naming only allowed servers comes back.
+export function skillPlan(current: Record<string, unknown>, known: Known, list: string[]) {
+  const next = {...current};
+  let names: string[] = [];
+  try { names = readdirSync(join(claudeDir(), 'skills')); } catch {}
+  const servers = unique([...known.servers, ...Object.values(known.aliases)]).filter(id => !id.startsWith('plugin_') && !APP.test(id) && !PROTECTED.test(id));
+  for (const name of names) {
+    let text = '';
+    try { text = /^description:(.*)$/m.exec(readFileSync(join(claudeDir(), 'skills', name, 'SKILL.md'), 'utf8'))?.[1] ?? ''; } catch {}
+    const hits = servers.filter(id => new RegExp('\\b' + label(id).replace(/^claude\.ai /, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'i').test(text));
+    if (!hits.length) continue;
+    if (hits.some(id => !allowedBy(list, id, known.aliases))) next[name] = 'off';
+    else if (next[name] === 'off') delete next[name];
   }
   return next;
 }
@@ -162,17 +206,33 @@ export function syncProject(root: string, project: string, workspace: string, op
     const next = denyPlan(deny, known, list);
     const current = settings.enabledPlugins && typeof settings.enabledPlugins === 'object' ? settings.enabledPlugins : {};
     const plugins = pluginPlan(current, enabled, known, list);
-    const changed = JSON.stringify(next) !== JSON.stringify(deny) || JSON.stringify(plugins) !== JSON.stringify(current);
+    const overrides = settings.skillOverrides && typeof settings.skillOverrides === 'object' ? settings.skillOverrides : {};
+    const skills = skillPlan(overrides, known, list);
+    const changed = JSON.stringify(next) !== JSON.stringify(deny) || JSON.stringify(plugins) !== JSON.stringify(current)
+      || JSON.stringify(skills) !== JSON.stringify(overrides);
     if (options.apply && changed) {
-      const {enabledPlugins: _, ...rest} = settings;
+      const {enabledPlugins: _, skillOverrides: __, ...rest} = settings;
       atomicWrite(file, JSON.stringify({...rest, permissions: {...settings.permissions, deny: next},
-        ...(Object.keys(plugins).length ? {enabledPlugins: plugins} : {})}, null, 2) + '\n');
+        ...(Object.keys(plugins).length ? {enabledPlugins: plugins} : {}),
+        ...(Object.keys(skills).length ? {skillOverrides: skills} : {})}, null, 2) + '\n');
       const lines = existsSync(include) ? readFileSync(include, 'utf8').split(/\r?\n/) : [];
       if (!lines.includes(SETTINGS)) atomicWrite(include, [...lines.filter(Boolean), SETTINGS].join('\n') + '\n');
     }
     return {folder, changed, plugins_off: Object.keys(plugins).filter(id => plugins[id] === false), denied: next.filter(rule => rule.startsWith('mcp__') && !rule.slice(5).includes('__')).length};
   });
-  return {project, managed: true, allowed: list, folders};
+  // A git root outside the workspace (C:\Mert holds several projects and other chats) is left alone.
+  const keys = unique(sessionFolders(workspace, options.projects).map(configKey)).filter(key => contains(workspace, key));
+  const config = existsSync(claudeJson()) ? JSON.parse(readFileSync(claudeJson(), 'utf8')) : {};
+  let stopped = false;
+  for (const key of keys) {
+    const entry = config.projects?.[key] ?? {}, current: string[] = Array.isArray(entry.disabledMcpServers) ? entry.disabledMcpServers : [];
+    const want = disablePlan(current, known, list);
+    if (JSON.stringify(want) === JSON.stringify(current) || (!want.length && !config.projects?.[key])) continue;
+    config.projects = {...config.projects, [key]: {...entry, disabledMcpServers: want}};
+    stopped = true;
+  }
+  if (options.apply && stopped) atomicWrite(claudeJson(), JSON.stringify(config, null, 2));
+  return {project, managed: true, allowed: list, folders, stopped: keys};
 }
 
 // PreToolUse: the server of an `mcp__` call that the project's list leaves out, or null.
