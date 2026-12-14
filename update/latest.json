@@ -1,7 +1,7 @@
 {
   "format": 1,
   "stamp": "c6c9676dbd69",
-  "published": "2026-12-14T09:49:56Z",
+  "published": "2026-12-14T10:04:51Z",
   "product": {
     "agent-inputs.mts": "51384f77d88703522ea71f850b831d1f4f3883090ffc45075de2995f9a0f7223",
     "awaited.mts": "34eede60652e90cc8637548531e89cc3d49e5d7f9f0102f7731e8d5288013c37",
@@ -140,7 +140,7 @@
   },
   "packages": {
     "claude-code": {
-      ".claude-plugin/marketplace.json": "094ebfee91c3c855b232af59ea78823151fe3ca46ad2b724d7692e43844e3709",
+      ".claude-plugin/marketplace.json": "0c0c29788e7f21017701d592bf4dd84cf47eaba138a581502d553b8d9579eb13",
       ".claude-plugin/plugin.json": "429f276767529f7ac64312727463713c2a54f30c662c1234982163a7f63b1ca3",
       "commands/araclar.md": "c412ba5ccd61c1233c8b3c7adb49389fd22eafe41b4e838b8e35443e5ccd2500",
       "commands/architect-review.md": "2cf4d722443797d0c2dc8da0f58e322f91d34ee65aefa9fea4ccb37fb1589ea9",
@@ -172,10 +172,10 @@
       "launcher.mjs": "1f777256f95f297ed6220970894cf8b60625bde2c2f3f430a0e8c2ccb84f5727",
       "launcher.py": "0881aba70741f8a9211306362b99e5a9bb1007fdc81ee2c11d8bf1f63fce3c9b",
       "LICENSE": "c0efa1a90538210e7c6036221b9dc4b2d1db710101f6ffc58dbfefe7b601c57a",
-      "mods/orkestra-devir/.claude-plugin/plugin.json": "75f78e7ab7ddfb935721fde7f9e90edb9816b5b45b888ca14a6dacab800eb0e7",
-      "mods/orkestra-devir/band.test.ts": "73b0a024e4a927b2a9b181e21c853310f2e980c1771e1baf5d0c3ddb5373e1c8",
+      "mods/orkestra-devir/.claude-plugin/plugin.json": "2820fadab3e7b35dd4cda270ac5f088863c7db1a7327fc0db7545eb0c386a575",
+      "mods/orkestra-devir/band.test.ts": "181020c344d10a74320cf466d63945e379b66085aea917631571794bf17e9ccc",
       "mods/orkestra-devir/hooks/hooks.json": "c835c92d8e1159d20a40ca78ad654da7433942c3694ffeda0b376b0c4dfd52cf",
-      "mods/orkestra-devir/hooks/register.ts": "8be19e823e4c2c36565f7103f9fefc2cb63803574d04c63f3a2fffa9f2233a87",
+      "mods/orkestra-devir/hooks/register.ts": "b199b7510bec90036e0584db7803b05373e2c87b1a87a4d1d45599f593c88201",
       "mods/orkestra-devir/types/index.d.ts": "16c0ac197490c5c1c73dd9c983812fc93ce37229fa3dd2b09a88fd93209f2da6",
       "probe.mjs": "88574ea7bd11a8f4e3b1dfef3be55ae657380fb0e8b1b9a0e39f88b179dac1f3",
       "README.md": "47e0a640c7c766eaabafc14dd7e1f01ec21e3b5387c575af14ccfbb3cdbe59c8",
@@ -253,7 +253,7 @@
       "skills/work-report/SKILL.md": "dd71bfec2ab83f9ad89ea7f0aa7bc87b38d99118a570e9a529144bd9dc68bbaf"
     }
   },
-  "commit": "42e7aa6880d01faa5453f0063f997c183a81f51f",
+  "commit": "15662642d8e398c8029ca0fd04f546e7fe279921",
   "source": "claude-code",
-  "signature": "VTZN5yBrabMA2g9zQM6etUmrXim2JKnjSMR8xA5R9K8imsh1fun+/avj4pcquBp9Tnk84hQysIdc6l9roV77BQ=="
+  "signature": "ZcfvrsEYI/z4GEsVRX3XevhYYjOBhYoJmpO6xSgfFiudhEY1Dd0peeVmq6P20Rtul8vjo4HmqXRXol73QviOBg=="
 }
