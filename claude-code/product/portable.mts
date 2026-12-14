@@ -13,6 +13,7 @@ import yaml from './vendor/yaml/dist/index.js';
 import { mapped } from './memory.mts';
 import { commandFolder, ensureCommand } from './location.mts';
 import { handoffDirectories } from './travel.mts';
+import { fetchLive } from './live.mts';
 import { noteCeilingMeasurement } from './ceiling-measure.mts';
 import { ensureHookTools } from './hook-tools.mts';
 
@@ -27,7 +28,7 @@ const CLAUDE_DIRS = ['agents', 'rules', 'skills', 'scheduled-tasks'];
 const CLAUDE_SKIP = new Set(['skills/synced', 'skills/.trash']);
 // Secrets that stop a sync: only shapes a real secret has. The masking patterns (`redact`) also catch prose
 // such as "Basic credentials" or "secret: true" (a skill's reference, 12.12.2026), which must still travel.
-const SECRETS = [
+export const SECRETS = [
   /-----BEGIN [^-\r\n]*PRIVATE KEY-----/,
   /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|AKIA[A-Z0-9]{16}|xox[abpr]-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{30,})/,
   /\b[a-z][a-z0-9+.-]*:\/\/[^\s/@:]+:[^\s/@]+@/i,
@@ -153,8 +154,11 @@ export function syncAll(root: string, claudeDir: string, now = Date.now()) {
     const {exported, skipped} = mirrorOut(root, claudeDir, now);
     const result = sync(root, now);
     mirrorIn(root, claudeDir, exported);
+    // ADR-0535: the other machines' live records; their own ref, never a failed sync.
+    let live: string[] = [];
+    try { live = fetchLive(root); } catch (failure) { put(join(root, 'state', 'live', 'error.txt'), new Date(now).toISOString() + ' ' + (failure instanceof Error ? failure.message : String(failure)) + '\n'); }
     rmSync(error, {force: true});
-    return {...result, files: exported.size, skipped, hookTools: hookTools(root, claudeDir), workspaces: workspaces(root, claudeDir)};
+    return {...result, live, files: exported.size, skipped, hookTools: hookTools(root, claudeDir), workspaces: workspaces(root, claudeDir)};
   } catch (failure) {
     put(error, new Date(now).toISOString() + ' ' + (failure instanceof Error ? failure.message : String(failure)) + '\n');
     // ADR-0525: hook programs do not depend on the repository; an unreachable one must not leave them missing or old.

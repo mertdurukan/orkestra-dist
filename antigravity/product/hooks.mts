@@ -33,7 +33,8 @@ import {viewableCopy, viewableMentions} from './viewable.mts';
 import {describeEnvironments, needsEnvironments} from './environments.mts';
 import {projectRules} from './config-sync.mts';
 import {syncInBackground} from './portable.mts';
-import {CONTINUE, documentHere, findRecord, isLocal, markTaken, waitingHandoffs} from './travel.mts';
+import {CONTINUE, documentHere, findRecord, isLocal, markTaken, takenKey, waitingHandoffs} from './travel.mts';
+import {activeNote, fetchLive, type LiveInput, liveInBackground, snapshotNote} from './live.mts';
 import {MIN_STEMS, repositoryFile, repositoryOf, stems, topicConfig, topicKeys, TOUCH_MS, withTopics} from './topics.mts';
 import {cacheLifetime, noteUnpriced, profileFor, windowFor, writeUnits} from './models.mts';
 import {modelRefusal, syncClaudeSettings} from './model-guard.mts';
@@ -2213,8 +2214,10 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
     if (marker && marker === state.successorOf) return {block: true, reason: message(language(''), 'handoff_taken')};
     // ADR-0505: a first message `/devam` takes the newest handoff of this folder waiting here,
     // also one written on another machine and brought by the sync; the others waiting are named.
-    const waiting = !marker && !cleared && !state.context && !state.successorOf && CONTINUE.test(prompt)
-      ? waitingHandoffs(root, {platform, cwd: event.cwd, now}) : [];
+    const continuing = !marker && !cleared && !state.context && !state.successorOf && CONTINUE.test(prompt);
+    // ADR-0535: `/devam` reads the other machines' newest live records first (one fetch); offline, what is here.
+    if (continuing && env.ORKESTRA_LIVE !== 'off') try { fetchLive(root); } catch { /* offline: the records already here */ }
+    const waiting = continuing ? waitingHandoffs(root, {platform, cwd: event.cwd, now}) : [];
     const key = marker && marker !== sessionKey(event.session) ? marker : cleared?.key ?? waiting[0]?.key;
     if (key) {
       const record = readRecord(cleared?.key === key && cleared.directory ? [...directories, cleared.directory] : directories, key)
@@ -2222,15 +2225,17 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
       const document = record ? documentHere(root, {...record, key}) : null;
       if (record && document) {
         // A record from another machine is only written there; this machine notes the key it took.
-        if (!record.successor && isLocal(record)) { record.successor = sessionKey(event.session); writeRecord(record, key); }
-        markTaken(root, key);
+        if (!record.successor && isLocal(record) && !(record as {live?: boolean}).live) { record.successor = sessionKey(event.session); writeRecord(record, key); }
+        markTaken(root, takenKey({...record, key}));
         state.successorOf = key;
         state.successorDocument = document.path;
         const others = waiting.slice(1).map(other => `- Devir anahtarı: ${other.key} · ${other.name} · ${other.at.slice(0, 16).replace('T', ' ')}`);
         // ADR-0440: the answer the clear removed reaches the user through the successor's first reply;
         // a systemMessage notice is folded shut on the desktop (live 01.12.2026).
         const late = lateMessages(record, prompt);
-        return {context: document.text + (others.length ? '\n\n## Other handoffs waiting in this folder (tell the user; a new chat takes one by its key line)\n' + others.join('\n') : '')
+        // ADR-0535: a live record's chat may still run; its uncommitted work is a ref of the origin.
+        const notes = [activeNote(record as any, now), isLocal(record) ? '' : snapshotNote(record as any)].filter(Boolean);
+        return {context: document.text + (notes.length ? '\n\n## Live chat\n' + notes.join('\n') : '') + (others.length ? '\n\n## Other handoffs waiting in this folder (tell the user; a new chat takes one by its key line)\n' + others.join('\n') : '')
           + (late ? '\n\n' + late : ''), document: document.path, ...(late ? {late} : {})};
       }
     }
@@ -2880,7 +2885,9 @@ export type Options = {root?: string; env?: Bag; launch?: Launch; window?: numbe
   // ADR-0374: opens the successor of an interactive chat; the entry points pass the real one, tests a stub.
   open?: Open;
   // ADR-0488: starts the turn-end branch sweep; by default a detached process, so the hook never waits on git.
-  sweep?: (root: string, tree: string, target: string) => void};
+  sweep?: (root: string, tree: string, target: string) => void;
+  // ADR-0535: writes and sends the live record at a turn end; by default a detached process.
+  live?: (root: string, input: LiveInput, env: Bag) => void};
 export function handle(platform: string, eventName: string, raw: Bag, options: Options = {}): Outcome {
   return dialect(raw.tool_name, () => handleCall(platform, eventName, raw, options));
 }
@@ -3069,6 +3076,13 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
     return {};
   }
   if (event.phase === 'stop') {
+    // ADR-0535: the chat's live record and work tree leave this machine at every turn end, in a detached process.
+    if (platform === 'claude-code' && !event.agent && !state.handoff && event.transcript && !headless(platform, state.entry)) {
+      const found = findProject(root, event.cwd, env);
+      (options.live ?? liveInBackground)(root, {platform, session: event.session, transcript: event.transcript, cwd: event.cwd,
+        workspace: found?.workspace ?? event.cwd, name: chatTitle(event, state), from: state.successorOf,
+        push: pushAllowedFor(root, event.cwd, env)('orkestra/live')}, env);
+    }
     const released = releaseLock(root, holder);
     if (released.length) state.watched = [...new Set([...(state.watched ?? []), ...released])].slice(-50);
     state.locked = undefined;

@@ -145,35 +145,40 @@ export function saveTree(tree: string, options: SaveOptions): SaveRecord | null 
 
   // Default branch or detached HEAD: snapshot via a temporary index without touching HEAD or working tree.
   if (!dirty) return finish('clean', false);
+  const created = snapshotCommit(tree, `Oturum sonu otomatik commit (${label})`);
+  if ('error' in created) return finish('failed', false, {error: created.error});
+  const snapBranch = `orkestra/oturum/${slug(label)}-${shortSession(session)}`;
+  const updated = git(tree, ['update-ref', `refs/heads/${snapBranch}`, created.sha]);
+  if (!updated.ok) return finish('failed', false, {error: updated.err || 'git update-ref'});
+  const head = created.sha.slice(0, 7);
+  if (!hasOrigin(tree)) return finish('snapshot', false, {branch: snapBranch, head});
+  if (!options.push?.(snapBranch)) return finish('snapshot', 'closed', {branch: snapBranch, head});
+  const pushed = git(tree, ['push', 'origin', `refs/heads/${snapBranch}:refs/heads/${snapBranch}`]);
+  return pushed.ok
+    ? finish('snapshot', true, {branch: snapBranch, head})
+    : finish('snapshot', false, {branch: snapBranch, head, error: pushed.err || 'git push'});
+}
+
+// A commit of the working tree as it stands (untracked files included, secret-looking new files left out) on
+// top of HEAD, made through a temporary index: HEAD, the index and the working tree stay untouched.
+export function snapshotCommit(tree: string, message: string): {sha: string} | {error: string} {
   const idx = git(tree, ['rev-parse', '--git-path', 'index']);
-  if (!idx.ok || !idx.out) return finish('failed', false, {error: idx.err || 'git rev-parse --git-path index'});
+  if (!idx.ok || !idx.out) return {error: idx.err || 'git rev-parse --git-path index'};
   const indexPath = resolve(tree, idx.out);
   const tmpIndex = join(tmpdir(), 'orkestra-session-index-' + randomBytes(6).toString('hex'));
   try {
     if (existsSync(indexPath)) copyFileSync(indexPath, tmpIndex);
     const env = {...process.env, GIT_INDEX_FILE: tmpIndex};
     const add = git(tree, ['add', '-A'], env);
-    if (!add.ok) return finish('failed', false, {error: add.err || 'git add'});
+    if (!add.ok) return {error: add.err || 'git add'};
     unstageSecrets(tree, env);
     const wrote = git(tree, ['write-tree'], env);
-    if (!wrote.ok || !wrote.out) return finish('failed', false, {error: wrote.err || 'git write-tree'});
+    if (!wrote.ok || !wrote.out) return {error: wrote.err || 'git write-tree'};
     const parent = git(tree, ['rev-parse', '--verify', 'HEAD']);
-    const commitArgs = ['commit-tree', wrote.out, ...(parent.ok && parent.out ? ['-p', parent.out] : []),
-      '-m', `Oturum sonu otomatik commit (${label})`];
-    const created = git(tree, commitArgs, env);
-    if (!created.ok || !created.out) return finish('failed', false, {error: created.err || 'git commit-tree'});
-    const snapBranch = `orkestra/oturum/${slug(label)}-${shortSession(session)}`;
-    const updated = git(tree, ['update-ref', `refs/heads/${snapBranch}`, created.out]);
-    if (!updated.ok) return finish('failed', false, {error: updated.err || 'git update-ref'});
-    const head = created.out.slice(0, 7);
-    if (!hasOrigin(tree)) return finish('snapshot', false, {branch: snapBranch, head});
-    if (!options.push?.(snapBranch)) return finish('snapshot', 'closed', {branch: snapBranch, head});
-    const pushed = git(tree, ['push', 'origin', `refs/heads/${snapBranch}:refs/heads/${snapBranch}`]);
-    return pushed.ok
-      ? finish('snapshot', true, {branch: snapBranch, head})
-      : finish('snapshot', false, {branch: snapBranch, head, error: pushed.err || 'git push'});
+    const created = git(tree, ['commit-tree', wrote.out, ...(parent.ok && parent.out ? ['-p', parent.out] : []), '-m', message], env);
+    return created.ok && created.out ? {sha: created.out} : {error: created.err || 'git commit-tree'};
   } catch (error) {
-    return finish('failed', false, {error: error instanceof Error ? error.message : String(error)});
+    return {error: error instanceof Error ? error.message : String(error)};
   } finally {
     rmSync(tmpIndex, {force: true});
   }

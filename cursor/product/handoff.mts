@@ -592,6 +592,14 @@ export function handoffDocument(input: {task: Bag | null; archive: string; trans
   ]);
 }
 
+// ADR-0535: the live record's document, rewritten at every turn end without a model call: the handoff document
+// with the state block of the handoff this chat took (this chat writes none) and the work state as it stands.
+export function liveDocument(input: {root: string; platform: string; transcript: string; workspace: string; tree: string; from?: string}) {
+  const previous = previousHandoff(input.root, [handoffDirectory(input.root, input.platform, null)], input.transcript, input.from);
+  return handoffDocument({task: null, archive: '-', transcript: input.transcript, workspace: input.workspace, tree: input.tree,
+    previous: previous.state, earlier: previous.requests, agents: previous.agents, work: workViews(input.root, [input.tree], null)});
+}
+
 // ---- records ---------------------------------------------------------------------------------
 export const sessionKey = (session: string) => createHash('sha256').update(session).digest('hex').slice(0, 16);
 export type HandoffRecord = {task: string; from_session: string; name: string; archive: string; document: string;
