@@ -8,6 +8,17 @@
     "google": "https://aistudio.google.com/docs/pricing ; https://aistudio.google.com/docs/caching",
     "cursor": "https://cursor.com/docs/models (third-party models bill at the provider's API list price; Cursor's own models list no cache write price)"
   },
+  "prices_note": "Claude API list prices, USD per million tokens (claude-api skill table, cached 2026-11-03). Only `orkestra usage` reads them; cache reads and writes cost the model's read and write multipliers times input. First match wins.",
+  "prices": [
+    {"id": "claude-fable-5.2, claude-mythos-5.2", "match": "^claude-(?:fable|mythos)-5-2(?!\\d)", "input": 8, "output": 40},
+    {"id": "claude-fable-5.1, claude-mythos-5.1, claude-fable-5", "match": "^claude-(?:fable|mythos)-5(?:-1)?(?!-?\\d)", "input": 10, "output": 50},
+    {"id": "claude-opus-5.5", "match": "^claude-opus-5-5(?!\\d)", "input": 4, "output": 20},
+    {"id": "claude-opus-5, claude-opus-4.6/4.7/4.8", "match": "^claude-(?:opus-5(?!-?\\d)|opus-4-[678](?!\\d)|4-[678]-opus)", "input": 5, "output": 25},
+    {"id": "claude-sonnet-5.5, claude-sonnet-5", "match": "^claude-sonnet-5(?:-5)?(?!-?\\d)", "input": 2, "output": 10},
+    {"id": "claude-sonnet-4.6", "match": "^claude-(?:sonnet-4-6(?!\\d)|4-6-sonnet)", "input": 3, "output": 15},
+    {"id": "claude-haiku-5.5 (above 100K input tokens: 0.50 / 2.50)", "match": "^claude-haiku-5-5(?!\\d)", "input": 0.1, "output": 0.5},
+    {"id": "claude-haiku-4.5", "match": "^claude-(?:haiku-4-5(?!\\d)|4-5-haiku)", "input": 1, "output": 5}
+  ],
   "models": [
     {"id": "claude-fable-5.1/5.2, claude-mythos-5.1/5.2", "match": "^claude-(?:fable|mythos)-5-[12](?!\\d)", "provider": "anthropic", "read": 0.025, "write": {"300": 1.25, "3600": 2}, "ttl": 300, "window": 1000000},
     {"id": "claude-fable-5, claude-mythos-5", "match": "^claude-(?:fable|mythos)-5(?!-\\d)", "provider": "anthropic", "read": 0.1, "write": {"300": 1.25, "3600": 2}, "ttl": 300, "window": 1000000},

@@ -27,12 +27,13 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { CATALOG_SQL, compareSchemas } from './environments.mts';
 import { unsavedCommand } from './session-save.mts';
 import { measure, measurementFile } from './ceiling-measure.mts';
+import { usage } from './usage.mts';
 
 // Record commands (attempt, diagnose, claim, renew, transfer) are gone: loops, locks, receipts,
 // usage and the actual model are recorded by the platform hooks; diagnosis is `summary --field teshis`.
 const commands = ['init', 'doctor', 'measure','settings-path', 'settings-export', 'settings-import', 'settings-set', 'settings-location', 'settings-ui', 'workspace', 'profile',
   'start', 'status', 'checkpoint', 'close', 'handoff', 'archive',
-  'pause', 'resume', 'cancel', 'replan', 'approve', 'summary', 'continuation', 'metrics', 'migrate', 'finding', 'gate-verdict', 'mcp', 'lean', 'connectors', 'env-check', 'credential', 'decision', 'sync', 'setup', 'work', 'delegate', 'tools', 'knowledge', 'unsaved'];
+  'pause', 'resume', 'cancel', 'replan', 'approve', 'summary', 'continuation', 'metrics', 'migrate', 'finding', 'gate-verdict', 'mcp', 'lean', 'connectors', 'env-check', 'credential', 'decision', 'sync', 'setup', 'work', 'delegate', 'tools', 'knowledge', 'unsaved', 'usage'];
 
 // One syntax line per command: `--help` returns them and a malformed call names its own line, so a
 // model never has to guess the form (25.11.2026: 42 of 58 launcher failures were guessed forms).
@@ -64,6 +65,7 @@ export const USAGE: Record<string, string> = {
   tools: 'tools [status] | tools on|off NAME... | tools default (aç|kapat|varsayılan) | tools project [PROJECT] | tools allow|disallow SERVER [--project P] | tools sync [--project P]',
   delegate: 'delegate status [gpt|gemini|cursor] [--refresh] | delegate on|off [gpt|gemini|cursor] | delegate run --level simple|standard|moderate|complex|very-complex|critical --task TEXT [--check COMMAND] [--paths A,B] [--allow PATH] [--review | --no-review] [--provider gpt|gemini|cursor] [--continue | --thread gpt:ID|gemini:ID|cursor:ID] [--read-only] | delegate apply RUN_ID | delegate report [--days N]',
   unsaved: 'unsaved [--json]',
+  usage: 'usage [--days N] [--session ID]',
 };
 export const HELP = {
   usage: 'node cli.mts --platform ID --project ID COMMAND ...; in a package: node launcher.mjs --surface cli task --project PROJECT [--model MODEL] COMMAND ...',
@@ -100,7 +102,7 @@ async function command(argv: string[], root: string) {
     level: { type: 'string' }, task: { type: 'string' }, provider: { type: 'string' }, continue: { type: 'boolean' }, thread: { type: 'string' }, 'read-only': { type: 'boolean' }, refresh: { type: 'boolean' },
     check: { type: 'string' }, paths: { type: 'string' }, allow: { type: 'string', multiple: true }, review: { type: 'boolean' }, 'no-review': { type: 'boolean' }, days: { type: 'string' },
     type: { type: 'string' }, tags: { type: 'string' }, line: { type: 'string' }, summary: { type: 'string' }, env: { type: 'string' },
-    depends: { type: 'string' }, source: { type: 'string', multiple: true }, db: { type: 'string' }, schema: { type: 'string' }, folder: { type: 'string' }, hops: { type: 'string' },
+    depends: { type: 'string' }, source: { type: 'string', multiple: true }, db: { type: 'string' }, schema: { type: 'string' }, folder: { type: 'string' }, hops: { type: 'string' }, session: { type: 'string' },
     json: { type: 'boolean' }, map: { type: 'string', multiple: true }, workspace: { type: 'string', multiple: true },
   } });
   const [command, subject, stage, ...extra] = positionals;
@@ -172,6 +174,12 @@ async function command(argv: string[], root: string) {
     const devices = existsSync(folder) ? readdirSync(folder).filter(name => name.endsWith('.json'))
       .map(name => { const r = JSON.parse(readFileSync(join(folder, name), 'utf8')); return {device: r.device, at: r.at, sessions: r.sessions, successors: r.successors, minimax: r.minimax, regret: r.regret}; }) : [];
     return {here: measure(claudeDirOf()), devices};
+  }
+  if (command === 'usage') {
+    // Tokens and estimated dollars from Claude Code transcripts (`/maliyet`); with --session, its diagnosis (`/teshis`).
+    const days = Number(values.days ?? 7);
+    if (subject || !(days > 0)) throw new Error('unknown command or excess arguments');
+    return usage(claudeDirOf(), {days, session: values.session});
   }
   if (command === 'sync' || command === 'setup') {
     // Moving between machines (ADR-0503): ledgers, Claude settings and policy through the sync repository.
