@@ -157,6 +157,8 @@ export function syncAll(root: string, claudeDir: string, now = Date.now()) {
     return {...result, files: exported.size, skipped, hookTools: hookTools(root, claudeDir)};
   } catch (failure) {
     put(error, new Date(now).toISOString() + ' ' + (failure instanceof Error ? failure.message : String(failure)) + '\n');
+    // ADR-0525: hook programs do not depend on the repository; an unreachable one must not leave them missing or old.
+    hookTools(root, claudeDir);
     throw failure;
   } finally { rmSync(lock, {force: true}); }
 }
