@@ -108,8 +108,8 @@ export function gate(patch: string, files: FileChange[], options: {paths?: strin
 
 const SECRET_NAME = /TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|SESSION_?KEY|AUTH/i;
 // Each CLI keeps its own sign-in variables; every other secret-named variable stays with the user.
-const OWN: Record<string, RegExp> = {gpt: /^(?:CODEX_|OPENAI_)/i, gemini: /^(?:GEMINI_|GOOGLE_|ANTIGRAVITY_|AGY_)/i, cursor: /^(?:CURSOR_|GROK_BUILD_)/i, check: /^$/};
-export function childEnv(who: 'gpt' | 'gemini' | 'cursor' | 'check', env: NodeJS.ProcessEnv = process.env) {
+const OWN: Record<string, RegExp> = {gpt: /^(?:CODEX_|OPENAI_)/i, gemini: /^(?:GEMINI_|GOOGLE_|ANTIGRAVITY_|AGY_)/i, cursor: /^(?:CURSOR_|GROK_BUILD_)/i, claude: /^(?:ANTHROPIC_|CLAUDE_)/i, check: /^$/};
+export function childEnv(who: 'gpt' | 'gemini' | 'cursor' | 'claude' | 'check', env: NodeJS.ProcessEnv = process.env) {
   const out: NodeJS.ProcessEnv = {};
   for (const [name, value] of Object.entries(env)) if (!SECRET_NAME.test(name) || OWN[who].test(name)) out[name] = value;
   // agy's own updater starts `agy --version` in a new console: a terminal window flashed on the screen

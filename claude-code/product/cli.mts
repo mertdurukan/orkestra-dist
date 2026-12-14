@@ -63,7 +63,7 @@ export const USAGE: Record<string, string> = {
   knowledge: 'knowledge scan [FOLDER] | knowledge add PATH --type decision|finding|document|script --tags A,B --line TEXT --summary TEXT [--env test|prod|none] [--depends R-N,K-N] [--source PATH ...] [--db NAME --schema FILE] | knowledge fresh [FOLDER] [--schema FILE] | knowledge find TOPIC[,TOPIC] [--folder FOLDER] [--hops N] | knowledge pairs',
   work: 'work show | work add result|open TEXT [--where PATH] | work done N [--topic FOLDER]',
   tools: 'tools [status] | tools on|off NAME... | tools default (aç|kapat|varsayılan) | tools project [PROJECT] | tools allow|disallow SERVER [--project P] | tools sync [--project P]',
-  delegate: 'delegate status [gpt|gemini|cursor] [--refresh] | delegate on|off [gpt|gemini|cursor] | delegate run --level simple|standard|moderate|complex|very-complex|critical --task TEXT [--check COMMAND] [--paths A,B] [--allow PATH] [--review | --no-review] [--provider gpt|gemini|cursor] [--continue | --thread gpt:ID|gemini:ID|cursor:ID] [--read-only] | delegate apply RUN_ID | delegate report [--days N]',
+  delegate: 'delegate status [gpt|gemini|cursor|claude] [--refresh] | delegate on|off [gpt|gemini|cursor|claude] | delegate order PROVIDER,PROVIDER,...|default | delegate model --level LEVEL --provider PROVIDER --model MODEL|default [--effort EFFORT] | delegate run --level simple|standard|moderate|complex|very-complex|critical --task TEXT [--check COMMAND] [--paths A,B] [--allow PATH] [--review | --no-review] [--provider gpt|gemini|cursor|claude] [--continue | --thread gpt:ID|gemini:ID|cursor:ID|claude:ID] [--read-only] | delegate apply RUN_ID | delegate report [--days N]',
   unsaved: 'unsaved [--json]',
   usage: 'usage [--days N] [--session ID]',
 };
@@ -99,7 +99,7 @@ async function command(argv: string[], root: string) {
     seq: { type: 'string' }, verdict: { type: 'string' }, shortcut: { type: 'boolean' },
     sql: { type: 'boolean' }, work: { type: 'string' }, reference: { type: 'string' },
     reason: { type: 'string' }, where: { type: 'string' }, supersedes: { type: 'string' }, topic: { type: 'string' }, user: { type: 'boolean' }, brief: { type: 'string' },
-    level: { type: 'string' }, task: { type: 'string' }, provider: { type: 'string' }, continue: { type: 'boolean' }, thread: { type: 'string' }, 'read-only': { type: 'boolean' }, refresh: { type: 'boolean' },
+    level: { type: 'string' }, task: { type: 'string' }, provider: { type: 'string' }, continue: { type: 'boolean' }, thread: { type: 'string' }, 'read-only': { type: 'boolean' }, refresh: { type: 'boolean' }, effort: { type: 'string' },
     check: { type: 'string' }, paths: { type: 'string' }, allow: { type: 'string', multiple: true }, review: { type: 'boolean' }, 'no-review': { type: 'boolean' }, days: { type: 'string' },
     type: { type: 'string' }, tags: { type: 'string' }, line: { type: 'string' }, summary: { type: 'string' }, env: { type: 'string' },
     depends: { type: 'string' }, source: { type: 'string', multiple: true }, db: { type: 'string' }, schema: { type: 'string' }, folder: { type: 'string' }, hops: { type: 'string' }, session: { type: 'string' },
@@ -222,11 +222,12 @@ async function command(argv: string[], root: string) {
     return toolsCommand(root, claudeDir, subject, [stage, ...extra].filter((name): name is string => !!name));
   }
   if (command === 'delegate') {
-    // External subagents (ADR-0474): GPT, Gemini and Cursor CLIs while their quota lasts, then Claude.
+    // External subagents (ADR-0474, ADR-0532): GPT, Gemini, Cursor and Claude Code CLIs in the user's order while their quota lasts, then Claude.
     return delegateCommand(root, process.cwd(), subject, stage, {level: values.level, task: values.task, provider: values.provider,
       continue: !!values.continue, thread: values.thread, readOnly: !!values['read-only'], refresh: !!values.refresh,
       check: values.check, paths: values.paths?.split(',').map(p => p.trim()).filter(Boolean), allow: values.allow,
-      review: values['no-review'] ? false : values.review ? true : undefined, days: values.days ? Number(values.days) : undefined});
+      review: values['no-review'] ? false : values.review ? true : undefined, days: values.days ? Number(values.days) : undefined,
+      model: values.model, effort: values.effort});
   }
   if (command === 'unsaved') {
     // Unsaved work across all work trees known to the write-locks DB (ADR-0487).

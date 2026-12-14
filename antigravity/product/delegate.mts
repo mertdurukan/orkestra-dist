@@ -1,8 +1,9 @@
 // External subagents (ADR-0474): the orchestrating chat hands a self-contained piece of work to the GPT
-// (Codex CLI), Gemini (Antigravity CLI) or Cursor (Cursor Agent CLI, ADR-0496) subscription while its quota lasts, and to a Claude subagent
-// when none is left. The work's level picks the model on every side (TIERS, the user's table of
+// (Codex CLI), Gemini (Antigravity CLI), Cursor (Cursor Agent CLI, ADR-0496) or Claude Code (`claude -p`, ADR-0532) subscription
+// while its quota lasts, and to a Claude subagent when none is left. The order and each level's model are the user's
+// (`delegate order`, `delegate model`, ADR-0532). The work's level picks the model on every side (TIERS, the user's table of
 // 05.12.2026). A provider whose quota runs out pauses itself until its window resets; the user's own
-// switch (`orkestra delegate on|off [gpt|gemini|cursor]`) is kept apart from that pause. Every attempt is
+// switch (`orkestra delegate on|off [gpt|gemini|cursor|claude]`) is kept apart from that pause. Every attempt is
 // written to `state/delegate/log.ndjson`.
 import {spawn, spawnSync} from 'node:child_process';
 import {closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, appendFileSync} from 'node:fs';
@@ -13,7 +14,7 @@ import {atomicWrite} from './lean.mts';
 import {noteResults, workView} from './work-state.mts';
 import {apply, childEnv, cleanup, collect, gate, isolate, keep, runCheck, type Check, type Isolation} from './delegate-isolate.mts';
 
-export const PROVIDERS = ['gpt', 'gemini', 'cursor'] as const;
+export const PROVIDERS = ['gpt', 'gemini', 'cursor', 'claude'] as const;
 export type Provider = typeof PROVIDERS[number];
 export const LEVELS = ['simple', 'standard', 'moderate', 'complex', 'very-complex', 'critical'] as const;
 export type Level = typeof LEVELS[number];
@@ -28,8 +29,8 @@ export const TIERS: Record<Level, Tier> = {
   'very-complex': {claude: {model: 'opus', effort: 'high'}, gpt: {model: 'gpt-6.2-sol', effort: 'high'}, gemini: {model: 'gemini-4-neon-high'}, cursor: {model: 'gemini-4-neon-high'}},
   critical: {claude: {model: 'opus', effort: 'max'}, gpt: {model: 'gpt-6.2-astra', effort: 'xhigh'}, gemini: {model: 'gemini-4-neon-xhigh'}, cursor: {model: 'gemini-4-neon-xhigh'}},
 };
-export const LABEL: Record<Provider, string> = {gpt: 'GPT', gemini: 'Gemini', cursor: 'Cursor'};
-export const CLI_NAME: Record<Provider, string> = {gpt: 'codex', gemini: 'agy', cursor: 'cursor-agent'};
+export const LABEL: Record<Provider, string> = {gpt: 'GPT', gemini: 'Gemini', cursor: 'Cursor', claude: 'Claude Code'};
+export const CLI_NAME: Record<Provider, string> = {gpt: 'codex', gemini: 'agy', cursor: 'cursor-agent', claude: 'claude'};
 
 export type Window = {used: number; resets: string | null};
 export type Limits = {five_hour?: Window; weekly?: Window; at: string};
@@ -43,6 +44,9 @@ export type DelegateState = {
   // Runs in flight: their cost is held from the window until they end (ADR-0486).
   // pid and workdir (ADR-0522): `delegate status` tells a live run from a dead one by them.
   running: Record<string, {provider: Provider; level: Level; at: string; pid?: number; workdir?: string}>;
+  // The user's own choices (ADR-0532): the providers' order and a level's model on a provider, over the defaults.
+  order?: Provider[];
+  models?: Partial<Record<Level, Partial<Record<Provider, {model: string; effort?: string}>>>>;
 };
 
 // What one run of a level takes from a window, in percent (ADR-0486): the largest single GPT run per level
@@ -76,7 +80,8 @@ export const logFile = (root: string) => join(root, 'state', 'delegate', 'log.nd
 export function readState(root: string): DelegateState {
   const file = stateFile(root);
   const raw = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
-  return {on: raw.on ?? {}, paused: raw.paused ?? {}, limits: raw.limits ?? {}, threads: raw.threads ?? {}, running: raw.running ?? {}};
+  return {on: raw.on ?? {}, paused: raw.paused ?? {}, limits: raw.limits ?? {}, threads: raw.threads ?? {}, running: raw.running ?? {},
+    ...(raw.order ? {order: raw.order} : {}), ...(raw.models ? {models: raw.models} : {})};
 }
 // Read, change and write at once, so a background refresh never drops a switch set meanwhile.
 export function changeState(root: string, change: (state: DelegateState) => void) {
@@ -234,11 +239,17 @@ export function cursorBinary(): string | null {
   if (ps1 && existsSync(ps1)) return ps1;
   return onPath('cursor-agent') ? 'cursor-agent' : null;
 }
-export const binary = (provider: Provider) => provider === 'gpt' ? codexBinary() : provider === 'gemini' ? agyBinary() : cursorBinary();
+export function claudeBinary(): string | null {
+  if (process.env.ORKESTRA_CLAUDE) return process.env.ORKESTRA_CLAUDE;
+  return onPath('claude') ? 'claude' : null;
+}
+export const binary = (provider: Provider) => provider === 'gpt' ? codexBinary() : provider === 'gemini' ? agyBinary() : provider === 'cursor' ? cursorBinary() : claudeBinary();
 
 export function readLimits(provider: Provider, now = Date.now()): Limits | null {
   if (provider === 'gpt') return codexLimits(codexHome(), now);
   if (provider === 'cursor') return cursorLimits(now);
+  // Claude Code prints no quota figures: its runs are held back only by a quota refusal (QUOTA).
+  if (provider === 'claude') return null;
   const agy = agyBinary();
   if (!agy) return null;
   const result = spawnSync(agy, ['usage'], {encoding: 'utf8', timeout: 30_000, windowsHide: true, env: childEnv('gemini')});
@@ -277,12 +288,19 @@ export function spent(limits: Limits | undefined, now = Date.now()): string | nu
   const resets = windows.map(w => w.resets ? Date.parse(w.resets) : now + RETRY_MS).filter(time => time > now);
   return new Date(resets.length ? Math.max(...resets) : now + RETRY_MS).toISOString();
 }
-// The user's order (ADR-0499): the next one takes the work only when the one before is out of quota or fails.
-export const PRIORITY: readonly Provider[] = ['cursor', 'gemini', 'gpt'];
+// The default order (ADR-0499): the next one takes the work only when the one before is out of quota or fails.
+// `delegate order` sets the user's own (ADR-0532); providers it leaves out follow in this order.
+export const PRIORITY: readonly Provider[] = ['cursor', 'gemini', 'gpt', 'claude'];
+export const orderOf = (state: DelegateState): Provider[] => [...new Set([...(state.order ?? []), ...PRIORITY])];
 export function choose(state: DelegateState, prefer?: Provider): Provider[] {
-  const ready = enabled(state).filter(p => !state.paused[p]);
-  return ready.sort((a, b) => (b === prefer ? 1 : 0) - (a === prefer ? 1 : 0) || PRIORITY.indexOf(a) - PRIORITY.indexOf(b));
+  const ready = enabled(state).filter(p => !state.paused[p]), order = orderOf(state);
+  return ready.sort((a, b) => (b === prefer ? 1 : 0) - (a === prefer ? 1 : 0) || order.indexOf(a) - order.indexOf(b));
 }
+// A level's model on a provider: the user's choice (`delegate model`), else TIERS.
+export function tierFor(state: DelegateState, level: Level, provider: Provider): {model: string; effort?: string} {
+  return state.models?.[level]?.[provider] ?? TIERS[level][provider];
+}
+const modelName = (tier: {model: string; effort?: string}) => tier.model + (tier.effort ? ' ' + tier.effort : '');
 
 // Why a run of this level does not fit the provider's quota left, after the runs in flight; null when it fits.
 // An unknown window does not hold a run back.
@@ -405,19 +423,26 @@ export function parseCursor(stdout: string) {
   return {thread: result.session_id ?? null, answer: ok ? String(result.result ?? '') : '', usage: result.usage ?? null,
     error: ok ? '' : String(result.result ?? result.error ?? result.subtype ?? 'failed')};
 }
+// Claude Code: print mode, JSON out (the same result line as Cursor's), prompt by stdin; `--resume ID` for `--continue`.
+// Only project and local settings: the user's plugins, Orkestra's hooks included, stay out of the subagent.
+export function claudeArgs(model: string, effort: string | undefined, readOnly: boolean, thread: string | null) {
+  return ['-p', '--output-format', 'json', '--model', model, ...(effort ? ['--effort', effort] : []), '--setting-sources', 'project,local',
+    ...(readOnly ? ['--permission-mode', 'plan'] : ['--dangerously-skip-permissions']), ...(thread ? ['--resume', thread] : [])];
+}
 // The launcher is a PowerShell script on Windows.
 const cursorCommand = (command: string, args: string[]): [string, string[]] => /\.ps1$/i.test(command)
   ? ['powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', command, ...args]] : [command, args];
 
-async function attempt(provider: Provider, level: Level, prompt: string, cwd: string, readOnly: boolean, thread: string | null, timeout: number): Promise<Attempt> {
+async function attempt(provider: Provider, level: Level, prompt: string, cwd: string, readOnly: boolean, thread: string | null, timeout: number, root?: string): Promise<Attempt> {
   const command = binary(provider);
   const t0 = Date.now();
   if (!command) return {ok: false, answer: '', error: CLI_NAME[provider] + ' CLI not found', thread: null, usage: null, seconds: 0};
-  const tier = TIERS[level];
+  const tier = tierFor(root ? readState(root) : {on: {}, paused: {}, limits: {}, threads: {}, running: {}}, level, provider);
   const ran = provider === 'gpt'
-    ? await runProcess(command, codexArgs(tier.gpt.model, tier.gpt.effort, readOnly, thread), prompt, cwd, timeout, childEnv('gpt'))
-    : provider === 'gemini' ? await runProcess(command, agyArgs(tier.gemini.model, readOnly, thread, prompt, timeout), '', cwd, timeout + 10_000, childEnv('gemini'))
-    : await runProcess(...cursorCommand(command, cursorArgs(tier.cursor.model, readOnly, thread, cwd)), prompt, cwd, timeout, childEnv('cursor'));
+    ? await runProcess(command, codexArgs(tier.model, tier.effort ?? 'medium', readOnly, thread), prompt, cwd, timeout, childEnv('gpt'))
+    : provider === 'gemini' ? await runProcess(command, agyArgs(tier.model, readOnly, thread, prompt, timeout), '', cwd, timeout + 10_000, childEnv('gemini'))
+    : provider === 'claude' ? await runProcess(command, claudeArgs(tier.model, tier.effort, readOnly, thread), prompt, cwd, timeout, childEnv('claude'))
+    : await runProcess(...cursorCommand(command, cursorArgs(tier.model, readOnly, thread, cwd)), prompt, cwd, timeout, childEnv('cursor'));
   const parsed = provider === 'gpt' ? parseCodex(ran.stdout) : provider === 'gemini' ? parseAgy(ran.stdout) : parseCursor(ran.stdout);
   const failed = ran.error || ran.code !== 0 || parsed.error || !parsed.answer;
   const error = failed ? [ran.error, parsed.error, ran.code !== 0 ? 'exit ' + ran.code : '', ran.stderr.trim().slice(-1500)].filter(Boolean).join('\n') || 'no answer' : '';
@@ -455,8 +480,8 @@ export async function runDelegate(root: string, cwd: string, options: RunOptions
   if (!options.task?.trim()) throw new Error('--task TEXT required');
   if (options.provider && !PROVIDERS.includes(options.provider as Provider)) throw new Error('--provider ' + PROVIDERS.join('|'));
   // `--thread PROVIDER:ID` from an earlier result continues that conversation, on its own provider.
-  const named = options.thread ? /^(gpt|gemini|cursor):(.+)$/.exec(options.thread) : null;
-  if (options.thread && !named) throw new Error('--thread gpt:ID|gemini:ID|cursor:ID');
+  const named = options.thread ? /^(gpt|gemini|cursor|claude):(.+)$/.exec(options.thread) : null;
+  if (options.thread && !named) throw new Error('--thread gpt:ID|gemini:ID|cursor:ID|claude:ID');
   const now = options.now ?? Date.now, call = options.attempt ?? attempt, workspace = resolve(cwd), readOnly = !!options.readOnly;
   let state = readState(root);
   // Figures older than STALE_MS are read again before the choice.
@@ -482,8 +507,8 @@ export async function runDelegate(root: string, cwd: string, options: RunOptions
       ran = true;
       const known = options.continue ? state.threads[workspace]?.[provider] : undefined;
       const thread = named ? (named[1] === provider ? named[2] : null) : known && now() - Date.parse(known.at) < THREAD_MS ? known.id : null;
-      const result = await call(provider, level, prompt, workdir, readOnly, thread, options.timeout ?? LEVEL_TIMEOUT_MS[level]);
-      const model = provider === 'gpt' ? TIERS[level].gpt.model + ' ' + TIERS[level].gpt.effort : TIERS[level][provider].model;
+      const result = await call(provider, level, prompt, workdir, readOnly, thread, options.timeout ?? LEVEL_TIMEOUT_MS[level], root);
+      const model = modelName(tierFor(state, level, provider));
       // `session`: the Claude Code chat that ran it, whose status band sums the run's tokens.
       log(root, {event: 'run', id, provider, model, level, ok: result.ok, seconds: result.seconds, usage: result.usage, thread: result.thread, continued: !!thread,
         session: process.env.CLAUDE_CODE_SESSION_ID ?? null,
@@ -526,7 +551,7 @@ async function finish(root: string, workspace: string, workdir: string, iso: Iso
     check = await runCheck(options.check, workdir);
     if (!check.ok && result.thread) {
       const again = await call(provider, level, 'The orchestrator ran `' + options.check + '` and it failed:\n' + check.tail
-        + '\nFix the cause in the workspace, then end with at most 5 short lines as before.', workdir, false, result.thread, options.timeout ?? LEVEL_TIMEOUT_MS[level]);
+        + '\nFix the cause in the workspace, then end with at most 5 short lines as before.', workdir, false, result.thread, options.timeout ?? LEVEL_TIMEOUT_MS[level], root);
       log(root, {event: 'repair', id, provider, ok: again.ok, seconds: again.seconds, usage: again.usage}, now());
       if (again.ok) { result = {...again, thread: again.thread ?? result.thread}; seconds += again.seconds; repaired = true; check = await runCheck(options.check, workdir); }
     }
@@ -543,7 +568,7 @@ async function finish(root: string, workspace: string, workdir: string, iso: Iso
     else {
       const ask = 'Review this change, made for the task below. Reply `OK` if you find no defect; else list at most 5 defects, one line each: `file:line: problem`. No praise, no style remarks.\n## Task\n'
         + options.task + '\n## Diff\n' + clip(diff.patch, REVIEW_DIFF_CHARS);
-      const read = await call(other, level, ask, workdir, true, null, options.timeout ?? LEVEL_TIMEOUT_MS[level]);
+      const read = await call(other, level, ask, workdir, true, null, options.timeout ?? LEVEL_TIMEOUT_MS[level], root);
       log(root, {event: 'review', id, provider: other, ok: read.ok, seconds: read.seconds, usage: read.usage}, now());
       const findings = read.answer.split('\n').map(line => line.trim()).filter(line => line && !/^`?OK`?\.?$/i.test(line)).slice(0, 5).map(line => line.slice(0, 240));
       review = read.ok ? {by: LABEL[other], findings} : {skipped: LABEL[other] + ' failed'};
@@ -668,9 +693,32 @@ export function runningView(root: string, state: DelegateState, now: number) {
   });
 }
 
-export const USAGE = 'delegate status [--refresh] | delegate on|off [gpt|gemini|cursor] | delegate run --level LEVEL --task TEXT [--check COMMAND] [--paths A,B] [--allow PATH] [--review | --no-review] [--provider gpt|gemini|cursor] [--continue | --thread gpt:ID|gemini:ID|cursor:ID] [--read-only] | delegate apply RUN_ID | delegate report [--days N]';
-export async function delegateCommand(root: string, cwd: string, action: string | undefined, target: string | undefined, options: Omit<RunOptions, 'level' | 'task'> & {level?: string; task?: string; refresh?: boolean; days?: number}) {
+export const USAGE = 'delegate status [--refresh] | delegate on|off [gpt|gemini|cursor|claude] | delegate order PROVIDER,PROVIDER,...|default | delegate model --level LEVEL --provider PROVIDER --model MODEL|default [--effort EFFORT] | delegate run --level LEVEL --task TEXT [--check COMMAND] [--paths A,B] [--allow PATH] [--review | --no-review] [--provider gpt|gemini|cursor|claude] [--continue | --thread gpt:ID|gemini:ID|cursor:ID|claude:ID] [--read-only] | delegate apply RUN_ID | delegate report [--days N]';
+export async function delegateCommand(root: string, cwd: string, action: string | undefined, target: string | undefined, options: Omit<RunOptions, 'level' | 'task'> & {level?: string; task?: string; refresh?: boolean; days?: number; model?: string; effort?: string}) {
   const now = Date.now();
+  if (action === 'order') {
+    // ADR-0532: the user's order; `default` goes back to PRIORITY.
+    const list = target === 'default' ? [] : (target ?? '').split(',').map(p => p.trim()).filter(Boolean);
+    if (target !== 'default' && (!list.length || list.some(p => !PROVIDERS.includes(p as Provider)) || new Set(list).size !== list.length))
+      throw new Error('delegate order ' + PROVIDERS.join(',') + ' (any order, each once) | default');
+    const state = changeState(root, s => { if (list.length) s.order = list as Provider[]; else delete s.order; });
+    log(root, {event: 'order', order: orderOf(state)}, now);
+    return {order: orderOf(state)};
+  }
+  if (action === 'model') {
+    // ADR-0532: a level's model on a provider; `--model default` goes back to TIERS.
+    const level = options.level as Level, provider = options.provider as Provider;
+    if (target || !LEVELS.includes(level) || !PROVIDERS.includes(provider) || !options.model?.trim())
+      throw new Error('delegate model --level ' + LEVELS.join('|') + ' --provider ' + PROVIDERS.join('|') + ' --model MODEL|default [--effort EFFORT]');
+    const state = changeState(root, s => {
+      const levels = s.models ??= {};
+      if (options.model === 'default') { delete levels[level]?.[provider]; if (levels[level] && !Object.keys(levels[level]!).length) delete levels[level]; }
+      else (levels[level] ??= {})[provider] = {model: options.model!.trim(), ...(options.effort ? {effort: options.effort} : {})};
+      if (!Object.keys(levels).length) delete s.models;
+    });
+    log(root, {event: 'model', level, provider, model: options.model, effort: options.effort ?? null}, now);
+    return {level, provider, ...tierFor(state, level, provider)};
+  }
   if (action === 'run') {
     if (target) throw new Error('excess arguments');
     return runDelegate(root, cwd, {...options, level: options.level ?? '', task: options.task ?? ''});
@@ -683,11 +731,13 @@ export async function delegateCommand(root: string, cwd: string, action: string 
   if (action === 'status') {
     if (target && !PROVIDERS.includes(target as Provider)) throw new Error('delegate status [' + PROVIDERS.join('|') + '] [--refresh]');
     const state = options.refresh ? refresh(root, now, target ? [target as Provider] : undefined) : changeState(root, s => settle(s, now));
-    return {providers: view(state, now), running: runningView(root, state, now), fallback: 'claude', log: logFile(root)};
+    return {providers: view(state, now), order: orderOf(state), models: Object.fromEntries(LEVELS.map(level => [level, Object.fromEntries(PROVIDERS.map(p => [p, modelName(tierFor(state, level, p))]))])),
+      running: runningView(root, state, now), fallback: 'claude', log: logFile(root)};
   }
   if (action === 'on' || action === 'off') {
     if (target && !PROVIDERS.includes(target as Provider)) throw new Error('delegate on|off [' + PROVIDERS.join('|') + ']');
-    const chosen = target ? [target as Provider] : [...PROVIDERS];
+    // ADR-0532: a bare `on` keeps Claude Code off: in a Claude Code chat it is the fallback already; it is turned on by name.
+    const chosen = target ? [target as Provider] : action === 'on' ? PROVIDERS.filter(p => p !== 'claude') : [...PROVIDERS];
     const missing = action === 'on' ? chosen.filter(p => !binary(p)) : [];
     if (missing.length && target) throw new Error(CLI_NAME[missing[0]] + ' CLI not found; install it first');
     const switched = action === 'on' ? chosen.filter(p => !missing.includes(p)) : chosen;
