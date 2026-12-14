@@ -154,8 +154,10 @@ function upgradeTool(program: string, path: string | undefined, platform: NodeJS
   const done = executable ? options.run(executable, command.slice(1), {HOMEBREW_NO_AUTO_UPDATE: ''}) : {ok: false, out: `${command[0]} bulunamadı`};
   const is = version();
   if (was && is && was !== is) return {program, state: 'upgraded', command: commandText(command), checked, version: is, from: was};
-  // winget exits non-zero when no newer version exists, so a failure is only recorded here.
-  return {program, state: 'present', checked, version: is ?? was, ...(done.ok ? {} : {command: commandText(command), error: 'güncelleme denetimi: ' + (done.out.slice(-300) || 'çıktı yok')})};
+  // winget exits non-zero when no newer version exists (Windows, 14.12.2026: "No available upgrade found."): already current.
+  // shortcut: matches winget's English text; a localized winget is reported as a failed upgrade until its text is added.
+  const current = done.ok || /No available upgrade found|No newer package versions are available/i.test(done.out);
+  return {program, state: 'present', checked, version: is ?? was, ...(current ? {} : {command: commandText(command), error: 'güncelleme denetimi: ' + (done.out.slice(-300) || 'çıktı yok')})};
 }
 
 // Doctor's line: the programs a hook calls that this device lacks, each with the command that installs it.
