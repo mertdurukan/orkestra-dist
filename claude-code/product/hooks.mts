@@ -20,7 +20,7 @@ import {AUTOMATED, calibration, compactionPoint, handoffPoint, conversation, dec
   sessionKey, stateBlock, successorPrompt, writeRecord, type BaseSample, type Decision, type FoundRecord, type HandoffRecord, type Launch} from './handoff.mts';
 import {desktopRequests, launchPrompt, openSuccessor, requestFile, type Open} from './successor.mts';
 import {sweepInBackground} from './branch-archive.mts';
-import {saveTrees} from './session-save.mts';
+import {deliverToMain, saveTrees} from './session-save.mts';
 import {awaited, SENDEN} from './awaited.mts';
 import {chainIds, foreignAsks, noteForeign, responseText} from './foreign-asks.mts';
 import {agentInputRefusal} from './agent-inputs.mts';
@@ -3049,7 +3049,15 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
     const cwdTree = event.cwd ? workTree(event.cwd) : null;
     const trees = [...(state.watched ?? []), ...(cwdTree ? [cwdTree] : [])];
     const label = chatTitle(event, state) ?? (PLATFORMS[platform] ?? platform) + ' ' + event.session.slice(0, 8);
-    saveTrees(root, trees, {label, session: event.session, push: (tree, branch) => pushAllowedFor(root, tree, env)(branch)});
+    const saved = saveTrees(root, trees, {label, session: event.session, push: (tree, branch) => pushAllowedFor(root, tree, env)(branch)});
+    // ADR-0528: a Claude Desktop chat that ends (archive) delivers its session branch to the default branch; /clear keeps the chat.
+    if (state.entry === 'claude-desktop' && raw.reason !== 'clear')
+      for (const record of saved) {
+        if (record.state !== 'clean' && record.state !== 'committed') continue;
+        let merge = false;
+        try { merge = loadProfile(root, findProject(root, record.tree, env)?.project ?? 'default').policy?.archive?.merge !== false; } catch { /* invalid profile: no delivery */ }
+        if (merge) deliverToMain(record.tree, {label, session: event.session, root, push: pushAllowedFor(root, record.tree, env)});
+      }
     save();
     return {};
   }

@@ -12,7 +12,7 @@ import {join, resolve} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {unstageSecrets} from './successor.mts';
 
-export type SaveState = 'clean' | 'committed' | 'snapshot' | 'failed';
+export type SaveState = 'clean' | 'committed' | 'snapshot' | 'merged' | 'failed';
 export type PushState = true | false | 'closed';
 export type SaveRecord = {
   at: string;
@@ -224,6 +224,41 @@ export function pushCommittedTree(
     pushed: pushed.ok ? true : false,
     ...(pushed.ok ? {} : {error: pushed.err || 'git push'}),
   });
+}
+
+// Archive delivery (ADR-0528): a Claude Desktop session branch (claude/…) is rebased onto the default
+// branch, the default branch fast-forwards to it and is pushed. Runs after saveTree; only when the push
+// policy opens the default branch; a conflict aborts the rebase and is logged, nothing else moves.
+export function deliverToMain(tree: string, options: {label: string; session: string; root?: string; push?: (branch: string) => boolean}): SaveRecord | null {
+  const branch = git(tree, ['branch', '--show-current']).out;
+  if (!branch.startsWith('claude/') || !hasOrigin(tree)) return null;
+  const main = [...defaultBranches(tree)][0];
+  if (!options.push?.(main)) return null;
+  const at = new Date().toISOString();
+  const record = (state: SaveState, pushed: PushState, error?: string) => appendRecord(options.root, {
+    at, session: options.session, label: options.label, tree, branch: main, state,
+    head: git(tree, ['rev-parse', '--short', 'HEAD']).out, pushed, ...(error ? {error} : {}),
+  });
+  if (git(tree, ['status', '--porcelain']).out) return record('failed', false, 'uncommitted files left in the session tree');
+  const fetched = git(tree, ['fetch', '-q', 'origin', main]);
+  if (!fetched.ok) return record('failed', false, fetched.err || 'git fetch');
+  const local = `refs/heads/${main}`, remote = `refs/remotes/origin/${main}`;
+  const contains = (older: string, newer: string) => git(tree, ['merge-base', '--is-ancestor', older, newer]).ok;
+  const hasLocal = git(tree, ['rev-parse', '--verify', '--quiet', local]).ok;
+  // The base is whichever of the local and remote default branch contains the other.
+  const base = !hasLocal || contains(local, remote) ? remote : contains(remote, local) ? local : null;
+  if (!base) return record('failed', false, `${main} and origin/${main} diverged`);
+  if (git(tree, ['rev-list', '--count', `${base}..HEAD`]).out === '0') return null;
+  const rebased = git(tree, ['rebase', '-q', base]);
+  if (!rebased.ok) { git(tree, ['rebase', '--abort']); return record('failed', false, rebased.err || 'git rebase'); }
+  const head = git(tree, ['rev-parse', 'HEAD']).out;
+  // The work tree that has the default branch checked out fast-forwards; otherwise the ref moves.
+  const listed = git(tree, ['worktree', 'list', '--porcelain']).raw.split(/\r?\n\r?\n/);
+  const holder = listed.find(block => block.split(/\r?\n/).includes(`branch ${local}`))?.match(/^worktree (.+)$/m)?.[1];
+  const moved = holder ? git(holder, ['merge', '--ff-only', '-q', head]) : git(tree, ['update-ref', local, head]);
+  if (!moved.ok) return record('failed', false, moved.err || 'fast-forward');
+  const pushed = git(tree, ['push', 'origin', `${local}:${local}`]);
+  return record('merged', pushed.ok, pushed.ok ? undefined : pushed.err || 'git push');
 }
 
 // ---- unsaved work listing (`orkestra unsaved`) -------------------------------------------------
