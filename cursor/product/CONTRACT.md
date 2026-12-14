@@ -229,7 +229,7 @@ not enforced.
   model call: context fill and one state. Blue "Çalışıyor": a turn, subagent, background command
   or started chat runs. Red "Beklenen" (ADR-0391, no reason shown): the user owes something (a question
   awaiting the user, an answer whose last line is `Açık: …`, steps, an approval or a decision
-  handed to the user in the answer's closing two paragraphs, or a closing question); it outranks orange. Orange "Açık — <reason>": nothing runs but something
+  handed to the user in the answer's closing two paragraphs, or a closing question); it outranks orange. Orange "Açık · <short reason>": nothing runs but something
   is left open (uncommitted changes, commits not on a freshly fetched `origin/main`). Green
   "Arşivlenebilir" with a button that archives the chat.
   Work of unknown size (revision 3: no task opened or no device.yaml project

@@ -513,10 +513,11 @@ async function blocker($: any, b: Band, working: boolean): Promise<Left> {
   if (status.exitCode !== 0) {
     const reason = (status.stderr ?? '').trim()
     if (NOT_REPO.test(reason)) return null
-    return { why: `git okunamadı: ${reason.split('\n')[0] || `çıkış ${status.exitCode}`}`.slice(0, 120) }
+    return { why: `git okunamadı: ${reason.split('\n')[0] || `çıkış ${status.exitCode}`}`.slice(0, 60) }
   }
   const changes = status.stdout.split('\n').filter(line => line.trim()).length
-  if (changes) return { why: `${changes} değişiklik commit edilmemiş`, git: 'dirty' }
+  // Short reasons (user, 14.12.2026: the band wrapped): the button beside it (Commit'le, Push'la, Main'e al) names the step.
+  if (changes) return { why: `${changes} değişiklik`, git: 'dirty' }
   const now = await $.clock.now()
   if (now - fetchedAt > FETCH_EVERY_MS) {
     fetchedAt = now
@@ -526,8 +527,8 @@ async function blocker($: any, b: Band, working: boolean): Promise<Left> {
   if ((await git($, ['merge-base', '--is-ancestor', 'HEAD', 'origin/main'])).exitCode === 0) return null
   const ahead = Number((await git($, ['rev-list', '--count', 'refs/remotes/origin/main..HEAD'])).stdout.trim()) || 0
   const commits = ahead ? `${ahead} commit` : 'commit'
-  if ((await git($, ['merge-base', '--is-ancestor', 'HEAD', 'refs/heads/main'])).exitCode === 0) return { why: `push edilmemiş ${commits}`, git: 'unpushed' }
-  return { why: `main'e alınmamış ${commits}`, git: 'unmerged' }
+  if ((await git($, ['merge-base', '--is-ancestor', 'HEAD', 'refs/heads/main'])).exitCode === 0) return { why: commits, git: 'unpushed' }
+  return { why: commits, git: 'unmerged' }
 }
 
 // What the band's push buttons ask the chat to do: a turn of its own, as the user's words, so the
@@ -885,9 +886,9 @@ export const register: Register = on => {
     if (running) parts.push(h(Text, { color: 'suggestion' }, 'Çalışıyor'))
     else if (awaiting) {
       parts.push(h(Text, { color: 'error' }, 'Beklenen'))
-      if (gitLeft) parts.push(h(Text, { dimColor: true }, left))
+      if (gitLeft) parts.push(h(Text, { dimColor: true, wrap: 'end' }, left))
     }
-    else if (left) parts.push(h(Text, { color: 'warning' }, `Açık — ${left}`))
+    else if (left) parts.push(h(Text, { color: 'warning', wrap: 'end' }, `Açık · ${left}`))
     else if (archivable) {
       parts.push(h(Text, { color: 'success' }, b.handedOff ? 'Devredildi, arşivlenebilir ' : 'Arşivlenebilir '))
       parts.push(h(Button, {
@@ -960,10 +961,11 @@ export const register: Register = on => {
       row.push(part)
     })
     if (!right.length) buttons.forEach(button => { row.push(h(Text, {}, ' '), button) })
-    const line = h(Box, { flexDirection: 'row' }, ...row)
+    // One row always: the state line gives way (its reason cut with an ellipsis), the right side never does.
+    const line = h(Box, { flexDirection: 'row', flexShrink: 1, minWidth: 0 }, ...row)
     // The band spans the width: the state on the left; the providers, the weekly use and the buttons flush right.
     const view = !right.length ? line : h(Box, { flexDirection: 'row', width: '100%', justifyContent: 'space-between' }, line,
-      h(Box, { flexDirection: 'row' }, ...[...right, ...buttons].flatMap((item, i) => i ? [h(Text, {}, ' '), item] : [item])))
+      h(Box, { flexDirection: 'row', flexShrink: 0 }, ...[...right, ...buttons].flatMap((item, i) => i ? [h(Text, {}, ' '), item] : [item])))
     // The token rows: how many subagents ran and of which kind, then the chat's own loop and one row an agent.
     const tokenRows = total && b.tokensOpen ? [
       h(Text, { dimColor: true }, `Alt ajan: ${helpers.length}${helpers.length ? ` (${[...new Set(helpers.map(r => r.name))]
