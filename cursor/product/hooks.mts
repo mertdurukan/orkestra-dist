@@ -2446,6 +2446,19 @@ function backgrounded(root: string, project: string, event: HookEvent, state: Ho
   if (expected === null || expected < LONG_MS) return null;
   return {input: {...event.args, run_in_background: true}, context: message('en', 'background', String(Math.round(expected / 1000)))};
 }
+// ---- find under a time limit (ADR-0521) -------------------------------------------------------------
+// A background command has no time limit in the desktop app, and a foreground one moves to the background
+// at its limit or when a message arrives, so a `find` over a large tree ran 18.5 min unseen (14.12.2026).
+// A shell function put before the command bounds every `find` in it, pipes and substitutions included.
+// Its note goes to the stderr saved before the command (fd 9): `find ... 2>/dev/null` would swallow it.
+export const FIND_LIMIT_S = 120;
+export function boundFind(command: string, seconds = FIND_LIMIT_S): string | null {
+  const runs = invoked(command).runs;
+  if (!runs.some(words => !words[0].dynamic && /^find(?:\.exe)?$/i.test(words[0].text.replace(/^.*[\\/]/, '')))) return null;
+  return `exec 9>&2; find() { command -v timeout >/dev/null 2>&1 || { command find "$@"; return; }; timeout ${seconds} find "$@"; local s=$?; `
+    + `[ $s -ne 124 ] || echo "find stopped after ${seconds} s: start from a narrower folder, prune .git and node_modules, or use the Glob tool" >&9; `
+    + `return $s; }; ` + command;
+}
 // The call ended: a foreground run records its time.
 function shellEnded(root: string, project: string, event: HookEvent, state: HookState, now: number) {
   if (!event.toolUseId || !event.command) return;
@@ -3354,8 +3367,11 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
         if (!context.lockedBy) state.locked = true;
       }
       const final = context.lockedBy ? gate(event, context) : outcome;
-      const moved = final.decision !== 'deny' && final.decision !== 'ask' ? backgrounded(root, project, event, state, now) : null;
-      return {...final, ...(overlap && final.decision !== 'deny' ? {notice: overlap} : {}), ...(moved ?? {})};
+      const open = final.decision !== 'deny' && final.decision !== 'ask';
+      const moved = open ? backgrounded(root, project, event, state, now) : null;
+      const bounded = open && event.name === 'Bash' && event.command ? boundFind(event.command) : null;
+      const input = bounded ? {input: {...(moved?.input ?? event.args), command: bounded}} : {};
+      return {...final, ...(overlap && final.decision !== 'deny' ? {notice: overlap} : {}), ...(moved ?? {}), ...input};
     }
     if ((event.phase === 'post' || event.phase === 'failed') && event.tool === 'shell' && event.command) {
       const command = event.command.trim();
