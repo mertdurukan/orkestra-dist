@@ -369,6 +369,27 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await view.ui.unmount()
   })
 
+  // Live 14.12.2026: a subagent's command went to the background; its notification went to the subagent,
+  // so the band said "Çalışıyor" after everything had ended. The agent's own status covers it.
+  test(`${surface}: a subagent's background command ends with the subagent`, async ($, on) => {
+    const world: World = { agents: [{ id: 'a1', status: 'waiting' }] }
+    const clock = engine(on, world)
+    await $.tool.call({ tool: 'Bash', command: 'find /', agentId: 'a1' } as any)
+    await $.turn.complete(END)
+    await clock.settle()
+    let view = await texts($, surface)
+    expect(view.line).toContain('Çalışıyor')
+    await view.ui.unmount()
+
+    world.agents = [{ id: 'a1', status: 'completed' }]
+    await $.turn.complete(END)
+    await clock.settle()
+    view = await texts($, surface)
+    expect(view.line).not.toContain('Çalışıyor')
+    expect(view.line).toContain('Arşivlenebilir')
+    await view.ui.unmount()
+  })
+
   // Live 01.12.2026: `sleep 180` ran in the background and the band said "Arşivlenebilir"; a refresh
   // in flight wrote back the band it had read before the command started, dropping the command.
   test(`${surface}: a background command started during a refresh still holds the chat`, async ($, on) => {

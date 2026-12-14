@@ -745,7 +745,10 @@ async function refresh($: any, working = false, withLinked = true): Promise<void
     const left = await blocker($, await read($, band), working)
     // A running turn says nothing about git: the button kind it last found stays until the next look.
     await update($, band, b => ({ ...b, blocker: left?.why ?? null, git: working ? b.git : left?.git ?? null }))
-  } catch { /* the band keeps what it last showed */ } finally {
+  } catch (error) {
+    // The band keeps what it last showed; why goes to the record.
+    await recordCommit($, { ok: false, step: 'refresh', error: error instanceof Error ? error.message : String(error) })
+  } finally {
     refreshing = false
   }
   if (queued) {
@@ -816,9 +819,12 @@ export const register: Register = on => {
       .catch(error => recordCommit($, { ok: false, step: 'tokens', error: error instanceof Error ? error.message : String(error) }))
     return result
   })
-  // A background command is followed from its start to its notification or a TaskStop.
+  // A background command is followed from its start to its notification or a TaskStop. A subagent's own
+  // is left to `agent.list` (the agent is `waiting` while it runs): its notification goes to the subagent,
+  // never to this chat's prompt, so it stayed on the band for good (live 14.12.2026, `owned_by_subagent`).
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const result = await next(e)
+    if ((e as { agentId?: string }).agentId) return result
     const id = (result.result as { backgroundTaskId?: string } | undefined)?.backgroundTaskId
     if (id) await update($, band, b => ({ ...b, shells: [...b.shells.filter(s => s !== id), id], blocker: 'arka plan komutu çalışıyor' }))
     return result
