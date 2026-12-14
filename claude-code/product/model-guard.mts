@@ -52,8 +52,11 @@ export type ModelEvent = {platform: string; name: string; args?: Bag; model?: st
 export function modelRefusal(event: ModelEvent, policy: Bag | undefined): {key: string; arg: string} | null {
   const allowed = policy?.allowed_models, ceiling = policy?.models?.['claude-code']?.effort;
   const listed = Array.isArray(allowed) ? allowed.filter(item => typeof item === 'string') : [];
+  // ADR-0536: in Claude Code only the user sets the main chat's model and effort (/model, /effort, the picker),
+  // so the ceiling and the list hold only what the model picks: subagents and Agent calls.
+  const userChoice = event.platform === 'claude-code' && !event.agent;
   if (event.platform === 'claude-code') {
-    if (effortAbove(event.effort, ceiling)) return {key: 'effort_denied', arg: JSON.stringify({effort: event.effort, ceiling, agent: !!event.agent})};
+    if (!userChoice && effortAbove(event.effort, ceiling)) return {key: 'effort_denied', arg: JSON.stringify({effort: event.effort, ceiling, agent: !!event.agent})};
     if (event.name === 'Agent' || event.name === 'Task') {
       const model = event.args?.model, effort = event.args?.effort;
       if (typeof model === 'string' && model && !subagentAllowed(allowed, model))
@@ -66,7 +69,7 @@ export function modelRefusal(event: ModelEvent, policy: Bag | undefined): {key: 
     if (typeof model === 'string' && model && !subagentAllowed(allowed, model))
       return {key: 'subagent_model_denied', arg: JSON.stringify({model, allowed: listed})};
   }
-  if (!listed.length) return null;
+  if (!listed.length || userChoice) return null;
   const model = event.platform === 'claude-code' ? answeringModel(event.transcript, event.agent) : event.model;
   if (model && !modelAllowed(allowed, model)) return {key: 'model_denied', arg: JSON.stringify({model, allowed: listed, agent: !!event.agent})};
   return null;
