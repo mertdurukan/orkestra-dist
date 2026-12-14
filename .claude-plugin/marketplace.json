@@ -7,7 +7,7 @@
     {
       "name": "orkestra",
       "source": "./claude-code",
-      "version": "1.1.0+0830dd367b0f",
+      "version": "1.1.0+b3154a611adb",
       "description": "Orkestra yerel görev girişi ve çevrimdışı kılavuzlar"
     },
     {

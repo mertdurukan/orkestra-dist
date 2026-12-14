@@ -1,4 +1,4 @@
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { basename, isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
@@ -15,7 +15,29 @@ const taskCommands = new Set([
   "approve", "summary", "metrics",
 ]);
 const settingsCommands = new Set(["settings-path", "init", "settings-export", "settings-import", "settings-set", "settings-location", "settings-ui", "doctor", "tools", "usage"]);
-const usage = "node launcher.mjs --surface <cli|ide> <help|probe|inspect-capture|settings|transfer|init|doctor|settings-export|settings-import|settings-set|tools|usage|task>";
+const usage = "node launcher.mjs --surface <cli|ide> <help|probe|inspect-capture|settings|transfer|init|doctor|settings-export|settings-import|settings-set|tools|usage|commands|task>";
+
+// `/orkestra:help`: read from the installed package each time, so a command or skill added later is listed too.
+function listCommands() {
+  const describe = file => {
+    const line = readFileSync(file, "utf8").split(/\r?\n/).find(l => l.startsWith("description:")) ?? "";
+    return line.slice(12).trim().replace(/^["']|["']$/g, "");
+  };
+  const entries = [];
+  const commands = join(root, "commands");
+  if (existsSync(commands)) {
+    for (const name of readdirSync(commands).filter(n => n.endsWith(".md")).sort()) {
+      entries.push({ kind: "command", name: `/orkestra:${name.slice(0, -3)}`, description: describe(join(commands, name)) });
+    }
+  }
+  const skills = join(root, "skills");
+  if (existsSync(skills)) {
+    for (const name of readdirSync(skills).sort()) {
+      if (existsSync(join(skills, name, "SKILL.md"))) entries.push({ kind: "skill", name, description: describe(join(skills, name, "SKILL.md")) });
+    }
+  }
+  return entries;
+}
 
 function printGuide(names) {
   for (const name of names) {
@@ -97,6 +119,10 @@ async function main(args) {
     // Every platform: the settings page (all files on one screen, checked before saving).
     if (options.length !== 1 || options[0] !== "--open") throw new Error("Ayar sayfasını açmak için --open kullanın.");
     return core(["settings-ui"]);
+  }
+  if (command === "commands") {
+    console.log(JSON.stringify(listCommands(), null, 2));
+    return 0;
   }
   if (options.length) throw new Error("Beklenmeyen komut argümanı.");
   if (command === "help") printGuide(["kurulum", "ayarlar", "tasima"]);

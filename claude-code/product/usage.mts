@@ -1,4 +1,4 @@
-// Token and cost report from Claude Code transcripts (`/maliyet`, `/teshis`): transcripts carry
+// Token and cost report from Claude Code transcripts (`/teshis-maliyet`): transcripts carry
 // `message.usage` but no cost, so dollars are estimated from the list prices in `models.json`.
 import {existsSync, readdirSync, readFileSync, statSync} from 'node:fs';
 import {join} from 'node:path';

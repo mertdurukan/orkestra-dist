@@ -1,7 +1,7 @@
 ---
 name: is-raporu
 description: Full story and evidence report of one piece of work — why we started, where from, what we found, did, gained, can do now, where we stopped; root causes, data, decisions, problems in appendices (Orkestra)
-argument-hint: "[work folder | work number | ticket key] — empty: this chat's work"
+argument-hint: "[work folder | work number | ticket key | kapat] — empty: this chat's work"
 disable-model-invocation: true
 ---
 
@@ -31,7 +31,8 @@ Header: work name and ticket key; report time; work folder; branch and last comm
 - A4 Ne yaptık?: timeline table Tarih saat | Adım | Sonuç, built from commit times.
 - A5 Ne kazandık?: concrete outputs: numbers, files, verified results.
 - A6 Artık ne yapabiliyoruz?: table Yetenek | Önce | Şimdi | İş bitince.
-- A7 Nerede kaldık, sırada ne var?: done / next / after; "Senden beklenen" only what truly belongs to the user, else "şu an yok".
+- A7 Nerede kaldık, sırada ne var?: done / next / after, each with who does it (sen/ben); why we stopped, the real cause: waiting on the user, blocked (exact error), done, or drifted (a guess is "varsayım"); "Senden beklenen" only what truly belongs to the user, else "şu an yok".
+- A8 Karar bekleyenler: decisions only the user can make (asked and unanswered, an unrecorded fork, a recorded choice a later fact contradicts), numbered: cause in one line, the options, your recommendation. None: "yok".
 
 **B. Ayrıntı**
 - B0 Terimler: Terim | Bu işte anlamı.
@@ -48,6 +49,9 @@ Header: work name and ticket key; report time; work folder; branch and last comm
 - B11 Devreye alma (conditional): PR, target branch, approval state, environment order, rollback.
 - B12 Öğrenilenler (conditional: when the work closes).
 - B13 Kaynaklar: documents, scripts, outputs (paths); ticket, PR, commit links.
+
+## Closing check: the argument is "kapat" or the user is closing the chat
+Write no file. Account for every user request of this chat, none skipped: done (evidence named: commit, test count, file), dropped (the user's words), or open: partly done, not done, or waiting on a user decision. A claim without evidence is open. Reply only `**Açık işler (N):**`, one line per open item without a line limit: the remaining work ending in an action, then ` — ` and in one sentence what is lost or blocked if it stays undone. None open: `Açık iş yok: sohbetteki her istek kapandı.` Start none of the open items; change nothing.
 
 ## Rules
 - Every number and claim carries its source: file:line, commit hash, or query + environment + time. Evidence grade: kesin / güçlü / hipotez.

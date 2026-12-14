@@ -176,7 +176,7 @@ async function command(argv: string[], root: string) {
     return {here: measure(claudeDirOf()), devices};
   }
   if (command === 'usage') {
-    // Tokens and estimated dollars from Claude Code transcripts (`/maliyet`); with --session, its diagnosis (`/teshis`).
+    // Tokens and estimated dollars from Claude Code transcripts (`/teshis-maliyet`); with --session, its diagnosis.
     const days = Number(values.days ?? 7);
     if (subject || !(days > 0)) throw new Error('unknown command or excess arguments');
     return usage(claudeDirOf(), {days, session: values.session});
