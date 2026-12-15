@@ -1,7 +1,7 @@
 {
   "format": 1,
   "stamp": "f2393f0a171d",
-  "published": "2026-12-15T11:42:16Z",
+  "published": "2026-12-15T11:50:25Z",
   "product": {
     "agent-inputs.mts": "51384f77d88703522ea71f850b831d1f4f3883090ffc45075de2995f9a0f7223",
     "awaited.mts": "34eede60652e90cc8637548531e89cc3d49e5d7f9f0102f7731e8d5288013c37",
@@ -143,8 +143,8 @@
   },
   "packages": {
     "claude-code": {
-      ".claude-plugin/marketplace.json": "b97b8d598eb4dcf95627f9119cfaea9fbf157ccf7c9ec91cb2fdb9a8944761b6",
-      ".claude-plugin/plugin.json": "e2d0a37dca04c2df3083983f399470af2f9ab60e9d55ee083ea85aa02ff5557f",
+      ".claude-plugin/marketplace.json": "22c44aa688614ae41c7296e6f56cbefcd96ccc8bb921e5783ac251ad4c988859",
+      ".claude-plugin/plugin.json": "9f1ca7e4d63124df2a5a5e85d7a43014c793697131f4a865e5405df6574aa34a",
       "commands/araclar.md": "c412ba5ccd61c1233c8b3c7adb49389fd22eafe41b4e838b8e35443e5ccd2500",
       "commands/architect-review.md": "2cf4d722443797d0c2dc8da0f58e322f91d34ee65aefa9fea4ccb37fb1589ea9",
       "commands/caveman-commit.md": "9d4960db1a6124087ef6694fb45593cf7ebc518b5cf4e4f151bd63b2e92dd707",
@@ -191,6 +191,7 @@
       "skills/db-olcum/SKILL.md": "19328f83f177ebd7cd58ab906a1a524d2c136a267d299fc0e9afba28260b6fc6",
       "skills/harita/SKILL.md": "46aa7e6d61fb7814e5d4a980d84bddcd54df441e1e1c7cdd7f65432589dd1135",
       "skills/iddia-dereceleri/SKILL.md": "b7419409e1821f9bde96b762870a63f0baeaeea52f01ffa2d6df50a539a56901",
+      "skills/metin-sablonlari/SKILL.md": "9baca6664f9a98b7c1cbbfebd84a581e614fe7a8f0751ba47b2b5f6b6dc5467d",
       "skills/sade-excel/scripts/sade_excel.py": "ad17293264d9eeae857c784818eddd0dff94bd2dbc80c4ad565a7ae325882f22",
       "skills/sade-excel/SKILL.md": "00b3c3e4f5097a8aca4c20419868522d3c421f024d8cc670ea1ebcf517f84f39",
       "skills/sade-inceleme/SKILL.md": "829a2096231f60da5279d424afed9bb8e6fdd9ffc3dc022c39c8345fe641093f",
@@ -262,7 +263,7 @@
       "skills/work-report/SKILL.md": "3fc5a0ace6229c6528802f08bd6ae0e55195a1899c9089a26e1c7dc71ced50a0"
     }
   },
-  "commit": "74c687455766b78f804801ece995cfa4df039e56",
+  "commit": "9a7a0b88f117f365c398c2c31c640f1f941e6719",
   "source": "claude-code",
-  "signature": "0rmJqpaWDcjUEEcTpbnrtSI1CnSFBuPu3e2EkktZtBKzdGe6LMeMwZ9qxPCvo4aL/KzyJNh1wttCd2GhMcfBAQ=="
+  "signature": "AXF6iLSJc3u5n+KdrH6i1MqbE48zPjv46uRP6T4gsrbAAocV2JhhLgnXDfYwTFGUOFuGg6FBAyICHCNAKmIQCg=="
 }
