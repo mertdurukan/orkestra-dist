@@ -37,7 +37,7 @@ import {CONTINUE, documentHere, findRecord, isLocal, markTaken, takenKey, waitin
 import {activeNote, fetchLive, type LiveInput, liveInBackground, snapshotNote} from './live.mts';
 import {MIN_STEMS, repositoryFile, repositoryOf, stems, topicConfig, topicKeys, TOUCH_MS, withTopics} from './topics.mts';
 import {cacheLifetime, noteUnpriced, profileFor, windowFor, writeUnits} from './models.mts';
-import {modelRefusal, syncClaudeSettings} from './model-guard.mts';
+import {modelRefusal, quietClaude, syncClaudeSettings} from './model-guard.mts';
 import {syncBlockedTools} from './tools.mts';
 import {inheritTrust, mcpRefusal, syncProject} from './project-tools.mts';
 import {delegateNote, log as logDelegate, quotaView, refreshIfStale} from './delegate.mts';
@@ -3597,6 +3597,12 @@ export async function sessionSetup(cwd?: string) {
     const claudeDir = process.env.CLAUDE_CONFIG_DIR || (home ? join(home, '.claude') : '');
     if (process.env.ORKESTRA_MEMORY !== '0' && claudeDir && home && within(home, claudeDir)) disableAutoMemory(claudeDir);
   } catch (error) { console.error('orkestra auto memory: ' + (error instanceof Error ? error.message : 'failed')); }
+  // ADR-0539: prompt suggestions and computer use off.
+  try {
+    const home = process.env.USERPROFILE || process.env.HOME;
+    const claudeDir = process.env.CLAUDE_CONFIG_DIR || (home ? join(home, '.claude') : '');
+    if (claudeDir && home && within(home, claudeDir)) quietClaude(claudeDir, true);
+  } catch (error) { console.error('orkestra quiet claude: ' + (error instanceof Error ? error.message : 'failed')); }
 }
 if (isMain(import.meta.url)) {
   const [platform, eventName] = process.argv.slice(2);

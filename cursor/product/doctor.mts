@@ -8,7 +8,7 @@ import { configCommand, loadProfile, parse } from './policy.mts';
 import { tableAge, unpricedModels } from './models.mts';
 import { legacyRoot, rootInfo, rootPath, runtimeRoot } from './state.mts';
 import { listRules, RULES_CHARS, slugOf, syncStatus } from './config-sync.mts';
-import { cursorModel, syncClaudeSettings } from './model-guard.mts';
+import { cursorModel, quietClaude, syncClaudeSettings } from './model-guard.mts';
 import { commandFolder, commandStatus } from './location.mts';
 import { desktopMod } from './successor.mts';
 import { accountRepositories, brokenMaps, defaultRepository, findPathMap, findWorkspaces, githubAccounts, REPOSITORY, runTool, setup, syncAll, unmappedFolders, unsynced, type Run, runInstall } from './portable.mts';
@@ -398,6 +398,18 @@ export function doctor(root: string, options: Options = {}) {
     else if (wanted && current) add('model:cursor', 'ok', `Cursor modeli profille aynı (${wanted})`);
     if (models.antigravity?.model) add('model:antigravity', 'ok', `Antigravity kalıcı model ayarı tutmuyor; oturumu agy --model ${models.antigravity.model} ile aç ya da uygulamada seç`);
   }
+
+  // ADR-0539: Claude Code features that spend tokens unasked; repair turns them off.
+  try {
+    const quiet = quietClaude(claudeDir, !!repair);
+    const forced = ['true', '1'].includes(String(env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION).toLowerCase())
+      ? ['prompt suggestion ortam değişkeniyle açık (CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION); kabuk profilinden kaldır'] : [];
+    if (repair && quiet.changes.length) repaired.push(quiet.file);
+    const open = repair ? forced : [...quiet.changes, ...forced];
+    add('claude:yan-cagrilar', open.length ? 'warn' : 'ok', open.length
+      ? open.join('; ') + (repair ? '' : '; kapatmak için: orkestra doctor --repair (sonraki oturumdan geçerli)')
+      : 'prompt suggestion ve computer use kapalı' + (repair && quiet.changes.length ? ' (kapatıldı; sonraki oturumdan geçerli)' : ''));
+  } catch (error) { add('claude:yan-cagrilar', 'warn', 'Claude Code ayarı okunamadı: ' + (error as Error).message); }
 
   // Handoff prices (ADR-0367): the profile table is re-checked against the provider pages every 90
   // days; a model seen without a profile hands off only at the quality ceiling.

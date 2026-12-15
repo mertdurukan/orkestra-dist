@@ -112,6 +112,28 @@ export function syncClaudeSettings(root: string, claudeDir: string, apply = fals
   return {file, changes: plan.changes};
 }
 
+// ADR-0539: Claude Code features that spend tokens unasked are off in the user settings: prompt suggestions (a forked
+// call after every turn; the env switch wins over every other source) and computer use (its tools). Returns what was on.
+export function quietClaude(claudeDir: string, apply = false) {
+  const file = join(claudeDir, 'settings.json');
+  const settings = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) throw new Error('invalid Claude settings: ' + file);
+  const changes: string[] = [];
+  const env = {...settings.env}, deny: unknown[] = [...(settings.permissions?.deny ?? [])];
+  if (settings.promptSuggestionEnabled !== false || env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION !== 'false') changes.push('prompt suggestion açık');
+  if (!deny.includes('mcp__computer-use')) changes.push('computer use açık');
+  if (apply && changes.length) {
+    env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION = 'false';
+    if (!deny.includes('mcp__computer-use')) deny.push('mcp__computer-use');
+    const next = {...settings, promptSuggestionEnabled: false, env, permissions: {...settings.permissions, deny}};
+    mkdirSync(dirname(file), {recursive: true});
+    const temporary = file + '.' + process.pid + '.tmp';
+    writeFileSync(temporary, JSON.stringify(next, null, 2) + '\n');
+    renameWithRetry(temporary, file);
+  }
+  return {file, changes};
+}
+
 // Cursor keeps one model for every project in its CLI configuration; doctor compares it, never writes it.
 export function cursorModel(home: string): string | null {
   const file = join(home, '.cursor', 'cli-config.json');
