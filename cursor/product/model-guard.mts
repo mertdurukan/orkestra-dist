@@ -71,8 +71,15 @@ export function modelRefusal(event: ModelEvent, policy: Bag | undefined): {key: 
   }
   if (!listed.length || userChoice) return null;
   const model = event.platform === 'claude-code' ? answeringModel(event.transcript, event.agent) : event.model;
-  if (model && !modelAllowed(allowed, model)) return {key: 'model_denied', arg: JSON.stringify({model, allowed: listed, agent: !!event.agent})};
+  if (model && !modelAllowed(allowed, model) && !(event.platform === 'cursor' && cursorFamilyAllowed(listed, model)))
+    return {key: 'model_denied', arg: JSON.stringify({model, allowed: listed, agent: !!event.agent})};
   return null;
+}
+// ADR-0543: Cursor 2026.12.14 in agent mode names an effort model by its family alone (`gemini-4-neon` for
+// `--model gemini-4-neon-medium`) with no `model_params`; the effort is unseen, so a listed effort of that family passes.
+function cursorFamilyAllowed(listed: string[], model: string) {
+  const family = model.replace(/\[[^\]]*\]$/, '');
+  return listed.some(item => item.startsWith(family + '-') && EFFORTS.includes(item.slice(family.length + 1)));
 }
 
 // Claude Code user settings the `defaults` profile sets: each change as `field: old → new`.
@@ -154,8 +161,12 @@ export function cursorModel(home: string): string | null {
     const config = JSON.parse(readFileSync(file, 'utf8'));
     const id = config?.selectedModel?.modelId ?? config?.model?.modelId;
     if (typeof id !== 'string' || !id) return null;
-    // ADR-0506: a model with efforts is kept as its family and a `reasoning_effort` parameter; the listed id joins them.
-    const effort = (config?.selectedModel?.parameters ?? []).find((entry: any) => entry?.id === 'reasoning_effort')?.value;
-    return typeof effort === 'string' && effort && !id.endsWith('-' + effort) ? `${id}-${effort}` : id;
+    return withEffort(id, config?.selectedModel?.parameters);
   } catch { return null; }
+}
+// ADR-0506, ADR-0543: Cursor keeps a model with efforts as its family and a `reasoning_effort` parameter
+// (CLI config `parameters`, hook payload `model_params`); the listed id joins them.
+export function withEffort(id: string, params: unknown) {
+  const effort = Array.isArray(params) ? params.find((entry: any) => entry?.id === 'reasoning_effort')?.value : undefined;
+  return typeof effort === 'string' && /^[a-z]+$/i.test(effort) && !id.endsWith('-' + effort) ? `${id}-${effort}` : id;
 }
