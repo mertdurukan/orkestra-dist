@@ -37,7 +37,7 @@ import {CONTINUE, documentHere, findRecord, isLocal, markTaken, takenKey, waitin
 import {activeNote, fetchLive, type LiveInput, liveInBackground, snapshotNote} from './live.mts';
 import {MIN_STEMS, repositoryFile, repositoryOf, stems, topicConfig, topicKeys, TOUCH_MS, withTopics} from './topics.mts';
 import {cacheLifetime, noteUnpriced, profileFor, windowFor, writeUnits} from './models.mts';
-import {modelRefusal, quietClaude, syncClaudeSettings, withEffort} from './model-guard.mts';
+import {modelRefusal, quietClaude, syncClaudeSettings} from './model-guard.mts';
 import {syncBlockedTools} from './tools.mts';
 import {inheritTrust, mcpRefusal, syncProject} from './project-tools.mts';
 import {delegateNote, log as logDelegate, quotaView, refreshIfStale} from './delegate.mts';
@@ -174,10 +174,8 @@ function uriDrive(value: unknown) {
 // Cursor names the model by its slug (`composer-2.5`, `claude-opus-5-5-high`); a context choice the
 // user made (`model_params` `{id: 'context', value: '300k'}`) travels as the `[context=…]` suffix
 // `windowFor` reads.
-// The effort travels apart too (`gemini-4-neon` + `reasoning_effort` `medium`, ADR-0541) and joins the slug.
 function cursorModel(raw: Bag) {
-  const named = typeof raw.model === 'string' && raw.model ? raw.model : typeof raw.model_id === 'string' ? raw.model_id : undefined;
-  const model = named && withEffort(named, raw.model_params);
+  const model = typeof raw.model === 'string' && raw.model ? raw.model : typeof raw.model_id === 'string' ? raw.model_id : undefined;
   const context = Array.isArray(raw.model_params) ? raw.model_params.find((item: Bag) => item?.id === 'context')?.value : undefined;
   return model && typeof context === 'string' && /^\d+(?:\.\d+)?[km]$/i.test(context) && !model.includes('[') ? `${model}[context=${context}]` : model;
 }
@@ -3113,6 +3111,11 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
   // ADR-0537: a session started in a folder under a trusted one opens without the trust question.
   if (platform === 'claude-code' && event.phase === 'pre' && event.name === 'mcp__ccd_session__start_session' && typeof event.args?.cwd === 'string')
     try { inheritTrust(event.args.cwd); } catch {}
+  // ADR-0541: a chat the agent proposes on its own waits in the work state until the request is done.
+  if (platform === 'claude-code' && event.phase === 'pre' && event.name === 'mcp__ccd_session__start_session' && event.args?.initiation === 'own_initiative') {
+    save();
+    return {decision:'deny', reason:message(undefined, 'session_later')};
+  }
   // ADR-0473: Read reaches PreToolUse only for the large document gate; it counts toward no budget.
   // The credential gate (ADR-0439) still holds a Read; other platforms keep the full gate.
   if ((platform === 'claude-code' || platform === 'antigravity') && event.phase === 'pre' && isReadTool(event.name)) {

@@ -154,12 +154,8 @@ export function cursorModel(home: string): string | null {
     const config = JSON.parse(readFileSync(file, 'utf8'));
     const id = config?.selectedModel?.modelId ?? config?.model?.modelId;
     if (typeof id !== 'string' || !id) return null;
-    return withEffort(id, config?.selectedModel?.parameters);
+    // ADR-0506: a model with efforts is kept as its family and a `reasoning_effort` parameter; the listed id joins them.
+    const effort = (config?.selectedModel?.parameters ?? []).find((entry: any) => entry?.id === 'reasoning_effort')?.value;
+    return typeof effort === 'string' && effort && !id.endsWith('-' + effort) ? `${id}-${effort}` : id;
   } catch { return null; }
-}
-// ADR-0506, ADR-0541: Cursor keeps a model with efforts as its family and a `reasoning_effort` parameter
-// (CLI config `parameters`, hook payload `model_params`); the listed id joins them.
-export function withEffort(id: string, params: unknown) {
-  const effort = Array.isArray(params) ? params.find((entry: any) => entry?.id === 'reasoning_effort')?.value : undefined;
-  return typeof effort === 'string' && /^[a-z]+$/i.test(effort) && !id.endsWith('-' + effort) ? `${id}-${effort}` : id;
 }
