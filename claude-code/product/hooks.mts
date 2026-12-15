@@ -39,7 +39,7 @@ import {MIN_STEMS, repositoryFile, repositoryOf, stems, topicConfig, topicKeys, 
 import {cacheLifetime, noteUnpriced, profileFor, windowFor, writeUnits} from './models.mts';
 import {modelRefusal, syncClaudeSettings} from './model-guard.mts';
 import {syncBlockedTools} from './tools.mts';
-import {mcpRefusal, syncProject} from './project-tools.mts';
+import {inheritTrust, mcpRefusal, syncProject} from './project-tools.mts';
 import {delegateNote, log as logDelegate, quotaView, refreshIfStale} from './delegate.mts';
 import {commandKey, LONG_MS, predicted, recordDuration} from './background.mts';
 import {isMain, realPath} from './fsutil.mts';
@@ -2673,6 +2673,8 @@ type HookState = {question: boolean; approved: boolean; settings: boolean; promp
   // ADR-0447: the choice question the last answer ended with, recorded with the next prompt; the
   // project memory went into this session's context (or was looked up and matched nothing).
   asked?: string; recalled?: boolean;
+  // ADR-0537: the `Senden:` steps of the last answer that had them, until the user's next own prompt.
+  steps?: string;
   // ADR-0463: Cursor's prompt hook cannot add context, so the notes wait for the turn's first postToolUse.
   // The session's notes (rules, task, scope, environments, memory, handoff) wait until delivered; the
   // turn's notes (tree change, diagnosis, question) last one turn.
@@ -2982,6 +2984,13 @@ function handed(answer: string) {
   const block = lines.findLastIndex(line => SENDEN.test(line));
   return block >= 0 ? lines.slice(block).join('\n') : lines.join('\n').split(/\n\s*\n/).slice(-2).join('\n');
 }
+// ADR-0537: the step lines under the answer's last `Senden:` header, joined and clipped; null without one.
+export function shownSteps(answer: string) {
+  const lines = answer.trim().split('\n'), block = lines.findLastIndex(line => SENDEN.test(line));
+  if (block < 0) return null;
+  const steps = [lines[block].replace(SENDEN, ''), ...lines.slice(block + 1)].map(line => line.trim()).filter(Boolean);
+  return steps.length ? steps.join(' ').slice(0, 300) : null;
+}
 export function capabilityGap(answer: string | undefined) {
   return !!answer && awaited(answer) !== null && GAP.test(handed(answer));
 }
@@ -3095,6 +3104,9 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       JSON.stringify(event.args ?? {}) + (event.command ?? ''), () => chainIds(event.session, state.successorDocument));
   // Read comes for the viewable copy (ADR-0409, `handle`) and the work state document (ADR-0473); it moves no counter.
   if (event.phase === 'post' && isReadTool(event.name)) { noteRead(root, env, event, state); save(); return {}; }
+  // ADR-0537: a session started in a folder under a trusted one opens without the trust question.
+  if (platform === 'claude-code' && event.phase === 'pre' && event.name === 'mcp__ccd_session__start_session' && typeof event.args?.cwd === 'string')
+    try { inheritTrust(event.args.cwd); } catch {}
   // ADR-0473: Read reaches PreToolUse only for the large document gate; it counts toward no budget.
   // The credential gate (ADR-0439) still holds a Read; other platforms keep the full gate.
   if ((platform === 'claude-code' || platform === 'antigravity') && event.phase === 'pre' && isReadTool(event.name)) {
@@ -3184,6 +3196,10 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       const errors = fault && !state.question ? message(languageOf(root, event.cwd, env), 'silent_error_rule') : null;
       // Info question (ADR-0392): a short answer, every question turn; one line, after the other notes.
       const brief = state.question ? message(languageOf(root, event.cwd, env), 'question_rule') : null;
+      // ADR-0537: a turn a notification opened rewrote the last answer's `Senden:` steps (live 15.12.2026, RNV
+      // `54ca1dfc`: a failed background command); the user's own prompt ends the reminder.
+      if (!automated(event.prompt ?? '')) state.steps = undefined;
+      const shown = state.steps ? message('en', 'shown_steps', state.steps) : null;
       // ADR-0501: the index of the live ledger entries, once per session; Claude Code's memory files of this
       // folder move into the ledgers first. A successor's handoff carries the topic's decisions: it gets the
       // personal ones only.
@@ -3202,10 +3218,10 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       }
       if (platform === 'cursor') {
         state.carry = [state.carry, rules, opening, anchored, environments, delegation, remembered, handed?.context].filter(Boolean).join('\n\n') || undefined;
-        state.carryTurn = [notice, diagnosis, errors, brief].filter(Boolean).join('\n\n') || undefined;
+        state.carryTurn = [notice, diagnosis, errors, brief, shown].filter(Boolean).join('\n\n') || undefined;
         return topic?.notice ? {notice: topic.notice} : {};
       }
-      const compose = (handoff: string | undefined) => [rules, opening, anchored, environments, delegation, remembered, handoff, notice, diagnosis, errors, brief].filter(Boolean).join('\n\n');
+      const compose = (handoff: string | undefined) => [rules, opening, anchored, environments, delegation, remembered, handoff, notice, diagnosis, errors, brief, shown].filter(Boolean).join('\n\n');
       let context = compose(handed?.context);
       // ADR-0472: a document that would push the context past the hook limit goes by path; the successor reads it once.
       if (platform === 'claude-code' && handed?.document && context.length > HOOK_CONTEXT_CHARS) context = compose(message('en', 'handoff_document', handed.document) + (handed.late ? '\n\n' + handed.late : ''));
@@ -3227,6 +3243,7 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
   }
   // ADR-0447: the answer's choice question, kept for the next prompt (the user's answer).
   if (event.phase === 'stop' && event.message !== undefined) state.asked = decisionBlock(event.message) ?? undefined;
+  if (event.phase === 'stop' && event.message !== undefined) state.steps = shownSteps(event.message) ?? state.steps;
   // ADR-0414: a turn that leaves the user a sign-in or manual step without searching connected tools
   // continues once with the search rule; the turn is not over, so nothing below (branch archive) runs.
   if (event.phase === 'pre' && capabilitySearch(event)) state.searched = true;

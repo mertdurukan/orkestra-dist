@@ -13,7 +13,7 @@
 // not managed; `tools sync` seeds the list from the servers its last 30 chats called.
 import {closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync} from 'node:fs';
 import {homedir} from 'node:os';
-import {basename, dirname, join} from 'node:path';
+import {basename, dirname, isAbsolute, join, posix, resolve} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {atomicWrite, SETTINGS, INCLUDE} from './lean.mts';
 import {census, PROTECTED, projectSlug, projectsDir, RECENT} from './connectors.mts';
@@ -116,6 +116,26 @@ export function disablePlan(current: string[], known: Known, list: string[]) {
 }
 const claudeDir = () => process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
 const claudeJson = () => join(process.env.CLAUDE_CONFIG_DIR || homedir(), '.claude.json');
+// ADR-0537: the desktop app does not let a folder under `.claude/worktrees` inherit a trusted parent's
+// trust, so each session started in a new worktree asked "Trust this workspace?" (live 15.12.2026, `pe-1637`
+// under trusted `C:/Mert/RNV`). Before `start_session` runs, a folder under a trusted one gets its own key,
+// in the app's form (forward slashes). The home folder and a drive root pass nothing on, as in the app.
+// shortcut: `use_worktree: true` makes a folder whose name the app picks, so only a named `cwd` is covered.
+export function inheritTrust(folder: string, file = claudeJson()) {
+  if (!isAbsolute(folder) || !existsSync(file)) return false;
+  const fold = (path: string) => { const p = path.replace(/\\/g, '/').replace(/\/+$/, ''); return process.platform === 'win32' ? p.toLowerCase() : p; };
+  const config = JSON.parse(readFileSync(file, 'utf8')), projects = config.projects ?? {};
+  const trusted = new Set(Object.entries(projects).filter(([, entry]) => (entry as any)?.hasTrustDialogAccepted === true).map(([key]) => fold(key)));
+  const key = resolve(folder).replace(/\\/g, '/'), home = fold(homedir());
+  if (trusted.has(fold(key))) return false;
+  for (let dir = posix.dirname(key); dir !== posix.dirname(dir); dir = posix.dirname(dir)) {
+    if (fold(dir) === home || !dir.includes('/') || !trusted.has(fold(dir))) continue;
+    config.projects = {...projects, [key]: {...projects[key], hasTrustDialogAccepted: true}};
+    atomicWrite(file, JSON.stringify(config, null, 2));
+    return true;
+  }
+  return false;
+}
 export function configKey(folder: string) {
   const git = (arg: string) => {
     const run = spawnSync('git', ['-C', folder, 'rev-parse', '--path-format=absolute', arg], {encoding: 'utf8', windowsHide: true, timeout: 5000});
