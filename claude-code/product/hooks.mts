@@ -37,7 +37,7 @@ import {CONTINUE, documentHere, findRecord, isLocal, markTaken, takenKey, waitin
 import {activeNote, fetchLive, type LiveInput, liveInBackground, snapshotNote} from './live.mts';
 import {MIN_STEMS, repositoryFile, repositoryOf, stems, topicConfig, topicKeys, TOUCH_MS, withTopics} from './topics.mts';
 import {cacheLifetime, noteUnpriced, profileFor, windowFor, writeUnits} from './models.mts';
-import {modelRefusal, quietClaude, syncClaudeSettings} from './model-guard.mts';
+import {modelRefusal, quietClaude, syncClaudeSettings, withEffort} from './model-guard.mts';
 import {syncBlockedTools} from './tools.mts';
 import {inheritTrust, mcpRefusal, syncProject} from './project-tools.mts';
 import {delegateNote, log as logDelegate, quotaView, refreshIfStale} from './delegate.mts';
@@ -174,8 +174,10 @@ function uriDrive(value: unknown) {
 // Cursor names the model by its slug (`composer-2.5`, `claude-opus-5-5-high`); a context choice the
 // user made (`model_params` `{id: 'context', value: '300k'}`) travels as the `[context=…]` suffix
 // `windowFor` reads.
+// The effort travels apart too (`gemini-4-neon` + `reasoning_effort` `medium`, ADR-0541) and joins the slug.
 function cursorModel(raw: Bag) {
-  const model = typeof raw.model === 'string' && raw.model ? raw.model : typeof raw.model_id === 'string' ? raw.model_id : undefined;
+  const named = typeof raw.model === 'string' && raw.model ? raw.model : typeof raw.model_id === 'string' ? raw.model_id : undefined;
+  const model = named && withEffort(named, raw.model_params);
   const context = Array.isArray(raw.model_params) ? raw.model_params.find((item: Bag) => item?.id === 'context')?.value : undefined;
   return model && typeof context === 'string' && /^\d+(?:\.\d+)?[km]$/i.test(context) && !model.includes('[') ? `${model}[context=${context}]` : model;
 }
