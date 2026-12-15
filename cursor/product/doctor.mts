@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -14,12 +15,13 @@ import { desktopMod } from './successor.mts';
 import { accountRepositories, brokenMaps, defaultRepository, findPathMap, findWorkspaces, githubAccounts, REPOSITORY, runTool, setup, syncAll, unmappedFolders, unsynced, type Run, runInstall } from './portable.mts';
 import { onPath, scanHookTools } from './hook-tools.mts';
 import { waitingHandoffs } from './travel.mts';
+import { aiGuard } from './ai-izi.mts';
 
 type Check = {check: string; status: 'ok'|'warn'|'fail'; detail: string};
 // sources: the old root and its MSIX copies (tests pass their own); packages: where platform packages are installed.
 type Options = {project?: string; cwd?: string; home?: string; nodeVersion?: string; repair?: boolean; now?: number;
   claudeDir?: string; core?: string; sources?: {legacy: string | null; copies: string[]}; packages?: string;
-  runtime?: string; env?: NodeJS.ProcessEnv; run?: Run};
+  runtime?: string; env?: NodeJS.ProcessEnv; run?: Run; packageRoot?: string};
 
 const PROBE = 'doctor-probe';
 // ADR-0531: `present` says the tool is on this device; a hook is missing only where the tool is (14.12.2026: every
@@ -415,6 +417,20 @@ export function doctor(root: string, options: Options = {}) {
       : state('prompt_suggestion', 'prompt suggestion') + ', ' + state('computer_use', 'computer use')
         + (repair && quiet.changes.length ? ' (düzeltildi; sonraki oturumdan geçerli)' : ''));
   } catch (error) { add('claude:yan-cagrilar', 'warn', 'Claude Code ayarı okunamadı: ' + (error as Error).message); }
+
+  // ADR-0544: the git hook against AI names (dal adı, atıf) and the attribution switches; repair writes them.
+  // A test passing `home` keeps git's global configuration in that folder.
+  {
+    const gitEnv = options.home !== undefined ? {...process.env, GIT_CONFIG_GLOBAL: join(home, '.gitconfig')} : undefined;
+    const guard = aiGuard({home, claudeDir, packageRoot: options.packageRoot ?? env.ORKESTRA_PACKAGE_ROOT, apply: !!repair, env: gitEnv});
+    if (repair) repaired.push(...guard.written.filter(file => !repaired.includes(file)));
+    const branch = spawnSync('git', ['branch', '--show-current'], {cwd, encoding: 'utf8', windowsHide: true}).stdout?.trim() ?? '';
+    const prefix = branch.startsWith('claude/') ? [`bu çalışma kopyasının dalı ${branch}: Claude uygulamasında Ayarlar → Code → Branch prefix'i feature yap (hesap ayarı, dosyası yok)`] : [];
+    const open = [...(repair ? [] : guard.changes), ...guard.problems, ...prefix];
+    add('ai-izi', open.length ? 'warn' : 'ok', open.length
+      ? open.join('; ') + (!repair && guard.changes.length ? '; düzeltmek için: orkestra doctor --repair' : '')
+      : 'dal adı ve commit/PR atfı denetimi kurulu' + (repair && guard.changes.length ? ' (düzeltildi)' : ''));
+  }
 
   // Handoff prices (ADR-0367): the profile table is re-checked against the provider pages every 90
   // days; a model seen without a profile hands off only at the quality ceiling.

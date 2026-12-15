@@ -34,6 +34,9 @@ export function gitDir(tree: string): string | null {
 // Branches found open, by ref: `<branch tip> <target tip>`. Both unchanged means the verdict stands.
 export type Open = Record<string, string>;
 
+// A Claude desktop session branch: `claude/…`, or under the account's own prefix (ADR-0544: `feature/…` once the
+// prefix is not `claude`), `<prefix>/<words>-<6 hex>`.
+export const sessionBranch = (name: string) => name.startsWith('claude/') || /^[A-Za-z0-9][\w.-]*\/[a-z0-9-]+-[0-9a-f]{6}$/.test(name);
 // Session branches (`claude/…`) whose tip the target already contains and that no work tree has
 // checked out move to refs/arsiv/birlesti/<branch> (ADR-0427): the commit stays reachable, the branch
 // list shows only open work. A session's branch stays while its work tree lives; it goes at a later
@@ -47,7 +50,7 @@ export function archiveMerged(tree: string, target: string, known: Open = {}):
   const targetRef = 'refs/heads/' + target;
   const repo = gitDir(tree);
   if (!repo) return {archived: [], failed: ['git deposu yok'], open: {}, checked: 0};
-  const heads = run(repo, ['for-each-ref', '--format=%(objectname) %(refname)', 'refs/heads/claude/']);
+  const heads = run(repo, ['for-each-ref', '--format=%(objectname) %(refname)', 'refs/heads/']);
   const list = run(repo, ['worktree', 'list', '--porcelain']);
   const targetTip = run(repo, ['rev-parse', targetRef + '^{commit}']);
   const targetTree = run(repo, ['rev-parse', targetRef + '^{tree}']);
@@ -57,7 +60,7 @@ export function archiveMerged(tree: string, target: string, known: Open = {}):
     return {archived, failed: [!heads.ok ? 'git for-each-ref' : !list.ok ? 'git worktree list' : target + ' dalı yok'], open, checked};
   const held = new Set(list.out.split('\n').filter(line => line.startsWith('branch ')).map(line => line.slice(7).trim()));
   // One call answers the ancestor test for every branch.
-  const merged = run(repo, ['for-each-ref', '--merged=' + targetRef, '--format=%(refname)', 'refs/heads/claude/']);
+  const merged = run(repo, ['for-each-ref', '--merged=' + targetRef, '--format=%(refname)', 'refs/heads/']);
   const ancestors = new Set(merged.ok ? merged.out.split('\n').filter(Boolean) : []);
   const picked = (tip: string) => { const cherry = run(repo, ['cherry', targetRef, tip]);
     return cherry.ok && !cherry.out.split('\n').some(line => line.startsWith('+')); };
@@ -65,7 +68,7 @@ export function archiveMerged(tree: string, target: string, known: Open = {}):
     || run(repo, ['merge-tree', '--write-tree', '--no-messages', targetRef, tip]).out.split('\n')[0] === targetTree.out;
   for (const line of heads.out.split('\n').filter(Boolean)) {
     const [tip, ref] = line.split(' ');
-    if (held.has(ref)) continue;
+    if (held.has(ref) || !sessionBranch(ref.slice('refs/heads/'.length))) continue;
     const verdict = tip + ' ' + targetTip.out;
     if (known[ref] === verdict) { open[ref] = verdict; continue; }
     checked++;

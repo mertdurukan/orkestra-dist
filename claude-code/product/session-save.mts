@@ -11,6 +11,7 @@ import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {unstageSecrets} from './successor.mts';
+import {sessionBranch} from './branch-archive.mts';
 
 export type SaveState = 'clean' | 'committed' | 'snapshot' | 'merged' | 'failed';
 export type PushState = true | false | 'closed';
@@ -231,7 +232,7 @@ export function pushCommittedTree(
   });
 }
 
-// Archive delivery (ADR-0528): a Claude Desktop session branch (claude/…) is rebased onto origin's default
+// Archive delivery (ADR-0528): a Claude Desktop session branch (claude/…, ADR-0544: or `<prefix>/<name>-<6 hex>`) is rebased onto origin's default
 // branch and pushed there. The user's checkout and local default branch are not touched. Runs after
 // saveTree, only when the push policy opens the default branch. A conflict or a failed push puts the
 // branch back where it was; the failure waits in delivery-failed.jsonl for the repository's next SessionStart.
@@ -239,7 +240,7 @@ const failedPath = (root: string) => join(root, 'state', 'delivery-failed.jsonl'
 const repoOf = (tree: string) => { const dir = git(tree, ['rev-parse', '--git-common-dir']); return dir.ok && dir.out ? foldKey(resolve(tree, dir.out)) : ''; };
 export function deliverToMain(tree: string, options: {label: string; session: string; root?: string; push?: (branch: string) => boolean}): SaveRecord | null {
   const branch = git(tree, ['branch', '--show-current']).out;
-  if (!branch.startsWith('claude/') || !hasOrigin(tree)) return null;
+  if (!sessionBranch(branch) || !hasOrigin(tree)) return null;
   const main = [...defaultBranches(tree)][0];
   if (!options.push?.(main)) return null;
   const at = new Date().toISOString(), start = git(tree, ['rev-parse', 'HEAD']).out;

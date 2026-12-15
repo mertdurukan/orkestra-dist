@@ -3564,6 +3564,18 @@ async function userCommand() {
     if (within(home, folder)) ensureCommand(packageRoot, {folder});
   } catch (error) { console.error('orkestra user command: ' + (error instanceof Error ? error.message : 'failed')); }
 }
+// ADR-0544: the git hook against AI names and the attribution switches, on every machine; only with the user's own folders.
+async function aiGuardHere() {
+  const home = process.env.USERPROFILE || process.env.HOME;
+  const claudeDir = process.env.CLAUDE_CONFIG_DIR || (home ? join(home, '.claude') : '');
+  if (!home || !claudeDir || !within(home, claudeDir)) return;
+  try {
+    const {aiGuard} = await import('./ai-izi.mts');
+    // git reads its global file from HOME: the same home as the Claude folder (a test redirects USERPROFILE only).
+    const result = aiGuard({home, claudeDir, packageRoot: process.env.ORKESTRA_PACKAGE_ROOT, apply: true, env: {...process.env, HOME: home}});
+    for (const problem of result.problems) console.error('orkestra ai-izi: ' + problem);
+  } catch (error) { console.error('orkestra ai-izi: ' + (error instanceof Error ? error.message : 'failed')); }
+}
 // Session setup on this machine (ADR-0506: from every Claude Code session start, plain or after a compaction;
 // it ran only after a compaction since the start went through the hook server, ADR-0373).
 export async function sessionSetup(cwd?: string) {
@@ -3578,6 +3590,7 @@ export async function sessionSetup(cwd?: string) {
     } catch { /* a missing desktop never blocks a session */ }
   }
   await userCommand();
+  await aiGuardHere();
   // Model defaults (ADR-0403): the `defaults` profile's Claude Code models go into the user settings,
   // for the next session; only with the user's own configuration folder (tests redirect it).
   try {
@@ -3627,7 +3640,7 @@ if (isMain(import.meta.url)) {
   }
   // ADR-0469: the Cursor plugin has no session start hook; its prompt hook writes the command instead
   // (an unchanged file is only compared), so `/planla` can open the task from the agent's shell.
-  if (platform === 'cursor' && eventName === 'beforeSubmitPrompt') await userCommand();
+  if (platform === 'cursor' && eventName === 'beforeSubmitPrompt') { await userCommand(); await aiGuardHere(); }
   // SessionStart has no gate; it records the session model (a prompt that opens the task needs it,
   // ADR-0366) and puts an open task into the context.
   try {

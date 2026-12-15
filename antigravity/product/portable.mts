@@ -4,7 +4,7 @@
 // result back. The file list of the last sync tells a local deletion from a file new in the repository.
 // Every mirrored file is scanned for secrets first; one found stops the run before anything is committed.
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +16,7 @@ import { handoffDirectories } from './travel.mts';
 import { fetchLive } from './live.mts';
 import { noteCeilingMeasurement } from './ceiling-measure.mts';
 import { ensureHookTools } from './hook-tools.mts';
+import { aiGuard } from './ai-izi.mts';
 
 export const SYNC_EVERY_MS = 2 * 60_000;
 const LOCK_STALE_MS = 10 * 60_000;
@@ -376,7 +377,12 @@ export function setup(root: string, claudeDir: string, url?: string, maps: strin
   const packageRoot = options.packageRoot ?? process.env.ORKESTRA_PACKAGE_ROOT;
   const command = packageRoot && existsSync(join(packageRoot, 'entry.mjs')) ? ensureCommand(packageRoot, {folder: commandFolder(home)}) : [];
   const workspaces = findWorkspaces(root, claudeDir, true);
-  const left = [...unmappedFolders(root, platform).map(path => `klasörü bulunamadı: ${path}; orkestra setup --map "${path}=BU_CIHAZDAKI_KLASOR"`),
+  // ADR-0544: the git hook against AI names and the attribution switches; only for this home's own Claude folder
+  // (a run with another one, as in tests, leaves the user's files alone); a test passing `home` keeps git's config there.
+  const own = resolve(claudeDir) === resolve(process.env.CLAUDE_CONFIG_DIR || join(home, '.claude'));
+  const guard = own ? aiGuard({home, claudeDir, packageRoot, apply: true,
+    env: options.home !== undefined ? {...process.env, GIT_CONFIG_GLOBAL: join(home, '.gitconfig')} : undefined}) : {problems: []};
+  const left = [...guard.problems,...unmappedFolders(root, platform).map(path => `klasörü bulunamadı: ${path}; orkestra setup --map "${path}=BU_CIHAZDAKI_KLASOR"`),
     ...workspaces.missing.map(name => `${name} projesinin bu cihazdaki klasörü bilinmiyor${workspaces.ambiguous[name] ? ' (birden çok klon: ' + workspaces.ambiguous[name].join(', ') + ')' : ''}; orkestra setup --workspace "${name}=KLASOR"`),
     ...command.filter(entry => !entry.written && entry.reason !== 'güncel').map(entry => `orkestra komutu yazılmadı (${entry.reason}): ${entry.path}`),
     ...result.hookTools.filter(entry => entry.state === 'failed' || entry.state === 'unknown').map(entry => `hook programı kurulamadı: ${entry.program} (${entry.error})${entry.command ? '; kur: ' + entry.command : ''}`)];
