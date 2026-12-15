@@ -2997,6 +2997,10 @@ export function capabilityGap(answer: string | undefined) {
 // ADR-0482: an answer that asks leave for work the agent can do ("yapayım mı?", "İstersen …", "onay verirsen",
 // "want me to", a recommended option list). Measured 2026-11-27..12-07: 10-16% of turns, against 3-5% before.
 const LEAVE = /(?<!\p{L})[İIiı]sterse(?:n|niz)(?!\p{L})|(?<!\p{L})[İIiı]ster mis(?:in|iniz)(?!\p{L})|\p{L}(?:ayım|eyim)\s+m[ıi](?!\p{L})|(?<!\p{L})onay(?:\s+ver|lars)\p{L}*|\b(?:shall|should) I\b|\b(?:want|would you like) me to\b/iu;
+// ADR-0538: opening a new chat is the user's step: the app refuses start_session and its card in a turn a hook
+// re-opened (live 15.12.2026), so a Stop that continues such an answer only wastes a turn. Every Stop re-prompt checks it.
+const USER_ONLY = /(?<!\p{L})(?:yeni|ayrı|yan)\s+(?:bir\s+)?(?:sohbet|oturum)|(?<!\p{L})sohbet(?:i|te)?\s+(?:aç|başlat)|\b(?:new|separate|side)\s+(?:chat|session)\b/iu;
+const userOnly = (answer: string | undefined) => !!answer && USER_ONLY.test(handed(answer));
 export function leaveAsk(answer: string | undefined) {
   if (!answer) return false;
   // A quoted phrase names an ask, it does not make one (live 07.12.2026: 'answer "yapayım mı?" diye biterse').
@@ -3247,7 +3251,9 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
   // ADR-0414: a turn that leaves the user a sign-in or manual step without searching connected tools
   // continues once with the search rule; the turn is not over, so nothing below (branch archive) runs.
   if (event.phase === 'pre' && capabilitySearch(event)) state.searched = true;
-  if (event.phase === 'stop' && !event.repeat && !state.searched && capabilityGap(event.message)) {
+  // ADR-0538: no Stop re-prompt for an answer that leaves the user the opening of a new chat.
+  const reprompt = event.phase === 'stop' && !event.repeat && !userOnly(event.message);
+  if (reprompt && !state.searched && capabilityGap(event.message)) {
     // The turn goes on, so a wind-up stays for its next Stop (live 01.12.2026: forgotten here, the
     // repeated Stop handed nothing off and the user's next request was handed off unanswered).
     state.wrap = wrapped;
@@ -3255,7 +3261,7 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
     return {block: true, reason: message('en', 'search_tools_first')};
   }
   // ADR-0493: an answer whose `Senden:` block repeats another chat's steps goes on once to move them into the body.
-  const foreign = event.phase === 'stop' && !event.repeat ? foreignAsks(event.message, state.foreign) : [];
+  const foreign = reprompt ? foreignAsks(event.message, state.foreign) : [];
   if (foreign.length) {
     state.wrap = wrapped;
     save();
@@ -3263,7 +3269,7 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
   }
   // ADR-0482, ADR-0483: an answer that ends asking leave goes on once; the model judges whether the user asked
   // for a plan (the answer stands) or for work (do it now). A question turn ends as it is.
-  if (event.phase === 'stop' && !event.repeat && state.prompt && !state.question && leaveAsk(event.message)) {
+  if (reprompt && state.prompt && !state.question && leaveAsk(event.message)) {
     state.wrap = wrapped;
     save();
     return {block: true, reason: message('en', 'no_leave_ask')};
