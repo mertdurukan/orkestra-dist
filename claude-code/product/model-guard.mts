@@ -113,19 +113,31 @@ export function syncClaudeSettings(root: string, claudeDir: string, apply = fals
 }
 
 // ADR-0539: Claude Code features that spend tokens unasked are off in the user settings: prompt suggestions (a forked
-// call after every turn; the env switch wins over every other source) and computer use (its tools). Returns what was on.
-export function quietClaude(claudeDir: string, apply = false) {
+// call after every turn; the env switch wins over every other source) and computer use (its tools). ADR-0540: the
+// `claude` profile section turns one back on (`on`); then the keys Orkestra wrote are taken back. Returns what differs.
+export function quietClaude(claudeDir: string, apply = false, want: Bag = {}) {
   const file = join(claudeDir, 'settings.json');
   const settings = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) throw new Error('invalid Claude settings: ' + file);
-  const changes: string[] = [];
+  const changes: string[] = [], next = structuredClone(settings);
   const env = {...settings.env}, deny: unknown[] = [...(settings.permissions?.deny ?? [])];
-  if (settings.promptSuggestionEnabled !== false || env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION !== 'false') changes.push('prompt suggestion açık');
-  if (!deny.includes('mcp__computer-use')) changes.push('computer use açık');
-  if (apply && changes.length) {
+  const suggestOff = settings.promptSuggestionEnabled === false || env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION === 'false';
+  if (want.prompt_suggestion === 'on') {
+    if (suggestOff) changes.push('prompt suggestion kapalı, ayar açık istiyor');
+    if (settings.promptSuggestionEnabled === false) delete next.promptSuggestionEnabled;
+    if (env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION === 'false') delete env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION;
+  } else {
+    if (settings.promptSuggestionEnabled !== false || env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION !== 'false') changes.push('prompt suggestion açık');
+    next.promptSuggestionEnabled = false;
     env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION = 'false';
-    if (!deny.includes('mcp__computer-use')) deny.push('mcp__computer-use');
-    const next = {...settings, promptSuggestionEnabled: false, env, permissions: {...settings.permissions, deny}};
+  }
+  const at = deny.indexOf('mcp__computer-use');
+  if (want.computer_use === 'on') {
+    if (at >= 0) { changes.push('computer use kapalı, ayar açık istiyor'); deny.splice(at, 1); }
+  } else if (at < 0) { changes.push('computer use açık'); deny.push('mcp__computer-use'); }
+  if (apply && changes.length) {
+    next.env = env;
+    next.permissions = {...settings.permissions, deny};
     mkdirSync(dirname(file), {recursive: true});
     const temporary = file + '.' + process.pid + '.tmp';
     writeFileSync(temporary, JSON.stringify(next, null, 2) + '\n');

@@ -399,16 +399,21 @@ export function doctor(root: string, options: Options = {}) {
     if (models.antigravity?.model) add('model:antigravity', 'ok', `Antigravity kalıcı model ayarı tutmuyor; oturumu agy --model ${models.antigravity.model} ile aç ya da uygulamada seç`);
   }
 
-  // ADR-0539: Claude Code features that spend tokens unasked; repair turns them off.
+  // ADR-0539: Claude Code features that spend tokens unasked; repair turns them off. ADR-0540: `on` in the
+  // defaults profile (`settings-set defaults.claude.FIELD on`) keeps one open and is no warning.
   try {
-    const quiet = quietClaude(claudeDir, !!repair);
-    const forced = ['true', '1'].includes(String(env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION).toLowerCase())
+    let want: Record<string, string> = {};
+    try { want = loadProfile(root, 'default').policy?.claude ?? {}; } catch { /* reported above */ }
+    const quiet = quietClaude(claudeDir, !!repair, want);
+    const forced = want.prompt_suggestion !== 'on' && ['true', '1'].includes(String(env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION).toLowerCase())
       ? ['prompt suggestion ortam değişkeniyle açık (CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION); kabuk profilinden kaldır'] : [];
     if (repair && quiet.changes.length) repaired.push(quiet.file);
     const open = repair ? forced : [...quiet.changes, ...forced];
+    const state = (field: string, name: string) => name + (want[field] === 'on' ? ' açık (ayarla)' : ' kapalı');
     add('claude:yan-cagrilar', open.length ? 'warn' : 'ok', open.length
-      ? open.join('; ') + (repair ? '' : '; kapatmak için: orkestra doctor --repair (sonraki oturumdan geçerli)')
-      : 'prompt suggestion ve computer use kapalı' + (repair && quiet.changes.length ? ' (kapatıldı; sonraki oturumdan geçerli)' : ''));
+      ? open.join('; ') + (repair ? '' : '; düzeltmek için: orkestra doctor --repair (sonraki oturumdan geçerli)')
+      : state('prompt_suggestion', 'prompt suggestion') + ', ' + state('computer_use', 'computer use')
+        + (repair && quiet.changes.length ? ' (düzeltildi; sonraki oturumdan geçerli)' : ''));
   } catch (error) { add('claude:yan-cagrilar', 'warn', 'Claude Code ayarı okunamadı: ' + (error as Error).message); }
 
   // Handoff prices (ADR-0367): the profile table is re-checked against the provider pages every 90

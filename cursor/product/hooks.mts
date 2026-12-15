@@ -3597,11 +3597,11 @@ export async function sessionSetup(cwd?: string) {
     const claudeDir = process.env.CLAUDE_CONFIG_DIR || (home ? join(home, '.claude') : '');
     if (process.env.ORKESTRA_MEMORY !== '0' && claudeDir && home && within(home, claudeDir)) disableAutoMemory(claudeDir);
   } catch (error) { console.error('orkestra auto memory: ' + (error instanceof Error ? error.message : 'failed')); }
-  // ADR-0539: prompt suggestions and computer use off.
+  // ADR-0539: prompt suggestions and computer use off; ADR-0540: `defaults.claude.FIELD on` keeps one on.
   try {
     const home = process.env.USERPROFILE || process.env.HOME;
     const claudeDir = process.env.CLAUDE_CONFIG_DIR || (home ? join(home, '.claude') : '');
-    if (claudeDir && home && within(home, claudeDir)) quietClaude(claudeDir, true);
+    if (claudeDir && home && within(home, claudeDir)) quietClaude(claudeDir, true, loadProfile(rootPath(), 'default').policy?.claude);
   } catch (error) { console.error('orkestra quiet claude: ' + (error instanceof Error ? error.message : 'failed')); }
 }
 if (isMain(import.meta.url)) {

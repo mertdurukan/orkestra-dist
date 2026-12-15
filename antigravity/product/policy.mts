@@ -156,7 +156,7 @@ export function validateConfig(data: unknown) {
   if (settings.defaults!==undefined) entries.push(['defaults',settings.defaults]);
   for (const [name,v] of entries) within(name, () => {
     identifier(name);
-    const p=object(v,['mode','imported_mode','language','allowed_models','models','limits','environments','agent_inputs','large_reads','knowledge','archive',...Object.keys(fields),
+    const p=object(v,['mode','imported_mode','language','allowed_models','models','limits','environments','agent_inputs','large_reads','knowledge','archive','claude',...Object.keys(fields),
       ...REMOVED_SECTIONS]);
     for (const section of REMOVED_SECTIONS) delete p[section];
     if (p.limits!==undefined) validateLimits(p.limits);
@@ -169,6 +169,9 @@ export function validateConfig(data: unknown) {
     // ADR-0528: a Claude Desktop session branch goes into the default branch and is pushed at session end (default on).
     if (p.archive!==undefined) for (const [key,item] of Object.entries(object(p.archive,['merge'])))
       if (typeof item!=='boolean') throw new Error('invalid setting: archive.' + key);
+    // ADR-0540: Claude Code features Orkestra turns off (ADR-0539) come back with `on`; only the defaults section counts.
+    if (p.claude!==undefined) for (const [key,item] of Object.entries(object(p.claude,['prompt_suggestion','computer_use'])))
+      if (!['on','off'].includes(item as string)) throw new Error('invalid setting: claude.' + key);
     if (p.mode!==undefined && !MODES.includes(p.mode)) throw new Error('invalid mode');
     if (p.imported_mode!==undefined && !MODES.includes(p.imported_mode)) throw new Error('invalid mode');
     if (p.language!==undefined && !LANGUAGES.includes(p.language)) throw new Error('invalid language');
