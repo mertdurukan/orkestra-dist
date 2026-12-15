@@ -154,7 +154,7 @@ not enforced.
   names the syntax of the command it came from (I-270, 2026-11-25).
 - Every refusal is `deny` with a reason, on all three platforms. No platform `ask` is produced,
   because not every platform enforces it (ADR-0349).
-- Blocking gates: deletion guard (mass or irreversible deletes, always denied); configuration guard
+- Blocking gates: force push guard (always denied; deletes pass, ADR-0546); configuration guard
   (direct writes to `<root>/config` and `<root>/state`) and settings request (`settings-set` and
   `settings-import` pass only with the user's settings request in that turn); write lock (stage 1 and
   turns whose prompt ends with `?`); scope (`start|replan --scope PATH`, workspace-relative prefixes;

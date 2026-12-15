@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Platform hook entry: `node hooks.mts PLATFORM EVENT` reads the platform's hook JSON on stdin.
-// Blocking gates (deletion guard, configuration guard, settings request, stage and question write
+// Blocking gates (force push guard, configuration guard, settings request, stage and question write
 // lock, scope, working-tree write lock, loop guard, paused task, loop budget, external operation permission)
 // and the task record (checkpoint, token usage, actual model, handoff) run here, so
 // the model never calls a record command. A passing gate adds no text to the model's context.
@@ -240,90 +240,11 @@ export function antigravityLastAnswer(transcript: string | undefined): string | 
 }
 
 // ---- gates ---------------------------------------------------------------------------------
-const FILE_DELETION: RegExp[] = [
-  /\brm\s+(?:-[a-z]*\s+)*-[a-z]*(?:r[a-z]*f|f[a-z]*r)\b/i, /\brm\s+(?:-[a-z]+\s+)*(?:-r|-R|--recursive)\b/,
-  /\bremove-item\b[^|;]*-recurse\b/i, /\b(?:rmdir|rd)\s+\/s\b/i, /\bdel\s+(?:\/[a-z]\s+)*\/s\b/i,
-  /\bgit\s+clean\s+-[a-z]*f/i, /\bgit\s+reset\s+--hard\b/i,
-  /\bgit\s+branch\s+-D\b/, /\bfind\b.*\s-delete\b/i];
-const SQL_DELETION: RegExp[] = [/\bdrop\s+(?:table|database|schema)\b/i, /\btruncate\s+(?:table\s+)?\w/i,
-  /\bdelete\s+from\s+[\w."]+\s*(?:;|$|')/i];
-export function deletion(text: string | undefined) {
-  return !!text && [...FILE_DELETION, ...SQL_DELETION].some(pattern => pattern.test(text));
-}
-// A shell line deletes when a command it runs does (ADR-0423). Programs that only show or search
-// text, and a git commit's or tag's message, are data: "TRUNCATE" in a commit message was refused
-// (30.11.2026). A recursive remove whose every target is a temp or scratch folder is free. SQL text
-// counts on the whole line once it runs any other program (a client may read it from a heredoc).
-const DATA_PROGRAMS = new Set(['echo','printf','cat','head','tail','wc','grep','rg','ls','dir','sort','uniq','less','more',
-  'select-string','write-output','write-host','get-content','get-childitem','test-path']);
-const MOVES = new Set(['cd','pushd','popd','set-location','sl','chdir']);
-const REMOVERS = new Set(['rm','remove-item','rmdir','rd','del','ri']);
-const GIT_DATA = new Set(['commit','tag','notes','log','show','grep','status','diff']);
-function scratchOnly(words: Word[], cwd: string, moved: boolean, bound: Map<string, string>) {
-  const targets = words.slice(1).filter(word => word.dynamic || !word.text.startsWith('-'));
-  return targets.length > 0 && targets.every(word => {
-    const value = word.dynamic ? /^\$(\w+)((?:[\\/][^$`]*)?)$/.exec(word.text) : null;
-    if (word.dynamic && !(value && bound.has(value[1]))) return false;
-    const path = drivePath((value ? bound.get(value[1]) + value[2] : word.text).replace(/^~(?=[\\/]|$)/, () => homedir()));
-    if (!isAbsolute(path) && moved) return false;
-    return scratch(resolve(cwd, path));
-  });
-}
 // A temp or scratch target: inside a git work tree only its path within the tree counts, so a
 // repository that happens to live under the temp folder is no scratch (ADR-0423).
 function scratch(target: string) {
   const tree = workTree(target);
   return tree ? SCRATCH.test(relative(tree, target)) : SCRATCH.test(target) || within(tmpdir(), target);
-}
-// One literal word: `"..."` or `'...'` without expansion, or a bare word without quotes, escapes or operators.
-const LITERAL = String.raw`(?:"((?:[^"$\x60\\]|\\(?![\\"$\x60\n]))*)"|'([^']*)'|([^\s"'$\x60;&|<>(){}\\]+))`;
-// Names the line binds at its start to a literal (`S="/tmp/x"; rm -rf "$S"`), before anything runs, and
-// never binds or reads into again: their value is known (ADR-0454; 17 scratch removes refused, 27.11–03.12.2026).
-// Stricter than `bindings`: a removal must not read a value bound later or only inside a subshell.
-function literalBindings(command: string) {
-  const bound = new Map<string, string>(), text = withoutBodies(command);
-  const head = new RegExp(String.raw`^\s*([A-Za-z_]\w*)=${LITERAL}\s*(?:;|&&|\n)`);
-  for (let at = 0, match; (match = head.exec(text.slice(at))); at += match[0].length) {
-    const name = match[1], other = (pattern: string) => (text.match(new RegExp(pattern, 'g')) ?? []).length;
-    if (other(String.raw`(?:^|[\s;&|(])${name}\+?=`) === 1 && !other(String.raw`(?:^|[\s;&|(])${name}(?=$|[\s;&|)])`)
-      && !other(String.raw`\$\{${name}[^}]*=`)) bound.set(name, match[2] ?? match[3] ?? match[4]);
-  }
-  return bound;
-}
-// A literal absolute `cd` that opens a chain of `&&` only moves every command after it: a failed `cd`
-// stops the chain, while `;`, `||`, a line break or `&` would run the rest in the old folder (ADR-0454).
-function chainStart(command: string) {
-  const text = withoutBodies(command);
-  const match = new RegExp(String.raw`^\s*(?:cd|pushd|chdir)\s+${LITERAL}\s*&&`).exec(text);
-  if (!match || /;|\|\||\n|(?:^|[^&>])&(?![&>])/.test(text.slice(match[0].length))) return null;
-  const path = drivePath((match[1] ?? match[2] ?? match[3]).replace(/^~(?=[\\/]|$)/, () => homedir()));
-  return isAbsolute(path) ? resolve(path) : null;
-}
-export function shellDeletion(command: string | undefined, cwd: string) {
-  if (!command) return false;
-  const {runs, code} = invoked(command);
-  if (code.some(deletion)) return true;
-  const bound = literalBindings(command), start = chainStart(command);
-  let moved = false, opaque = false, started = false;
-  for (const words of runs) {
-    const text = words.map(word => word.text).join(' ');
-    const program = words[0].dynamic ? '' : words[0].text.toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '');
-    if (program === 'git') {
-      if (GIT_DATA.has(gitSubcommand(words) ?? '')) continue;
-      if (deletion(text)) return true;
-      continue;
-    }
-    if (DATA_PROGRAMS.has(program)) continue;
-    if (MOVES.has(program)) {
-      const target = words.length === 2 && !words[1].dynamic ? resolve(drivePath(words[1].text.replace(/^~(?=[\\/]|$)/, () => homedir()))) : null;
-      if (start && !started && !moved && target === start) { started = true; cwd = start; } else moved = true;
-      continue;
-    }
-    if (REMOVERS.has(program) && scratchOnly(words, cwd, moved, bound)) continue;
-    if (deletion(text)) return true;
-    opaque = true;
-  }
-  return opaque && SQL_DELETION.some(pattern => pattern.test(command));
 }
 // A force push rewrites remote history. Only a push the line runs counts, as in `externalAction`:
 // a commit message or a grep pattern that mentions one is data (27.11.2026). Inline code and a
@@ -1859,8 +1780,8 @@ export function gate(event: HookEvent, context: Context): Outcome {
 function decide(event: HookEvent, context: Context): Outcome {
   const language = context.profile.policy?.language;
   const deny = (key: string, arg = ''): Outcome => ({decision:'deny', reason:message(language, key, arg)});
-  const sql = event.tool === 'mcp' ? pick(event.args, ['sql','query','statement']) : undefined;
-  if (shellDeletion(event.command, event.cwd) || forcePush(event.command) || deletion(sql)) return deny('deletion');
+  // ADR-0546: deletion is no gate any more; a force push still rewrites remote history.
+  if (forcePush(event.command)) return deny('force_push');
   // Model ceiling (ADR-0403): an agent outside the profile's models or effort runs no tool.
   if (context.model) return deny(context.model.key, context.model.arg);
   // Paused task (ADR-0358): the user's or a budget gate's stop holds until the user resumes it.

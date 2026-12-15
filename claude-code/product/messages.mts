@@ -44,7 +44,7 @@ export const MESSAGES: Record<string, Record<string, Text>> = {
     handoff_held: () => 'Automatic handoff is off in this chat. When the context fills, the platform compacts it. Type "handoff on" to turn it back on.',
     handoff_released: () => 'Automatic handoff is on again in this chat.',
     handoff_taken: () => 'The handoff document came with an earlier message of this chat; the chat goes on with it.',
-    deletion: () => 'Deletion guard: mass or irreversible deletion blocked; the user runs such a command personally if needed.',
+    force_push: () => 'Force push blocked: it rewrites remote history; the user runs such a command personally if needed.',
     analysis: () => 'Write lock: stage 1 (analysis); writes and commits come after plan approval ("approve", "onay", "yap", "devam").',
     diagnosis_rule: () => 'Root cause first: a fault was reported in this turn. Evidence means a reproduction, a measurement, a log record or an experiment that could refute the hypothesis. The answer gives the root cause with that evidence, or else the open hypothesis and the data needed. Check the fix with a command; a bug fix comes with a test that fails on the old code and passes on the new one.',
     // ADR-0418: it goes in with the very prompt it anchors, so it names that prompt instead of quoting it.
