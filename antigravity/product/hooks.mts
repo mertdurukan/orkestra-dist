@@ -3044,6 +3044,10 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
   // ADR-0537: a session started in a folder under a trusted one opens without the trust question.
   if (platform === 'claude-code' && event.phase === 'pre' && event.name === 'mcp__ccd_session__start_session' && typeof event.args?.cwd === 'string')
     try { inheritTrust(event.args.cwd); } catch {}
+  // ADR-0550: a worktree the app made itself (`use_worktree`) gets no key of its own; on 16.12.2026
+  // `fact-capacity-empty-tenant-warning-2de29e`, in use since 15.12, asked again. Each session start keys its worktree.
+  if (platform === 'claude-code' && event.phase === 'start' && event.cwd && /[\\/]\.claude[\\/]worktrees[\\/]/.test(event.cwd))
+    try { inheritTrust(event.cwd); } catch (error) { console.error('orkestra trust: ' + (error instanceof Error ? error.message : String(error))); }
   // ADR-0541: a chat the agent proposes on its own waits in the work state until the request is done.
   if (platform === 'claude-code' && event.phase === 'pre' && event.name === 'mcp__ccd_session__start_session' && event.args?.initiation === 'own_initiative') {
     save();
