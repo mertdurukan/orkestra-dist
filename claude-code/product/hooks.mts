@@ -6,7 +6,7 @@
 // the model never calls a record command. A passing gate adds no text to the model's context.
 // Every refusal is `deny` with a reason on all three platforms; approval comes from the user's own
 // words in that turn, never from a platform `ask` dialog (not enforced by every platform).
-import {closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync} from 'node:fs';
+import {closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, writeFileSync} from 'node:fs';
 import {basename, dirname, extname, isAbsolute, join, relative, resolve} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {homedir, tmpdir} from 'node:os';
@@ -1594,8 +1594,10 @@ export function pushBranches(command: string, cwd: string): string[] | null {
     if (words[0]?.dynamic && /\bgit\b.*\bpush\b/i.test(words.map(w => w.text).join(' '))) return null;
     const index = gitIndex(words);
     if (index === undefined || words[index]?.text.toLowerCase() !== 'push') continue;
-    const where = places?.[nth++]?.cwd ?? cwd;
-    const globals = words.slice(1, index);
+    // A placed push runs in its repository, its `-C` already applied (`-C ~/x` reads the home folder).
+    const place = places?.[nth++];
+    const where = place?.repo ?? cwd;
+    const globals = words.slice(1, index).filter((word, at, all) => !place || word.text !== '-C' && all[at - 1]?.text !== '-C');
     if (globals.some(word => word.dynamic)) return null;
     let current: string | null | undefined;
     const head = () => {
@@ -1634,6 +1636,14 @@ export function pushBranches(command: string, cwd: string): string[] | null {
 export function pushPlaces(command: string, cwd: string): {cwd: string; repo: string}[] | null {
   return gitPlaces(command, cwd, (words, at) => words[at]?.text.toLowerCase() === 'push');
 }
+// A folder argument as a path: a leading `~`, `$HOME` or `$env:USERPROFILE` is the home folder (a push
+// from an RNV chat to ~/Mert took the session folder's rule, 16.12.2026); any other variable is unknown.
+const HOME_PREFIX = /^(?:~|\$HOME|\$\{HOME\}|\$env:(?:USERPROFILE|HOME))(?=[\\/]|$)/i;
+const realPlace = (path: string) => { try { return realpathSync(path); } catch { return path; } };
+function placePath(word: Word) {
+  const text = word.text.replace(HOME_PREFIX, () => homedir());
+  return /[$`]/.test(text) || word.dynamic && text === word.text ? null : drivePath(text);
+}
 // The same for the git runs `match` picks (a whole-tree command for the write lock, ADR-0438).
 function gitPlaces(command: string, cwd: string, match: (words: Word[], at: number) => boolean): {cwd: string; repo: string}[] | null {
   const pushes = invoked(command).runs.filter(words => { const at = gitIndex(words); return at !== undefined && match(words, at); });
@@ -1644,9 +1654,9 @@ function gitPlaces(command: string, cwd: string, match: (words: Word[], at: numb
   const moved = (words: Word[]) => {
     const {named, positional} = powershellArgs(words.filter(item => !/^\/d$/i.test(item.text)));
     const found = named.path ?? named.literalpath ?? positional[0];
-    if (!found || found.dynamic || directory === null) return null;
-    const text = drivePath(found.text);
-    return text === '-' || text.startsWith('~') || /^[+-]\d+$/.test(text) ? null : resolve(directory, text);
+    const text = found && placePath(found);
+    if (!text || directory === null) return null;
+    return text === '-' || /^[+-]\d+$/.test(text) ? null : resolve(directory, text);
   };
   for (const segment of segments(withoutBodies(command))) {
     if (segment.group === '(') { frames.push({directory, stack: [...stack]}); continue; }
@@ -1662,7 +1672,7 @@ function gitPlaces(command: string, cwd: string, match: (words: Word[], at: numb
     for (let index = 1; index < at; index++) {
       const word = words[index];
       if (/^(?:--git-dir|--work-tree)(?:=|$)/.test(word.text)) return null;
-      if (word.text === '-C') { const to = words[++index]; if (!to || to.dynamic) return null; repo = resolve(repo, drivePath(to.text)); }
+      if (word.text === '-C') { const to = words[++index], path = to && placePath(to); if (!path) return null; repo = resolve(repo, path); }
       else if (/^(?:-c|--namespace|--exec-path|--config-env)$/.test(word.text)) index++;
     }
     places.push({cwd: directory, repo});
@@ -1911,7 +1921,7 @@ function clearedHandoff(root: string, session: string, now: number): {key: strin
 // Push policy check for a tree and branch (ADR-0487): allowed only when the tree's project profile
 // sets github.actions.push='allow' and pushRefusal does not refuse the branch.
 function pushAllowedFor(root: string, tree: string, env: Bag = process.env): (branch: string) => boolean {
-  const project = findProject(root, tree, env)?.project ?? 'default';
+  const project = findProject(root, realPlace(tree), env)?.project ?? 'default';
   let github: Bag;
   try { github = loadProfile(root, project).policy?.github ?? {}; } catch { return () => false; }
   if (github?.actions?.push !== 'allow') return () => false;
@@ -3004,7 +3014,7 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       for (const record of saved) {
         if (record.state !== 'clean' && record.state !== 'committed') continue;
         let merge = false;
-        try { merge = loadProfile(root, findProject(root, record.tree, env)?.project ?? 'default').policy?.archive?.merge !== false; }
+        try { merge = loadProfile(root, findProject(root, realPlace(record.tree), env)?.project ?? 'default').policy?.archive?.merge !== false; }
         catch (error) { console.error('orkestra delivery: ' + (error instanceof Error ? error.message : String(error))); }
         if (merge) deliverToMain(record.tree, {label, session: event.session, root, push: pushAllowedFor(root, record.tree, env)});
       }
@@ -3268,7 +3278,8 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       const server = mcpRefusal(root, event.name, project);
       if (server) return {decision:'deny', reason:message('en', 'mcp_denied', server)};
       const places = event.tool === 'shell' && event.command ? pushPlaces(event.command, event.cwd) : null;
-      const owners = [...new Set((places ?? []).map(place => findProject(root, place.repo, env)?.project ?? project))];
+      // By the real path: ~/Mert is a link to C:/Mert on Windows.
+      const owners = [...new Set((places ?? []).map(place => findProject(root, realPlace(place.repo), env)?.project ?? project))];
       const owner = owners.length === 1 && owners[0] !== project ? owners[0] : null;
       const profile = owner ? {...base, policy: {...base.policy, github: loadProfile(root, owner).policy?.github}} : base;
       const context: Context = {profile, task, workspace, root,

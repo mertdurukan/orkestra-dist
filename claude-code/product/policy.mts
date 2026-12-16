@@ -372,6 +372,8 @@ export function atomic(path: string, content: string) {
 export function settingValue(raw: string): unknown {
   const text=String(raw??'').trim();
   if (text.startsWith('[')) return JSON.parse(text);
+  // A boolean setting (archive.merge false) written as the text "false" failed validation.
+  if (text === 'true' || text === 'false') return text === 'true';
   return text;
 }
 export function setSetting(root: string, key: string, raw: string) {
