@@ -6,7 +6,7 @@ model: claude-haiku-5-5
 allowed-tools: Bash(node:*)
 ---
 Argument: "$ARGUMENTS". Empty or a number: spend mode. A session id, or "bu"/"this" (= ${CLAUDE_SESSION_ID}): diagnosis mode.
-Reply in the user's language in plain prose. Write no number that is not in the JSON.
+Reply in the user's language , each distinct point its own short paragraph. Write no number that is not in the JSON.
 
 Spend mode: run `node "${CLAUDE_PLUGIN_ROOT}/launcher.mjs" --surface cli usage --days N` once, N = the number, else 7. From its JSON:
 1. Total estimated dollars and calls for the period, and the cache hit share (`cacheHit`) as a percent.
