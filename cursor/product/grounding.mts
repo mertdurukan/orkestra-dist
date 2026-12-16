@@ -1,16 +1,15 @@
 #!/usr/bin/env node
-// Evidence gate (ADR-0548, K-33): at Stop, the answer's fact claims are checked against the tool calls and
-// results of the same turn; a claim no tool result shows goes back once with the list. First deterministic
-// (K-11): no judge for an answer without claim text, and a file path no tool call or result names fails
-// without a model. The rest goes to one model call (claim extraction + grounding check, LLM-as-a-judge).
-// Claude Code only: Cursor's transcript carries no tool results (measured 16.12.2026), so there is no evidence to read.
+// Grounding eval (ADR-0548, ADR-0549, K-33): an answer's fact claims are checked against the tool calls and
+// results of the same turn. Offline only (acceptance/grounding_replay.mts): it measures the model's rule 2
+// behavior; no hook gates answers at runtime (ADR-0549). First deterministic (K-11): no judge for an answer
+// without claim text, and a file path no tool call or result names fails without a model. The rest goes to one
+// model call (claim extraction + grounding check, LLM-as-a-judge).
 import {spawn} from 'node:child_process';
-import {appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync} from 'node:fs';
+import {closeSync, existsSync, openSync, readSync, statSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {dirname, join} from 'node:path';
+import {join} from 'node:path';
 import {claudeBinary} from './delegate.mts';
-import {isMain} from './fsutil.mts';
-import {redact, rootPath} from './state.mts';
+import {redact} from './state.mts';
 
 type Bag = Record<string, any>;
 export type Call = {name: string; input: string; output: string};
@@ -135,7 +134,7 @@ export const claudeJudge = (model = JUDGE_MODEL): Judge => prompt => new Promise
   const child = spawn(command, ['-p', '--output-format', 'json', '--model', model, '--setting-sources', 'local',
     '--system-prompt', 'You are a strict fact-checking judge. Reply with JSON only.', '--tools', '', '--strict-mcp-config',
     '--no-session-persistence', '--disable-slash-commands'],
-  {cwd: tmpdir(), env: {...process.env, ORKESTRA_GROUNDING: '0'}, windowsHide: true});
+  {cwd: tmpdir(), windowsHide: true});
   let out = '', err = '';
   const timer = setTimeout(() => { child.kill(); reject(new Error('judge timed out after ' + JUDGE_MS + ' ms')); }, JUDGE_MS);
   child.stdout.on('data', chunk => { out += chunk; });
@@ -159,64 +158,4 @@ export async function check(answer: string, turn: Turn, judge: Judge) {
   const t0 = Date.now(), ran = await judge(judgePrompt(answer, turn));
   const judged = parseVerdict(ran.text).filter(item => !deterministic.some(path => item.claim.includes(path.claim)));
   return {failed: [...deterministic, ...judged], ms: Date.now() - t0, cost: ran.cost, tokens: ran.tokens};
-}
-
-export function reason(failed: Failed[]) {
-  return 'Evidence gate (K-33): your answer states facts no tool result of this turn shows:\n'
-    + failed.slice(0, 12).map((item, index) => `${index + 1}. «${item.claim}» (${item.verdict}): ${item.why}`).join('\n')
-    + '\nCheck each one with a tool call now and correct the answer, or drop it; do not keep it as an assumption. Then write the corrected answer and say in one line which earlier statement was wrong.';
-}
-
-const record = (root: string, entry: Bag) => {
-  const file = join(root, 'state', 'grounding.ndjson');
-  mkdirSync(dirname(file), {recursive: true});
-  appendFileSync(file, JSON.stringify({at: new Date().toISOString(), ...entry}) + '\n');
-};
-// Turns already sent back once (session → turn id): one turn-back per turn, never a loop.
-function turnedBack(root: string, session: string, turn: string, mark = false) {
-  const file = join(root, 'state', 'grounding-blocked.json');
-  let seen: Bag = {};
-  try { seen = JSON.parse(readFileSync(file, 'utf8')); } catch { /* first use */ }
-  if (!mark) return seen[session] === turn;
-  seen[session] = turn;
-  const keys = Object.keys(seen);
-  for (const key of keys.slice(0, Math.max(0, keys.length - 200))) delete seen[key];
-  mkdirSync(dirname(file), {recursive: true});
-  writeFileSync(file, JSON.stringify(seen));
-  return true;
-}
-
-// The Stop hook: returns the platform output (a block or nothing); every judgment, skip and error is recorded.
-export async function stop(raw: Bag, options: {root?: string; judge?: Judge; env?: NodeJS.ProcessEnv} = {}) {
-  const root = options.root ?? rootPath(), env = options.env ?? process.env;
-  const session = String(raw.session_id ?? 'unknown'), answer = typeof raw.last_assistant_message === 'string' ? raw.last_assistant_message : '';
-  if (env.ORKESTRA_GROUNDING === '0') return '';
-  const base = {session, model: options.judge ? 'injected' : JUDGE_MODEL, answerChars: answer.length};
-  try {
-    // A headless run (`claude -p`, entry `sdk-*`) answers a program, not the user reading the chat.
-    if (/^sdk/.test(env.CLAUDE_CODE_ENTRYPOINT ?? '')) { record(root, {...base, action: 'skip', why: 'headless'}); return ''; }
-    if (!needsJudge(answer)) { record(root, {...base, action: 'skip', why: 'no claim text'}); return ''; }
-    const turn = raw.transcript_path ? claudeTurn(String(raw.transcript_path)) : null;
-    if (!turn) { record(root, {...base, action: 'skip', why: 'no transcript turn'}); return ''; }
-    const result = await check(answer, turn, options.judge ?? claudeJudge());
-    const again = turnedBack(root, session, turn.id);
-    const action = !result.failed.length ? 'pass' : again ? 'kept' : 'block';
-    record(root, {...base, turn: turn.id, calls: turn.calls.length, action, ms: result.ms, cost: result.cost, tokens: result.tokens, failed: result.failed});
-    if (action !== 'block') return '';
-    turnedBack(root, session, turn.id, true);
-    return JSON.stringify({decision: 'block', reason: reason(result.failed)});
-  } catch (error) {
-    // No silent errors: a judge failure lets the answer stand and is recorded.
-    record(root, {...base, action: 'error', error: error instanceof Error ? error.message : String(error)});
-    return '';
-  }
-}
-
-if (isMain(import.meta.url)) {
-  const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
-  let raw: Bag = {};
-  try { raw = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { /* recorded below as no turn */ }
-  const out = await stop(raw);
-  if (out) process.stdout.write(out);
 }

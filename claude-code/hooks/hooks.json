@@ -119,21 +119,6 @@
           {
             "type": "command",
             "command": "node",
-            "timeout": 90,
-            "args": [
-              "${CLAUDE_PLUGIN_ROOT}/entry.mjs",
-              "grounding.mts",
-              "claude-code",
-              "Stop"
-            ]
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node",
             "timeout": 30,
             "args": [
               "${CLAUDE_PLUGIN_ROOT}/entry.mjs",
