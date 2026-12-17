@@ -56,7 +56,7 @@ export const USAGE: Record<string, string> = {
   lean: 'lean status | lean on|off [--apply]',
   connectors: 'connectors status | connectors suggest | connectors off|on [SERVER] [--apply]',
   'env-check': 'env-check --sql | env-check TASK --work FILE --reference FILE',
-  credential: 'credential list --project ID | credential show|set NAME --project ID | credential import --project ID [--apply]',
+  credential: 'credential list --project ID | credential show|set NAME --project ID | credential import --project ID [--apply] | credential run --project ID --connection NAME -- COMMAND [ARGS...]',
   sync: 'sync',
   setup: 'setup [--from URL] [--map FROM=TO ...] [--workspace PROJECT=FOLDER ...]',
   decision: 'decision add TEXT [--reason TEXT] [--supersedes K-N[,K-M...]] [--topic FOLDER | --user]',
@@ -87,8 +87,11 @@ export async function run(argv: string[], root = rootPath()) {
 }
 
 async function command(argv: string[], root: string) {
+  // `credential run ... -- COMMAND ARGS`: everything after `--` is the child's argv, never parsed as options.
+  const cut = argv.indexOf('--'), child = cut >= 0 && argv.slice(0, cut).includes('credential') ? argv.slice(cut + 1) : undefined;
+  if (child) argv = argv.slice(0, cut);
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
-    help: { type: 'boolean', short: 'h' }, platform: { type: 'string' }, project: { type: 'string' },
+    help: { type: 'boolean', short: 'h' }, platform: { type: 'string' }, project: { type: 'string' }, connection: { type: 'string' },
     model: { type: 'string' }, surface: { type: 'string', default: 'cli' },
     title: { type: 'string' }, criterion: { type: 'string', multiple: true },
     note: { type: 'string', multiple: true },
@@ -159,7 +162,7 @@ async function command(argv: string[], root: string) {
   }
   if (command === 'credential') {
     // Names in the list; a value is shown or typed only on the person's own terminal (ADR-0439).
-    return credentialCommand(root, subject, stage, values.project, {apply: !!values.apply});
+    return credentialCommand(root, subject, stage, values.project, {apply: !!values.apply, connection: values.connection, argv: child});
   }
   if (command === 'decision') {
     // Decision ledger (ADR-0448): a free-text decision, or one that replaces an earlier entry.
@@ -297,7 +300,8 @@ export function brief(task: any) {
 try {
   const argv = process.argv.slice(2);
   const result: any = await run(argv);
-  if (typeof result?.report === 'string') { console.log(result.report); if (!result.ok) process.exitCode = 1; }
+  if (typeof result?.exit === 'number') process.exitCode = result.exit;
+  else if (typeof result?.report === 'string') { console.log(result.report); if (!result.ok) process.exitCode = 1; }
   else {
   const named = argv.find(arg => BRIEF.has(arg));
   console.log(JSON.stringify(named && result && Array.isArray(result.criteria) && result.summary ? brief(result) : result));

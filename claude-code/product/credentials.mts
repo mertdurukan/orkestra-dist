@@ -1,11 +1,11 @@
-// `orkestra credential list|show|set` (ADR-0439): the person manages a project's credentials in their own
+// `orkestra credential list|show|set|import|run` (ADR-0439): the person manages a project's credentials in their own
 // terminal. `list` prints names, store, place and last change; never a value, so the model may read it.
 // `show` and `set` run only on an interactive terminal: an agent's shell is a pipe, so a value never
 // enters a model's context through them (the hook also refuses `credential show` and the folder).
 // `set` stores in Windows Credential Manager; a plain-text folder reference moves there on its next set.
-import {existsSync, mkdirSync, statSync} from 'node:fs';
-import {dirname, join} from 'node:path';
-import {execFile} from 'node:child_process';
+import {appendFileSync, existsSync, mkdirSync, statSync} from 'node:fs';
+import {basename, dirname, join} from 'node:path';
+import {execFile, spawn} from 'node:child_process';
 import yaml from './vendor/yaml/dist/index.js';
 import {atomic, credentialReference, defaultCredentialFolder, loadProfile, parse, resolveCredential} from './policy.mts';
 import type {CredentialSources} from './policy.mts';
@@ -18,7 +18,8 @@ export type Vault = {
   // Last write time per target; null when the target is not stored.
   written: (targets: string[]) => Promise<Map<string, Date | null>>;
 };
-export type CredentialOptions = {terminal?: Terminal; vault?: Vault; sources?: CredentialSources; apply?: boolean};
+export type CredentialOptions = {terminal?: Terminal; vault?: Vault; sources?: CredentialSources; apply?: boolean;
+  connection?: string; argv?: string[]};
 
 const STORE = {wincred: 'Windows Kimlik Yöneticisi', folder: 'düz metin dosyası'};
 const day = (date: Date | null) => date ? date.toISOString().slice(0, 10) : 'bulunamadı';
@@ -71,7 +72,27 @@ export async function credentialCommand(root: string, action: string | undefined
     lines.push(`Düz metin dosyaları silinmedi (${options.sources?.folderRoot ?? defaultCredentialFolder()}); Orkestra artık onları okumuyor.`);
     return {report: lines.join('\n'), ok: failed.length === 0};
   }
-  if (action !== 'show' && action !== 'set') throw new Error('credential needs list, show, set or import');
+  if (action === 'run') {
+    // `op run` / `doppler run`: every `CONNECTION.KEY` value goes only into the child's environment as KEY,
+    // the child runs without a shell and its output is masked, so the agent may run it (ADR-0439 holds).
+    const connection = options.connection, argv = options.argv ?? [];
+    if (name || !connection || !NAME.test(connection) || !argv.length)
+      throw new Error('credential run needs --connection NAME -- COMMAND [ARGS...]');
+    const keys = Object.keys(connections).filter(item => item.startsWith(connection + '.'));
+    if (!keys.length) throw new Error('unknown credential connection');
+    const entry = {at: new Date().toISOString(), project, connection, command: basename(argv[0]).replace(/\.exe$/i, '')};
+    try {
+      const env: Record<string, string> = {};
+      for (const key of keys) env[key.slice(connection.length + 1)] = (await resolveCredential(profile, key, options.sources)).reveal();
+      const exit = await runMasked(argv, env, Object.values(env));
+      recordRun(root, {...entry, exit});
+      return {exit};
+    } catch (error) {
+      recordRun(root, {...entry, exit: null, error: (error as Error).message});
+      throw error;
+    }
+  }
+  if (action !== 'show' && action !== 'set') throw new Error('credential needs list, show, set, import or run');
   if (!name || !NAME.test(name)) throw new Error('credential needs a NAME (letters, digits, _ . -)');
   const terminal = options.terminal ?? processTerminal();
   // An agent's shell is a pipe; a value is shown or typed only on the person's own terminal.
@@ -91,6 +112,46 @@ export async function credentialCommand(root: string, action: string | undefined
   if (previous?.kind === 'folder')
     lines.push(`Eski değer hâlâ düz metin dosyasında: ${join(options.sources?.folderRoot ?? defaultCredentialFolder(), previous.service, previous.file + '.env')} (${previous.key}); artık okunmuyor, silebilirsin.`);
   return {report: lines.join('\n'), ok: true};
+}
+
+function recordRun(root: string, entry: object) {
+  const path = join(root, 'state', 'credential-runs.jsonl');
+  mkdirSync(dirname(path), {recursive: true});
+  appendFileSync(path, JSON.stringify(entry) + '\n');
+}
+
+function runMasked(argv: string[], secrets: Record<string, string>, values: string[]) {
+  return new Promise<number>((done, fail) => {
+    const child = spawn(argv[0], argv.slice(1), {env: {...process.env, ...secrets}, stdio: ['inherit', 'pipe', 'pipe']});
+    for (const [from, to] of [[child.stdout, process.stdout], [child.stderr, process.stderr]] as const) {
+      const mask = masker(values, text => { to.write(text); });
+      from.setEncoding('utf8');
+      from.on('data', mask.push);
+      from.on('end', mask.end);
+    }
+    child.on('error', fail);
+    child.on('close', (code, signal) => done(code ?? (signal ? 1 : 0)));
+  });
+}
+
+// Replaces every value with *** and holds back only a tail that could still start one, so a value split
+// across chunks is masked too. shortcut: values under 4 characters (`1`, `dev`) stay visible, else all output garbles.
+export function masker(values: string[], write: (text: string) => void) {
+  const secrets = [...new Set(values)].filter(value => value.length >= 4).sort((a, b) => b.length - a.length);
+  let buffer = '';
+  return {
+    push(chunk: string) {
+      buffer += chunk;
+      for (const secret of secrets) buffer = buffer.split(secret).join('***');
+      let keep = 0;
+      for (const secret of secrets)
+        for (let size = Math.min(secret.length - 1, buffer.length); size > keep; size--)
+          if (buffer.endsWith(secret.slice(0, size))) { keep = size; break; }
+      if (buffer.length > keep) write(buffer.slice(0, buffer.length - keep));
+      buffer = buffer.slice(buffer.length - keep);
+    },
+    end() { if (buffer) write(buffer); buffer = ''; },
+  };
 }
 
 function saveReferences(root: string, project: string, references: Record<string, string>) {
