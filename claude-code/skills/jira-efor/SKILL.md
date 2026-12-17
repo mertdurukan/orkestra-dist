@@ -23,7 +23,8 @@ Input: lines like `2151 - Açılış 30dk`, optionally a date (`dün`, `2026-12-
 
 - Working window 08:00-17:00, lunch 12:00-13:00 is never logged: 8 hours of loggable time.
 - Already logged that day: `searchJiraIssuesUsingJql` with `worklogAuthor = currentUser() AND worklogDate = "YYYY-MM-DD"`, then `listJiraIssueWorklogs` on those issues with `startedAfter`/`startedBefore` for the day (Istanbul time). Start after the last existing worklog, never overlap one.
-- Place lines back to back in the given order from the first free minute. A worklog that reaches 12:00 is split at 12:00 and continues at 13:00 as a second worklog with the same comment.
+- Fixed slots, whatever the line order: a line whose comment is `Açılış` always starts at 08:00, a line whose comment is `Kapanış` always starts at 16:30 (case-insensitive). If an existing worklog already holds that slot, or `Kapanış` is longer than 30 minutes, say so and ask.
+- Place the other lines back to back in the given order from the first free minute, filling the gaps around the fixed slots. A worklog that reaches 12:00 is split at 12:00 and continues at 13:00 as a second worklog with the same comment.
 - Total over the free time: show the overflow and ask which line to cut; never log past 17:00. Total under: log as given and report the empty minutes.
 - Weekend or a date other than today: say so in the table header.
 
