@@ -1,7 +1,7 @@
 {
   "format": 1,
   "stamp": "afcf197d3ab7",
-  "published": "2026-12-17T13:15:15Z",
+  "published": "2026-12-17T13:21:29Z",
   "product": {
     "agent-inputs.mts": "51384f77d88703522ea71f850b831d1f4f3883090ffc45075de2995f9a0f7223",
     "ai-izi.mts": "c9efaf133541f2d32dbdf2d871e5b750fe491a1a8a4db863b58de64ce62b0bbc",
@@ -145,8 +145,8 @@
   },
   "packages": {
     "claude-code": {
-      ".claude-plugin/marketplace.json": "2b69214200c7a5b69e6e35e229b3a41765f70597c7e92f85e0d133e6d30bd7f2",
-      ".claude-plugin/plugin.json": "b666987ecd469c115d0fbdb991b965c90d7262f1535e0798f00c11fc612acd04",
+      ".claude-plugin/marketplace.json": "762d54e82af9d688403d2b815f767b570357e3b7026e69f14204975afe20f070",
+      ".claude-plugin/plugin.json": "fed20f4004da22031d6bd3687b845a224a923ca700ace7427328a337789f07e9",
       "commands/araclar.md": "c412ba5ccd61c1233c8b3c7adb49389fd22eafe41b4e838b8e35443e5ccd2500",
       "commands/architect-review.md": "2cf4d722443797d0c2dc8da0f58e322f91d34ee65aefa9fea4ccb37fb1589ea9",
       "commands/caveman-commit.md": "9d4960db1a6124087ef6694fb45593cf7ebc518b5cf4e4f151bd63b2e92dd707",
@@ -196,7 +196,7 @@
       "skills/gun-ozeti/SKILL.md": "7d99aeacc14ad5c1e37cf59a82edbda30798ee721a551082bb5a1e8cd50c3f35",
       "skills/harita/SKILL.md": "46aa7e6d61fb7814e5d4a980d84bddcd54df441e1e1c7cdd7f65432589dd1135",
       "skills/iddia-dereceleri/SKILL.md": "b7419409e1821f9bde96b762870a63f0baeaeea52f01ffa2d6df50a539a56901",
-      "skills/jira-efor/SKILL.md": "ab498dc7e36252fee63d9f15105bd8aaac9f129dd340538075cb14d744c34779",
+      "skills/jira-efor/SKILL.md": "d04c43e002e6d9adaf5cb1960437f8d2b9fc15824f2276dfe0a0cca748246cb2",
       "skills/metin-sablonlari/SKILL.md": "a239af3a728e92027420ed56d579d82f26e90f12f09810bc4849017220b7fad5",
       "skills/sade-excel/scripts/sade_excel.py": "ad17293264d9eeae857c784818eddd0dff94bd2dbc80c4ad565a7ae325882f22",
       "skills/sade-excel/SKILL.md": "00b3c3e4f5097a8aca4c20419868522d3c421f024d8cc670ea1ebcf517f84f39",
@@ -269,7 +269,7 @@
       "skills/work-report/SKILL.md": "3fc5a0ace6229c6528802f08bd6ae0e55195a1899c9089a26e1c7dc71ced50a0"
     }
   },
-  "commit": "4516a9bc5d850fe3070fc89e98e01bd31ff00929",
+  "commit": "352064deb57554ab6d2d25e51527aec214e3736c",
   "source": "claude-code",
-  "signature": "eiDSf+7qm4+GcP1vpWPO0HaZh7/d9JOAtB1CuMndHr1jI2GLW1Wgco3gYtVevvvr02Vyuu4QBedg+Y+//lDtAQ=="
+  "signature": "evTaIoAnoDqAJcK3cK+VzO+WBNfOYCsB+aUlaTpRRjPnSKDuNz7lRxZORyOoiw+NXsKdlYdoM11f9N/hyf6tDw=="
 }
