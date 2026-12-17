@@ -253,7 +253,7 @@ async function command(argv: string[], root: string) {
   const store = new Store(root, platform, project);
   try {
     if (command === 'start') return store.start({ title, criteria: criterion, model, surface,
-      profile: loadProfile(root, project), scope: values.scope, brief: values.brief });
+      profile: loadProfile(root, project), scope: values.scope, brief: values.brief, session: process.env.CLAUDE_CODE_SESSION_ID });
     if (command === 'metrics') return values.gate === undefined ? store.metrics() : store.scopeReview(values.gate);
     // A person's verdict on a shadow record (ADR-0365 S7); the agent's shell is refused this command.
     if (command === 'gate-verdict') return store.gateVerdict(values.gate ?? '', Number(values.seq), values.verdict ?? '', values.note?.at(-1));
@@ -283,7 +283,7 @@ async function command(argv: string[], root: string) {
       return store.update(subject, 'summary', {fields: fields.map((field, index) => [field, notes[index]])});
     }
     if (notes.length > 1) throw new Error('excess arguments: one --note');
-    const details: Record<string, unknown> = { ...values, field: fields[0], note: notes[0], stage };
+    const details: Record<string, unknown> = { ...values, field: fields[0], note: notes[0], stage, session: process.env.CLAUDE_CODE_SESSION_ID };
     return store.update(subject, command, details);
   } finally {
     store.close();

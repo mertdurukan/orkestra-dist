@@ -2140,7 +2140,7 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
     }
     if (HOLD.test(prompt) || RELEASE.test(prompt)) {
       state.stay = HOLD.test(prompt);
-      return {block: true, reason: message(language(store?.active()?.id ?? ''), state.stay ? 'handoff_held' : 'handoff_released')};
+      return {block: true, reason: message(language(store?.active(event.session)?.id ?? ''), state.stay ? 'handoff_held' : 'handoff_released')};
     }
     const marker = successorKey(prompt);
     // K-5: the handoff prompt after an earlier prompt of this chat brought the document: nothing more to read.
@@ -2160,6 +2160,11 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
         // A record from another machine is only written there; this machine notes the key it took.
         if (!record.successor && isLocal(record) && !(record as {live?: boolean}).live) { record.successor = sessionKey(event.session); writeRecord(record, key); }
         markTaken(root, takenKey({...record, key}));
+        // ADR-0552: the successor takes the task over; the gates of the handed-off chat no longer meet it elsewhere.
+        if (record.task && store) try {
+          const owned = store.task(record.task);
+          if (!['closed','cancelled'].includes(owned.status)) { owned.session = event.session; store.save(owned); }
+        } catch { /* a record from another machine: its task is not in this store */ }
         state.successorOf = key;
         state.successorDocument = document.path;
         const others = waiting.slice(1).map(other => `- Devir anahtarı: ${other.key} · ${other.name} · ${other.at.slice(0, 16).replace('T', ' ')}`);
@@ -2176,7 +2181,7 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
     // above; the command itself is not a pending request. A chat resumed after an earlier handoff
     // locks again and points at the successor it already has (one record per session).
     if (MANUAL.test(prompt)) {
-      const active = store?.active() ?? null;
+      const active = store?.active(event.session) ?? null;
       const values = calibration(store, root, platform);
       const open = active?.status === 'open' ? active : null;
       const remaining = open ? remainingCalls(open, values.calls_per_criterion, values.min_calls) : null;
@@ -2202,7 +2207,7 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
     // compact at 201k. The start the desktop app refused in such a turn (27.11.2026) is gone: the handoff clears
     // the chat in place (ADR-0429), and the pending message goes to the successor named as not the user's.
     if (!state.context || state.stay) return null;
-    const active = store?.active() ?? null;
+    const active = store?.active(event.session) ?? null;
     const values = calibration(store, root, platform);
     if (!active || remainingCalls(active, values.calls_per_criterion) === 0) {
       const decision = decideHandoff({context: state.context, window: decisionWindow(root, platform, state.window ?? windowFor(null)), remaining: null,
@@ -2809,7 +2814,7 @@ function openTaskContext(root: string, platform: string, event: HookEvent, env: 
   const found = findProject(root, event.cwd, env);
   const store = found ? openStore(root, platform, found.project, options.stores) : null;
   try {
-    const task = store?.active() ?? null;
+    const task = store?.active(event.session) ?? null;
     return task ? taskContext(task) : null;
   } finally { if (!options.stores) store?.close(); }
 }
@@ -3221,7 +3226,7 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
   const workspace = found?.workspace ?? event.cwd;
   const store = found ? openStore(root, platform, project, options.stores) : null;
   try {
-    let task = store?.active() ?? null;
+    let task = store?.active(event.session) ?? null;
     if (store && task && event.model && !(task.models ?? [task.model]).includes(event.model)) {
       store.update(task.id, 'model', {model:event.model});
       task = store.task(task.id);

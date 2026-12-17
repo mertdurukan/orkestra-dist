@@ -143,6 +143,8 @@ export type Task = {
   // ADR-0469: the agreed scope brief (problem, current state, out of scope, risks, assumptions); it goes
   // back into the context with the task after a compaction.
   brief?: string;
+  // ADR-0552: the chat that started or last resumed it; hooks of other chats do not see it. Absent: every chat.
+  session?: string;
 };
 export const BRIEF_CHARS = 4000;
 export function briefText(value: unknown) {
@@ -287,7 +289,7 @@ export class Store {
       mode, phase:mode==='monitor' ? 'execution' : 'analysis',
       summary:{istek:[title,...criteria].join(' | '),teshis:'',sonuc:'',kalan:''},
       standards:profile.policy.standards ?? {}, started_at:Date.now(), tokens:null, rejections:0,
-      model, models:[model], surface, title, criteria, ...(brief ? {brief} : {}), status:'open', scope:scopeEntries(input.scope), scope_strict:true,
+      model, models:[model], surface, title, criteria, ...(brief ? {brief} : {}), ...(input.session ? {session:String(input.session)} : {}), status:'open', scope:scopeEntries(input.scope), scope_strict:true,
       language:profile.policy.language ?? 'tr', limits:profile.policy.limits ?? null, revision_rejections:0,
       checkpoint:null, revision:profile.revision, plan_revision:1,
       device_revision:digest(profile.device), workspace:profile.device.workspace,
@@ -340,9 +342,11 @@ export class Store {
     return redactDeep(created);
   }
   // The newest open or paused task: what platform hooks gate and record against. Side tasks never are.
-  active(): Task | null {
+  // ADR-0552: with a session, a task bound to another chat is not this chat's (an unbound one still is).
+  active(session?: string): Task | null {
     const rows = this.db.prepare('SELECT data FROM tasks').all().map(row => JSON.parse(String(row.data)) as Task)
-      .filter(task => !task.parent && (task.status === 'open' || task.status === 'paused'));
+      .filter(task => !task.parent && (task.status === 'open' || task.status === 'paused')
+        && (!session || !task.session || task.session === session));
     return rows.sort((a,b) => (b.started_at ?? 0)-(a.started_at ?? 0))[0] ?? null;
   }
   pending(id: string) {
@@ -395,6 +399,8 @@ export class Store {
         // After a token-cap pause the cap counts again from the tokens spent so far.
         case 'resume':
           if (task.paused_reason==='task_tokens') task.token_base=task.tokens ?? 0;
+          // ADR-0552: the chat that resumes the task takes it over.
+          if (value.session) task.session=String(value.session);
           task.status='open'; delete task.paused_reason; task.revision_rejections=0; break;
         case 'cancel': task.status='cancelled'; break;
         case 'replan':
