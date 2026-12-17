@@ -1,6 +1,6 @@
 ---
 name: jira-efor
-description: Mert Durukan'ın günlük eforunu aktif sprintteki Jira tasklarına 08:00-17:00 arasına (12:00-13:00 yemek molası hariç) worklog olarak girer. "2151 - Açılış 30dk" gibi satırlardan task, açıklama ve süreyi okur. Yalnız kullanıcı /jira-efor yazınca çalışır.
+description: Mert Durukan'ın günlük eforunu aktif sprintteki Jira tasklarına 08:00-17:00 arasına (12:00-13:00 yemek molası ve saat başı 5 dakikalık molalar hariç, günde 7 saat 30 dakika) worklog olarak girer. "2151 - Açılış 30dk" gibi satırlardan task, açıklama ve süreyi okur. Yalnız kullanıcı /jira-efor yazınca çalışır.
 disable-model-invocation: true
 ---
 # jira-efor
@@ -21,10 +21,10 @@ Input: lines like `2151 - Açılış 30dk`, optionally a date (`dün`, `2026-12-
 
 ## 3. Lay out the day
 
-- Working window 08:00-17:00, lunch 12:00-13:00 is never logged: 8 hours of loggable time.
+- Working window 08:00-17:00, never logged: lunch 12:00-13:00 and six 5-minute breaks 08:55, 09:55, 10:55, 13:55, 14:55, 15:55 (one per hour; none before 12:00 or 17:00, those are already breaks). 7 hours 30 minutes of loggable time.
 - Already logged that day: `searchJiraIssuesUsingJql` with `worklogAuthor = currentUser() AND worklogDate = "YYYY-MM-DD"`, then `listJiraIssueWorklogs` on those issues with `startedAfter`/`startedBefore` for the day (Istanbul time). Start after the last existing worklog, never overlap one.
 - Fixed slots, whatever the line order: a line whose comment is `Açılış` always starts at 08:00, a line whose comment is `Kapanış` always starts at 16:30 (case-insensitive). If an existing worklog already holds that slot, or `Kapanış` is longer than 30 minutes, say so and ask.
-- Place the other lines back to back in the given order from the first free minute, filling the gaps around the fixed slots. A worklog that reaches 12:00 is split at 12:00 and continues at 13:00 as a second worklog with the same comment.
+- Place the other lines back to back in the given order from the first free minute, filling the gaps around the fixed slots. A worklog that reaches a break or lunch is split there and continues after it as another worklog with the same comment.
 - Total over the free time: show the overflow and ask which line to cut; never log past 17:00. Total under: log as given and report the empty minutes.
 - Weekend or a date other than today: say so in the table header.
 
