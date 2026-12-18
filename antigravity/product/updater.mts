@@ -140,7 +140,7 @@ async function syncPackage(fetcher: Fetch, source: string, manifest: Manifest, r
   return changed.length;
 }
 
-export type CheckOptions = {root?: string; env?: NodeJS.ProcessEnv; fetch?: Fetch; source?: string; keys?: string[];
+export type CheckOptions = {root?: string; scheduled?: string; env?: NodeJS.ProcessEnv; fetch?: Fetch; source?: string; keys?: string[];
   now?: () => Date; test?: (dir: string) => string | null};
 export type Status = {checked: string; result: 'current' | 'updated' | 'bad' | 'busy' | 'error'; stamp?: string;
   published?: string; synced?: number; error?: string};
@@ -158,7 +158,15 @@ export async function check(options: CheckOptions = {}): Promise<Status> {
     if (status.result !== 'busy') try { writeJsonAtomic(join(runtime, 'status.json'), full); } catch { /* next check */ }
     return full;
   };
-  if (!release) return finish({result: 'busy'});
+  if (!release) {
+    // Another platform may take the lock between scheduleCheck and this detached process.
+    if (options.scheduled && options.root) {
+      const platform = readJson(join(options.root, 'orkestra-platform.json'))?.platform;
+      const mark = join(runtime, `last-check-${PLATFORMS.includes(platform) ? platform : 'unknown'}`);
+      try { if (readFileSync(mark, 'utf8') === options.scheduled) unlinkSync(mark); } catch { /* gone */ }
+    }
+    return finish({result: 'busy'});
+  }
   try {
     const manifest = JSON.parse((await download(fetcher, `${source}/main/update/latest.json`)).toString('utf8'));
     if (!validManifest(manifest)) throw new Error('release manifest is malformed');
@@ -214,8 +222,8 @@ if (isMain(import.meta.url)) {
     const here = dirname(fileURLToPath(import.meta.url));
     for (const name of ['hooks.mts', 'hook-server.mts', 'doctor.mts']) await import(pathToFileURL(join(here, name)).href);
   } else if (command === 'check') {
-    const at = rest.indexOf('--root');
-    const status = await check({root: at >= 0 ? resolve(rest[at + 1]) : undefined});
+    const at = rest.indexOf('--root'), scheduled = rest.indexOf('--scheduled');
+    const status = await check({root: at >= 0 ? resolve(rest[at + 1]) : undefined, scheduled: scheduled >= 0 ? rest[scheduled + 1] : undefined});
     console.log(JSON.stringify(status));
     if (status.result === 'error') process.exitCode = 1;
   } else {

@@ -50,37 +50,45 @@ export type LiveInput = {platform: string; session: string; transcript: string; 
   from?: string; push?: boolean};
 export type LiveRecord = TravelRecord & {transcript_mtime: number};
 
-// Rewrites the chat's record when its transcript changed since the last one. Returns the record, or null.
+// A snapshot retry belongs to the original turn: keep its document, timestamp and /devam key.
 export function saveLive(root: string, input: LiveInput, now = Date.now()): LiveRecord | null {
   if (!existsSync(input.transcript)) return null;
   const directory = ownDirectory(root), key = sessionKey(input.session);
   const recordPath = join(directory, key + '.json'), documentPath = join(directory, key + '.md');
   const before = readJson(recordPath), changed = mtime(input.transcript);
-  if (before?.transcript_mtime === changed) return null;
+  const same = before?.transcript_mtime === changed;
+  if (same && before.snapshot_status !== 'pending') return null;
   mkdirSync(directory, {recursive: true});
-  writeFileSync(documentPath, liveDocument({root, platform: input.platform, transcript: input.transcript, workspace: input.workspace, tree: input.cwd, from: input.from}));
-  const snapshot = input.push ? pushSnapshot(input.cwd, key, before?.snapshot) : before?.snapshot;
-  const record = {name: input.name || 'sohbet', document: documentPath, at: new Date(now).toISOString(), from_session: key, device: host(),
-    live: true, platform: input.platform, ...(input.from ? {taken: input.from} : {}), ...(snapshot ? {snapshot} : {}), transcript_mtime: changed};
+  const document = same ? null : liveDocument({root, platform: input.platform, transcript: input.transcript, workspace: input.workspace, tree: input.cwd, from: input.from});
+  const previous = before?.snapshot ?? before?.previous_snapshot;
+  const snapshot = input.push ? pushSnapshot(input.cwd, key, previous) : undefined;
+  if (same && input.push && !snapshot) return null;
+  const chat = same ? before : {name: input.name || 'sohbet', document: documentPath, at: new Date(now).toISOString(), from_session: key, device: host(),
+    live: true, platform: input.platform, ...(input.from ? {taken: input.from} : {}), transcript_mtime: changed};
+  // Older readers also only see a snapshot when it matches this turn.
+  const record = {...chat, snapshot, previous_snapshot: snapshot ? undefined : previous,
+    snapshot_status: snapshot ? 'current' : input.push ? 'pending' : 'disabled'};
+  if (document !== null) writeFileSync(documentPath, document);
   writeFileSync(recordPath, JSON.stringify(record, null, 2));
   prune(root, now);
   return {...record, directory, key};
 }
 
 // The work tree as it stands (HEAD when clean) to the origin's hidden ref; the user's branch, index and files stay as they are.
-function pushSnapshot(cwd: string, key: string, before?: {ref: string; sha: string; tree?: string}) {
+function pushSnapshot(cwd: string, key: string, before?: {ref: string; sha: string; tree?: string; repo?: string}) {
   const tree = git(cwd, ['rev-parse', '--show-toplevel']);
-  if (!tree.ok || !git(tree.out, ['remote', 'get-url', 'origin']).ok) return before;
+  if (!tree.ok || !git(tree.out, ['remote', 'get-url', 'origin']).ok) return;
   const dirty = git(tree.out, ['status', '--porcelain']);
-  if (!dirty.ok) return before;
+  if (!dirty.ok) return;
   const made = dirty.out ? snapshotCommit(tree.out, 'Orkestra canlı kayıt (ADR-0535)') : (() => { const head = git(tree.out, ['rev-parse', 'HEAD']); return head.ok ? {sha: head.out} : {error: head.err}; })();
-  if ('error' in made) return before;
+  if ('error' in made) return;
   // A dirty snapshot differs at every commit-tree (its time); the same tree is not pushed again.
-  const content = git(tree.out, ['rev-parse', made.sha + '^{tree}']).out;
-  if (before && before.tree === content && before.sha) return before;
+  const content = git(tree.out, ['rev-parse', made.sha + '^{tree}']);
+  if (!content.ok || !content.out) return;
   const ref = REF + deviceName() + '/' + key;
+  if (before?.repo === tree.out && before.ref === ref && before.tree === content.out && before.sha) return before;
   const pushed = git(tree.out, ['push', '-q', '-f', 'origin', made.sha + ':' + ref], ownerAuth(git(tree.out, ['remote', 'get-url', 'origin']).out));
-  return pushed.ok ? {ref, sha: made.sha, tree: content, repo: tree.out} : before;
+  if (pushed.ok) return {ref, sha: made.sha, tree: content.out, repo: tree.out};
 }
 
 // This machine's records past LIVE_DAYS go, with their snapshot refs on the origin (best effort).
@@ -91,8 +99,9 @@ function prune(root: string, now: number) {
   for (const name of names) {
     const record = readJson(join(directory, name));
     if (record && now - Date.parse(record.at) <= LIVE_DAYS * 86400_000) continue;
-    if (record?.snapshot?.repo && existsSync(record.snapshot.repo))
-      git(record.snapshot.repo, ['push', '-q', 'origin', '--delete', record.snapshot.ref], ownerAuth(git(record.snapshot.repo, ['remote', 'get-url', 'origin']).out));
+    const snapshot = record?.snapshot ?? record?.previous_snapshot;
+    if (snapshot?.repo && existsSync(snapshot.repo))
+      git(snapshot.repo, ['push', '-q', 'origin', '--delete', snapshot.ref], ownerAuth(git(snapshot.repo, ['remote', 'get-url', 'origin']).out));
     rmSync(join(directory, name), {force: true});
     rmSync(join(directory, name.replace(/\.json$/, '.md')), {force: true});
   }
@@ -172,6 +181,9 @@ export function pushCoalesced(root: string, wait: (ms: number) => void = sleep) 
       if (result === 'off' || !existsSync(again)) return result;
     }
     return 'pushed';
+  } catch (error) {
+    writeFileSync(again, ''); // Let the next turn retry even if its transcript did not change.
+    throw error;
   } finally { rmSync(lock, {force: true}); }
 }
 const sleep = (ms: number) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
@@ -196,18 +208,25 @@ export function activeNote(record: Pick<TravelRecord, 'live' | 'at' | 'device'>,
     + 'Tell the user, and change no file on its branch until they confirm it stopped.';
 }
 // Where the other machine's uncommitted work is: a hidden ref of the project's origin.
-export const snapshotNote = (record: Pick<TravelRecord, 'snapshot'>) => record.snapshot
-  ? `The other machine's work tree at its last turn, uncommitted files included, is the commit ${record.snapshot.sha.slice(0, 12)} at \`${record.snapshot.ref}\` `
-    + `of the project's origin: \`git fetch origin ${record.snapshot.ref}\`, then compare it with this folder before working; take what is missing from FETCH_HEAD.`
-  : '';
+export function snapshotNote(record: Pick<TravelRecord, 'snapshot' | 'snapshot_status' | 'previous_snapshot'>) {
+  if (record.snapshot_status === 'pending' || record.snapshot_status === 'disabled') {
+    const stale = record.previous_snapshot ? ` The previous copy (${record.previous_snapshot.sha.slice(0, 12)}) is stale.` : '';
+    return `Work tree snapshot upload is ${record.snapshot_status}; this chat has no confirmed code snapshot for this turn.${stale}`;
+  }
+  if (!record.snapshot) return '';
+  const sha = record.snapshot.sha.slice(0, 12);
+  // Records written before snapshot_status existed are current. Only an explicit other status is stale.
+  const warning = record.snapshot_status && record.snapshot_status !== 'current' ? 'This older record’s snapshot may be stale. ' : '';
+  return warning + `The other machine's published work tree, uncommitted files included, is the commit ${sha} at \`${record.snapshot.ref}\` `
+    + `of the project's origin: \`git fetch origin ${record.snapshot.ref}\`. Check that FETCH_HEAD matches ${sha} before comparing it with this folder.`;
+}
 
 if (isMain(import.meta.url) && process.argv[2] === 'save') {
   const [root, raw] = process.argv.slice(3);
   // Housekeeping yields to the user's work.
   try { setPriority(constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* normal priority */ }
   try {
-    // Nothing new (the transcript did not change): nothing to push.
-    if (saveLive(root, JSON.parse(raw))) pushCoalesced(root);
+    if (saveLive(root, JSON.parse(raw)) || existsSync(join(liveBase(root), 'push.again'))) pushCoalesced(root);
     rmSync(join(liveBase(root), 'error.txt'), {force: true});
   } catch (error) { note(root, error instanceof Error ? error.message : String(error)); process.exitCode = 1; }
 }

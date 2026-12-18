@@ -51,9 +51,10 @@ fixture injections are evidence for simulation only.
 - Node.js 24 or newer; no package install is needed for the core.
 - `node cli.mts init` creates the per-user configuration with no active projects. Add a
   project following the example in the platform package.
-- `node cli.mts doctor` is read-only: Node version, `orchestrator.yaml` and `device.yaml`, the
-  project profile and the hook installation of the three platforms. `doctor --repair` only creates
-  an empty configuration.
+- `node cli.mts doctor` reports the Node version, configuration, project profile and hook
+  installation. It installs a missing Cursor or Antigravity plugin when that tool and the
+  signed package copy are already present. `doctor --repair` creates an empty configuration,
+  then connects sync and completes path mappings on this device.
 - `profile` displays the resolved project policy and revision before starting.
 - `settings-export FILE` copies only portable policy. `settings-import FILE` previews additions and
   collisions. `--apply` adds new projects in `control` mode, keeps a different requested mode in

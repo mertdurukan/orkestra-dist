@@ -15,7 +15,8 @@ export type TravelRecord = {name: string; document: string; at: string; from_ses
   directory: string; key: string;
   // ADR-0535: a live record (rewritten at every turn end of a chat still open): its platform, the key the chat took,
   // and the snapshot of its work tree pushed to the project's origin.
-  live?: boolean; platform?: string; taken?: string; snapshot?: {ref: string; sha: string}};
+  live?: boolean; platform?: string; taken?: string; snapshot?: {ref: string; sha: string};
+  snapshot_status?: 'current' | 'pending' | 'disabled'; previous_snapshot?: {ref: string; sha: string}};
 // ADR-0535: live records, one folder per machine: `state/live/<device>`.
 export function liveDirectories(root: string) {
   const base = join(root, 'state', 'live');

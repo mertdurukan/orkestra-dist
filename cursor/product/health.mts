@@ -12,14 +12,17 @@ import { connectionConfig } from './postgresql.mts';
 type Item = {group: string; check: string; status: 'ok'|'warn'|'fail'; detail: string};
 type Suite = {check: string; command: string; args: string[]};
 const HERE = dirname(fileURLToPath(import.meta.url));
+// macOS and most Linux ship only python3; Windows' installer names it python.
+const python = process.platform === 'win32' ? 'python' : 'python3';
 
 export const SUITES: Suite[] = [
   {check: 'birim testleri (npm test)', command: 'npm', args: ['test']},
   {check: 'hook sunucusu, kanıt, kimlik testleri', command: 'node',
     args: ['--test', 'hook-server.test.mts', 'no-proof.test.mts', 'credentials.test.mts']},
-  // macOS and most Linux ship only python3; Windows' installer names it python.
-  {check: 'platform paketleri (Claude, Cursor, Antigravity)', command: process.platform === 'win32' ? 'python' : 'python3',
+  {check: 'platform paketleri (Claude, Cursor, Antigravity)', command: python,
     args: ['-B', '-m', 'unittest', 'platforms.test_node_packages', 'platforms.test_platforms']},
+  {check: 'kabul ve maliyet kapısı testleri', command: python,
+    args: ['-B', '-m', 'unittest', 'discover', '-s', 'acceptance', '-p', 'test_*.py']},
 ];
 
 // The last count line of node --test ("# pass 12", "# fail 1") or unittest ("Ran 40 tests", "FAILED (failures=2)").

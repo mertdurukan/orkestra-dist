@@ -1,12 +1,13 @@
 // Self-update runtime (ADR-0406). Every platform package runs the product through entry.mjs, which picks
 // the newest signed product this device downloaded (<runtime>/versions/<stamp>) or the package's own copy,
-// whichever was published later, and starts a background update check at most once an hour.
+// whichever was published later, and starts a background update check at most once an hour per platform.
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
 export const CHECK_MS = 3600_000;
+const LOCK_STALE_MS = 10 * 60_000; // Same as updater.mts: let the updater reclaim stale locks.
 const STAMP = /^[0-9a-f]{12}$/;
 
 // Outside AppData: the Claude desktop app is packaged (MSIX) and its AppData writes go to a private copy (ADR-0376).
@@ -36,21 +37,29 @@ export function productDir(root, env = process.env) {
   return existsSync(join(dir, "hooks.mts")) ? { dir, runtime: true, stamp: current.stamp } : bundled;
 }
 
-// Starts `updater.mts check` detached when the last check is older than CHECK_MS. The mark is written first,
-// so concurrent hooks start one check; the check runs from the runtime folder and holds no package folder open.
+// Only the launching package gets synced. A check on another platform (or a legacy last-check)
+// cannot stand in for it. Mark before spawning; a busy child can undo its own mark.
 export function scheduleCheck(root, dir, env = process.env, now = Date.now()) {
   if (updatesOff(env)) return false;
   const runtime = runtimeRoot(env);
-  const mark = join(runtime, "last-check");
+  const platform = readJson(join(root, "orkestra-platform.json"))?.platform;
+  const key = ["claude-code", "cursor", "antigravity"].includes(platform) ? platform : "unknown";
+  const mark = join(runtime, `last-check-${key}`);
   try { if (now - statSync(mark).mtimeMs < CHECK_MS) return false; } catch { /* never checked */ }
+  try { if (now - statSync(join(runtime, "update.lock")).mtimeMs < LOCK_STALE_MS) return false; } catch { /* free */ }
   const updater = join(dir, "updater.mts");
   if (!existsSync(updater)) return false;
+  const scheduled = `${now}-${process.pid}`;
+  const retry = () => {
+    try { if (readFileSync(mark, "utf8") === scheduled) unlinkSync(mark); } catch { /* gone */ }
+  };
   try {
     mkdirSync(runtime, { recursive: true });
-    writeFileSync(mark, new Date(now).toISOString() + "\n");
-    spawn(process.execPath, [updater, "check", "--root", root], { detached: true, stdio: "ignore", windowsHide: true, cwd: runtime }).unref();
+    writeFileSync(mark, scheduled);
+    spawn(process.execPath, [updater, "check", "--root", root, "--scheduled", scheduled],
+      { detached: true, stdio: "ignore", windowsHide: true, cwd: runtime, env }).on("error", retry).unref();
     return true;
-  } catch { return false; }
+  } catch { retry(); return false; }
 }
 
 // A downloaded product that does not load is set aside: the previous one runs again, or the package's copy.

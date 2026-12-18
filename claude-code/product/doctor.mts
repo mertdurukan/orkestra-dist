@@ -27,14 +27,16 @@ const PROBE = 'doctor-probe';
 // ADR-0531: `present` says the tool is on this device; a hook is missing only where the tool is (14.12.2026: every
 // device without Antigravity warned). `install` is the command doctor names.
 const DIST = 'https://github.com/mertdurukan/orkestra-dist';
+const cursorPlugin = (home: string) => join(home, '.cursor', 'plugins', 'local', 'orkestra');
+const antigravityPlugin = (home: string) => join(home, '.gemini', 'config', 'plugins', 'orkestra');
 const PLATFORMS: {name: string; label: string; files: (cwd: string, home: string) => string[];
   present?: (home: string, path: string | undefined) => boolean; install?: (home: string) => string}[] = [
   {name: 'claude', label: 'Claude Code', files: (c, h) => [join(c, '.claude', 'settings.json'), join(h, '.claude', 'settings.json')]},
   // Plugin installs (platforms.build) keep hooks in the plugin folder; the older paths are direct hook installs.
   {name: 'cursor', label: 'Cursor', files: (c, h) => [join(c, '.cursor', 'hooks.json'), join(h, '.cursor', 'hooks.json'),
-    join(h, '.cursor', 'plugins', 'local', 'orkestra', 'hooks', 'hooks.json')], present: h => existsSync(join(h, '.cursor'))},
+    join(cursorPlugin(h), 'hooks', 'hooks.json')], present: h => existsSync(join(h, '.cursor'))},
   {name: 'antigravity', label: 'Antigravity', files: (c, h) => [join(c, '.agents', 'hooks.json'), join(h, '.gemini', 'antigravity', 'hooks.json'),
-    join(h, '.gemini', 'config', 'plugins', 'orkestra', 'hooks.json')],
+    join(antigravityPlugin(h), 'hooks.json')],
     present: (h, path) => ['antigravity', 'antigravity-cli'].some(name => existsSync(join(h, '.gemini', name))) || onPath('agy', path),
     // The signed package; once installed the updater keeps it current (ADR-0431).
     install: h => `git clone --depth 1 ${DIST} "${join(h, '.orkestra', 'orkestra-dist')}", ardından agy plugin install "${join(h, '.orkestra', 'orkestra-dist', 'antigravity')}"`},
@@ -46,7 +48,7 @@ export function installPlatform(name: string, home: string, run: Run) {
   const source = join(home, '.claude', 'plugins', 'marketplaces', MARKETPLACE, name);
   if (!existsSync(source)) return undefined;
   try {
-    if (name === 'cursor') { cpSync(source, join(home, '.cursor', 'plugins', 'local', PLUGIN), {recursive: true}); return undefined; }
+    if (name === 'cursor') { cpSync(source, cursorPlugin(home), {recursive: true}); return undefined; }
     // agy may be a .cmd shim on Windows, which spawn cannot start without cmd.
     const result = process.platform === 'win32' ? run('cmd.exe', ['/d', '/c', 'agy', 'plugin', 'install', source]) : run('agy', ['plugin', 'install', source]);
     return result.ok ? undefined : `agy plugin install: ${result.out || 'başarısız'}`;
@@ -65,6 +67,31 @@ const MARKETPLACE = 'orkestra';
 
 function readJson(file: string): any {
   try {return JSON.parse(readFileSync(file, 'utf8'));} catch {return undefined;}
+}
+
+// Match runtime.mjs's product choice for this plugin, even when doctor runs from a different package.
+function staticRules(platform: string, root: string, runtime: string, env: NodeJS.ProcessEnv): Check {
+  const check = `kural:${platform}`;
+  const file = join(root, 'rules', platform === 'cursor' ? 'orkestra.mdc' : 'AGENTS.md');
+  const current = env.ORKESTRA_UPDATE === 'off' ? undefined : readJson(join(runtime, 'current.json'));
+  const meta = readJson(join(root, 'orkestra-platform.json'));
+  const downloaded = typeof current?.stamp === 'string' && /^[0-9a-f]{12}$/.test(current.stamp)
+    && String(current.published ?? '') >= String(meta?.published ?? '')
+    ? join(runtime, 'versions', current.stamp) : undefined;
+  const core = downloaded && existsSync(join(downloaded, 'hooks.mts')) ? downloaded
+    : existsSync(join(root, 'product')) ? join(root, 'product') : HERE;
+  const source = join(core, 'KURALLAR.md');
+  const text = (path: string) => {
+    try { return readFileSync(path, 'utf8').replaceAll('\r\n', '\n').trim(); } catch { return undefined; }
+  };
+  const expected = text(source), installed = text(file);
+  const body = platform === 'cursor' ? installed?.replace(/^---\n[\s\S]*?\n---\n/, '').trim() : installed;
+  if (expected && body === expected) return {check, status: 'ok', detail: `${file} etkin KURALLAR.md ile aynı`};
+  const issue = !expected ? `${source} okunamadı` : installed === undefined ? `${file} yok veya okunamadı` : `${file} etkin KURALLAR.md dosyasından farklı`;
+  const updater = join(core, 'updater.mts');
+  const action = meta?.platform === platform && env.ORKESTRA_UPDATE !== 'off' && existsSync(updater)
+    ? `Güncelle: node "${updater}" check --root "${root}"` : 'Eklentiyi yeniden kur';
+  return {check, status: 'warn', detail: `${issue}. ${action}; ardından ${platform === 'cursor' ? 'Cursor penceresini yeniden yükle' : 'Antigravity oturumunu yeniden aç'}`};
 }
 
 // Content, not mtime: an installed copy has its own timestamps.
@@ -376,6 +403,10 @@ export function doctor(root: string, options: Options = {}) {
     if (found) add(`hook:${p.name}`, 'ok', `${p.label} hook kurulu: ${found}`);
     else if (p.present && !p.present(home, env.PATH ?? env.Path)) add(`hook:${p.name}`, 'ok', `${p.label} bu cihazda yok; hook gerekmez`);
     else add(`hook:${p.name}`, 'warn', `${p.label} hook kurulu değil` + (p.install ? '; kur: ' + p.install(home) : ''));
+  }
+
+  for (const [platform, plugin] of [['cursor', cursorPlugin(home)], ['antigravity', antigravityPlugin(home)]]) {
+    if (existsSync(plugin)) checks.push(staticRules(platform, plugin, runtime, env));
   }
 
   // The `orkestra` terminal command (ADR-0412).

@@ -59,7 +59,7 @@ export const USAGE: Record<string, string> = {
   credential: 'credential list --project ID | credential show|set NAME --project ID | credential import --project ID [--apply] | credential run --project ID --connection NAME -- COMMAND [ARGS...]',
   sync: 'sync',
   setup: 'setup [--from URL] [--map FROM=TO ...] [--workspace PROJECT=FOLDER ...]',
-  decision: 'decision add TEXT [--reason TEXT] [--supersedes K-N[,K-M...]] [--topic FOLDER | --user]',
+  decision: 'decision add TEXT [--pin] [--reason TEXT] [--supersedes K-N[,K-M...]] [--topic FOLDER | --user]',
   knowledge: 'knowledge scan [FOLDER] | knowledge add PATH --type decision|finding|document|script --tags A,B --line TEXT --summary TEXT [--env test|prod|none] [--depends R-N,K-N] [--source PATH ...] [--db NAME --schema FILE] | knowledge fresh [FOLDER] [--schema FILE] | knowledge find TOPIC[,TOPIC] [--folder FOLDER] [--hops N] | knowledge pairs',
   work: 'work show | work add result|open TEXT [--where PATH] | work done N [--topic FOLDER]',
   tools: 'tools [status] | tools on|off NAME... | tools default (aç|kapat|varsayılan) | tools project [PROJECT] | tools allow|disallow SERVER [--project P] | tools sync [--project P]',
@@ -101,7 +101,7 @@ async function command(argv: string[], root: string) {
     repair: { type: 'boolean' }, all: { type: 'boolean' }, from: { type: 'string' }, quote: { type: 'string' }, gate: { type: 'string' },
     seq: { type: 'string' }, verdict: { type: 'string' }, shortcut: { type: 'boolean' },
     sql: { type: 'boolean' }, work: { type: 'string' }, reference: { type: 'string' },
-    reason: { type: 'string' }, where: { type: 'string' }, supersedes: { type: 'string' }, topic: { type: 'string' }, user: { type: 'boolean' }, brief: { type: 'string' },
+    reason: { type: 'string' }, where: { type: 'string' }, supersedes: { type: 'string' }, topic: { type: 'string' }, user: { type: 'boolean' }, pin: { type: 'boolean' }, brief: { type: 'string' },
     level: { type: 'string' }, task: { type: 'string' }, provider: { type: 'string' }, continue: { type: 'boolean' }, thread: { type: 'string' }, 'read-only': { type: 'boolean' }, refresh: { type: 'boolean' }, effort: { type: 'string' },
     check: { type: 'string' }, paths: { type: 'string' }, allow: { type: 'string', multiple: true }, review: { type: 'boolean' }, 'no-review': { type: 'boolean' }, days: { type: 'string' },
     type: { type: 'string' }, tags: { type: 'string' }, line: { type: 'string' }, summary: { type: 'string' }, env: { type: 'string' },
@@ -166,7 +166,7 @@ async function command(argv: string[], root: string) {
   }
   if (command === 'decision') {
     // Decision ledger (ADR-0448): a free-text decision, or one that replaces an earlier entry.
-    const added = decisionCommand(root, process.cwd(), subject, stage, {reason: values.reason, supersedes: values.supersedes, topic: values.topic, user: values.user});
+    const added = decisionCommand(root, process.cwd(), subject, stage, {reason: values.reason, supersedes: values.supersedes, topic: values.topic, user: values.user, pin: values.pin});
     syncInBackground(root);
     return added;
   }

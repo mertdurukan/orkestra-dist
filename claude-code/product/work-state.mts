@@ -97,13 +97,14 @@ function update(root: string, path: string, change: (work: Work) => void, at: nu
 const day = (at: number) => { const date = new Date(at); return date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0'); };
 // An item copied back from a view carries its number and date; the new line gets one date only.
 const undated = (item: string) => item.replace(/^- /, '').replace(/^(?:\d+\. )?\d{4}-\d{2}-\d{2} · /, '');
-const minute = (ms: number) => new Date(ms).toISOString().slice(0, 16) + 'Z';
-
 // A document read: one line per path, the newest read last. `summary` replaces the range note.
 export type DocumentNote = {bytes: number; modified: number; range?: string; summary?: string};
+// Keep the filesystem's full mtimeMs. Legacy minute-only records intentionally miss once.
+const version = (note: Pick<DocumentNote, 'bytes' | 'modified'>) =>
+  ' · ' + note.bytes + ' bytes · modified ' + note.modified + ' ms · ';
 export function documentLine(path: string, note: DocumentNote, at: number) {
   const tail = note.summary ? 'summary: ' + redact(clip(flat(note.summary), SUMMARY_CHARS)) : 'read: ' + (note.range ?? 'whole');
-  return '- `' + resolve(path) + '` · ' + note.bytes + ' bytes · modified ' + minute(note.modified) + ' · ' + day(at) + ' · ' + tail;
+  return '- `' + resolve(path) + '`' + version(note) + day(at) + ' · ' + tail;
 }
 export function noteDocument(root: string, path: string, note: DocumentNote, at = Date.now()) {
   return update(root, path, work => {
@@ -116,7 +117,7 @@ export function noteDocument(root: string, path: string, note: DocumentNote, at 
   }, at);
 }
 const sameVersion = (line: string, note: Pick<DocumentNote, 'bytes' | 'modified'>) =>
-  line.includes('· ' + note.bytes + ' bytes · modified ' + minute(note.modified) + ' ·');
+  line.includes(version(note));
 // The summary kept for this version of a document, or null.
 export function knownSummary(root: string, path: string, note: Pick<DocumentNote, 'bytes' | 'modified'>) {
   const target = workFolder(root, path), file = workFile(root, target);

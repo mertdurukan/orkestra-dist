@@ -18,6 +18,7 @@ import {digest, redact} from './state.mts';
 import {ASKED_CHARS} from './handoff.mts';
 import {renameWithRetry} from './fsutil.mts';
 import {originUrl, slugOf} from './config-sync.mts';
+import {stems} from './topics.mts';
 
 export const ANSWER_CHARS = 600, DECISION_CHARS = 600, INDEX_CHARS = 4500, INDEX_LINE = 120;
 const OPTION = /\*\*[A-Z]\)\*\*/;
@@ -179,7 +180,7 @@ function entryLine(file: string, id: string) {
 }
 const supersededIds = (value?: string) => [...new Set((value ?? '').split(',').map(part => part.trim()).filter(Boolean))];
 // The model's entry, one line: a decision in its words with its reason; the entries it replaces are marked.
-export function addDecision(file: string, entry: {text: string; reason?: string; supersedes?: string; at: number; folder?: string}) {
+export function addDecision(file: string, entry: {text: string; reason?: string; supersedes?: string; pin?: boolean; at: number; folder?: string}) {
   const text = entry.text.replace(/\s+/g, ' ').trim();
   if (!text) throw new Error('decision text required');
   // `K-2,K-4`: one entry replaces several (a review retiring a shelved design); all are checked before any write.
@@ -191,7 +192,7 @@ export function addDecision(file: string, entry: {text: string; reason?: string;
     if (REPLACED.test(line)) throw new Error(sid + ' is already replaced');
     return line;
   });
-  const id = append(file, entry.folder, id => '\n' + id + ' · ' + day(entry.at) + ' · ' + redact(clip(text, DECISION_CHARS))
+  const id = append(file, entry.folder, id => '\n' + id + ' · ' + day(entry.at) + ' · ' + (entry.pin ? '[!] ' : '') + redact(clip(text, DECISION_CHARS))
     + (entry.reason?.trim() ? ' · Gerekçe: ' + redact(clip(entry.reason.replace(/\s+/g, ' ').trim(), DECISION_CHARS)) : '')
     + (ids.length ? ' · Yerine geçer: ' + ids.join(', ') : '') + '\n');
   if (lines.length) writeFileSync(file, lines.reduce((now, line) =>
@@ -201,10 +202,11 @@ export function addDecision(file: string, entry: {text: string; reason?: string;
 // `orkestra decision add TEXT [--reason R] [--supersedes K-n[,K-m]] [--topic FOLDER]`: the topic folder's
 // ledger, else the ledger of the folder the command runs in.
 export function decisionCommand(root: string, cwd: string, action: string | undefined, text: string | undefined,
-  options: {reason?: string; supersedes?: string; topic?: string; user?: boolean}, at = Date.now()) {
+  options: {reason?: string; supersedes?: string; topic?: string; user?: boolean; pin?: boolean}, at = Date.now()) {
   if (action !== 'add' || !text) throw new Error('decision needs add TEXT');
   if (options.user && options.topic) throw new Error('--user and --topic name different ledgers; give one');
-  if (options.user) { const file = personal(root); return {id: addDecision(file, {text, reason: options.reason, supersedes: options.supersedes, at}), file}; }
+  const entry = {text, reason: options.reason, supersedes: options.supersedes, pin: options.pin, at};
+  if (options.user) { const file = personal(root); return {id: addDecision(file, entry), file}; }
   const topic = options.topic ? resolve(cwd, options.topic) : undefined;
   if (topic && !(existsSync(topic) && statSync(topic).isDirectory())) throw new Error('no folder ' + topic);
   // `--topic` naming the checkout root is the repository's own ledger.
@@ -221,7 +223,7 @@ export function decisionCommand(root: string, cwd: string, action: string | unde
     }
   }
   const folder = own ?? (checkout(resolve(topic ?? cwd)) ? undefined : resolve(topic ?? cwd));
-  return {id: addDecision(file, {text, reason: options.reason, supersedes: options.supersedes, at, folder}), file};
+  return {id: addDecision(file, {...entry, folder}), file};
 }
 
 // A live entry as one index line: `K-n · decision` (the hook's entry: the user's answer).
@@ -234,28 +236,73 @@ function indexLine(entry: string, max: number) {
 }
 const liveEntries = (file: string) => existsSync(file)
   ? readFileSync(file, 'utf8').split(ENTRY).slice(1).filter(text => !REPLACED.test(text.split('\n')[0]) && !HANDED.test(text)) : [];
-// ADR-0501: every live entry the chat's ledgers hold, one line each, within one budget (the hook context reaches the
-// model whole only under 10,000 characters, ADR-0472): the personal ones first and whole, then each topic ledger
-// newest first with an equal share of what is left; `project` false gives only the personal ones (a handoff carries the rest).
+// A match promotes an older entry, never filters the initial index. Only sessions with an
+// overflow revisit the ledgers; their state holds fingerprints, not copies of the decisions.
+export function recallDecisions(root: string, cwd: string, options: {
+  prompt?: string; project?: boolean; pinsOnly?: boolean; carried?: string; shown?: string[]; budget?: number;
+} = {}) {
+  const prompt = options.prompt ?? '', words = new Set(stems(prompt));
+  const ids = new Set(prompt.toUpperCase().match(/\bK-\d+\b/g));
+  const personal = userLedger(root), seen = new Set(options.shown);
+  const files = [personal, ...(options.project === false ? [] : ledgers(root, cwd))];
+  const groups = files.map(file => {
+    const lines = liveEntries(file).reverse().flatMap(entry => {
+      const pinned = /^K-\d+ · \d{4}-\d{2}-\d{2} · \[!\] /.test(entry);
+      const full = indexLine(entry, DECISION_CHARS + 4);
+      if (!full) return [];
+      const id = full.split(' · ', 1)[0], body = full.slice(id.length + 3);
+      if (options.pinsOnly && !pinned) return [];
+      // A short decision can occur by chance in a handoff. Only a long, exact copy is already shown.
+      if (options.carried && file !== personal && body.length >= 80 && options.carried.includes(body)) return [];
+      const key = digest([file, full]).slice(0, 16);
+      if (seen.has(key)) return [];
+      const match = ids.has(id) || (words.size >= 2 && stems(body).filter(word => words.has(word)).length >= 2);
+      const line = pinned || ids.has(id) ? full : id + ' · ' + clip(body, INDEX_LINE);
+      return [{line, pinned, key, match}];
+    });
+    const folder = lines.length && file !== personal ? FOLDER.exec(readFileSync(file, 'utf8').slice(0, 1000))?.[1] : null;
+    const head = file === personal ? `Personal preferences, every project (${file}, change with --user):`
+      : `Ledger ${file}${folder ? ' (--topic ' + folder + ')' : ''}:`;
+    return {head, lines, selected: [] as string[]};
+  }).filter(group => group.lines.length);
+  const candidates = groups.flatMap(group => group.lines.map((item, index) => ({group, item, index})));
+  // Protect the newest item of each ledger as well as explicit pins. Ties rotate across ledgers.
+  const rank = ({item, index}: typeof candidates[number]) => item.pinned ? 0 : index === 0 ? 1 : item.match ? 2 : 3;
+  candidates.sort((a, b) => rank(a) - rank(b) || a.index - b.index);
+  const budget = options.budget ?? INDEX_CHARS;
+  const omitted = (n: number) => n ? `\n- ${n} more live entries: read the file` : '';
+  const overflow = `Pinned decisions exceed the index. Read the ledgers in ${join(root, 'state', 'memory')} before acting.`;
+  const pinSize = groups.reduce((sum, group) => {
+    const pins = group.lines.filter(item => item.pinned);
+    return pins.length ? sum + group.head.length + 2 + omitted(group.lines.length - pins.length).length
+      + pins.reduce((n, item) => n + item.line.length + 3, 0) : sum;
+  }, 0);
+  const missingPin = pinSize > budget;
+  let left = budget - (missingPin ? overflow.length + 2 : 0);
+  for (const {group, item} of candidates) {
+    if (options.shown && !item.match && !item.pinned) continue;
+    const remaining = group.lines.length - group.selected.length;
+    const cost = (group.selected.length ? -omitted(remaining).length : group.head.length + 2)
+      + item.line.length + 3 + omitted(remaining - 1).length;
+    // A short old entry must not use the gap left by a newer entry that did not fit.
+    if (cost > left) { if (item.pinned || item.match) continue; break; }
+    left -= cost;
+    seen.add(item.key);
+    group.selected.push(item.line);
+  }
+  const parts: string[] = missingPin ? [overflow.slice(0, budget)] : [];
+  for (const {head, lines, selected} of groups) {
+    const rest = lines.length - selected.length;
+    if (!selected.length && (options.shown || head.length + omitted(rest).length + 2 > left)) continue;
+    if (!selected.length) left -= head.length + omitted(rest).length + 2;
+    parts.push(head + selected.map(line => '\n- ' + line).join('') + omitted(rest));
+  }
+  const text = parts.join('\n\n');
+  const pending = groups.some(g => g.selected.length < g.lines.length);
+  return {text: text || null, shown: pending ? [...seen].slice(-256) : undefined};
+}
 export function decisionIndex(root: string, cwd: string, project = true, budget = INDEX_CHARS) {
-  const lines = (file: string) => liveEntries(file).map(entry => indexLine(entry, INDEX_LINE)!).filter(Boolean).reverse();
-  const groups = [{file: userLedger(root), lines: lines(userLedger(root)).reverse(), head: 'Personal preferences, every project (' + userLedger(root) + ', change with --user):'},
-    ...(project ? ledgers(root, cwd) : []).map(file => {
-      const folder = FOLDER.exec(existsSync(file) ? readFileSync(file, 'utf8').slice(0, 1000) : '')?.[1];
-      return {file, lines: lines(file), head: 'Ledger ' + file + (folder ? ' (--topic ' + folder + ')' : '') + ', newest first:'};
-    })].filter(group => group.lines.length);
-  let left = budget;
-  const parts = groups.map((group, index) => {
-    // The personal ones hold in every chat: they take what they need; the topic ledgers share the rest.
-    let share = (group.file === userLedger(root) ? left : Math.floor(left / (groups.length - index))) - group.head.length;
-    const shown: string[] = [];
-    for (const line of group.lines) { if (line.length + 3 > share) break; shown.push(line); share -= line.length + 3; }
-    const rest = group.lines.length - shown.length;
-    const text = [group.head, ...shown.map(line => '- ' + line), ...(rest ? ['- ' + rest + ' older live entries: read the file'] : [])].join('\n');
-    left -= text.length;
-    return text;
-  });
-  return parts.length ? parts.join('\n\n') : null;
+  return recallDecisions(root, cwd, {project, budget}).text;
 }
 // Claude Code's folder for a project: every character other than a letter or digit becomes '-'.
 export const claudeProjectName = (path: string) => resolve(path).replace(/[^A-Za-z0-9]/g, '-');

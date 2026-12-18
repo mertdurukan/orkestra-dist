@@ -356,6 +356,12 @@ export function brief(root: string, cwd: string, task: string, level: Level, rea
 
 type Attempt = {ok: boolean; answer: string; error: string; thread: string | null; usage: unknown; seconds: number};
 
+// Claude Code reports the dollar amount alongside usage, not inside it.
+function usageOf(result: any) {
+  const cost = result.total_cost_usd ?? result.cost_usd;
+  return Number.isFinite(cost) ? {...result.usage, cost_usd: cost} : result.usage ?? null;
+}
+
 function runProcess(command: string, args: string[], input: string, cwd: string, timeout: number, env?: NodeJS.ProcessEnv): Promise<{code: number | null; stdout: string; stderr: string; error?: string}> {
   return new Promise(done => {
     let stdout = '', stderr = '';
@@ -385,7 +391,7 @@ export function parseCodex(stdout: string) {
     try { event = JSON.parse(line); } catch { continue; }
     if (event.type === 'thread.started') thread = event.thread_id ?? thread;
     else if (event.type === 'item.completed' && event.item?.type === 'agent_message') answer = event.item.text ?? answer;
-    else if (event.type === 'turn.completed') usage = event.usage ?? usage;
+    else if (event.type === 'turn.completed') usage = usageOf(event) ?? usage;
     else if (event.type === 'turn.failed') errors.push(event.error?.message ?? JSON.stringify(event.error ?? event));
     else if (event.type === 'error') errors.push(event.message ?? JSON.stringify(event));
   }
@@ -405,7 +411,7 @@ export function parseAgy(stdout: string) {
   try { result = start >= 0 ? JSON.parse(stdout.slice(start, stdout.lastIndexOf('}') + 1)) : null; } catch { result = null; }
   if (!result) return {thread: null, answer: '', usage: null, error: 'no JSON result'};
   const ok = result.status === 'SUCCESS';
-  return {thread: result.conversation_id ?? null, answer: String(result.response ?? ''), usage: result.usage ?? null,
+  return {thread: result.conversation_id ?? null, answer: String(result.response ?? ''), usage: usageOf(result),
     error: ok ? '' : String(result.error ?? result.message ?? result.status ?? 'failed')};
 }
 
@@ -420,7 +426,7 @@ export function parseCursor(stdout: string) {
   try { result = line ? JSON.parse(line) : null; } catch { result = null; }
   if (!result) return {thread: null, answer: '', usage: null, error: 'no JSON result'};
   const ok = result.subtype === 'success' && !result.is_error;
-  return {thread: result.session_id ?? null, answer: ok ? String(result.result ?? '') : '', usage: result.usage ?? null,
+  return {thread: result.session_id ?? null, answer: ok ? String(result.result ?? '') : '', usage: usageOf(result),
     error: ok ? '' : String(result.result ?? result.error ?? result.subtype ?? 'failed')};
 }
 // Claude Code: print mode, JSON out (the same result line as Cursor's), prompt by stdin; `--resume ID` for `--continue`.
@@ -482,7 +488,15 @@ export async function runDelegate(root: string, cwd: string, options: RunOptions
   // `--thread PROVIDER:ID` from an earlier result continues that conversation, on its own provider.
   const named = options.thread ? /^(gpt|gemini|cursor|claude):(.+)$/.exec(options.thread) : null;
   if (options.thread && !named) throw new Error('--thread gpt:ID|gemini:ID|cursor:ID|claude:ID');
-  const now = options.now ?? Date.now, call = options.attempt ?? attempt, workspace = resolve(cwd), readOnly = !!options.readOnly;
+  const now = options.now ?? Date.now, started = now(), workspace = resolve(cwd), readOnly = !!options.readOnly;
+  // The wall clock includes checks and isolation. A fixed clock still has the sequential CLI durations.
+  let attemptSeconds = 0;
+  const call: typeof attempt = async (...args) => {
+    const result = await (options.attempt ?? attempt)(...args);
+    attemptSeconds += result.seconds;
+    return result;
+  };
+  const elapsed = () => Math.round(Math.max((now() - started) / 1000, attemptSeconds) * 10) / 10;
   let state = readState(root);
   // Figures older than STALE_MS are read again before the choice.
   const stale = enabled(state).filter(p => !state.limits[p] || now() - Date.parse(state.limits[p]!.at) > STALE_MS);
@@ -527,15 +541,16 @@ export async function runDelegate(root: string, cwd: string, options: RunOptions
       }
       changeState(root, s => { (s.threads[workspace] ??= {})[provider] = {id: result.thread ?? '', at: new Date(now()).toISOString()}; });
       if (!options.attempt) refreshInBackground(root, [provider]);
-      return await finish(root, workspace, workdir, iso, id, provider, model, level, result, call, options, tried, now);
+      return await finish(root, workspace, workdir, iso, id, provider, model, level, result, call, options, tried, now, elapsed);
     }
   } finally {
     if (iso) cleanup(iso);
     if (ran) changeState(root, s => { delete s.running[id]; });
   }
   const claude = TIERS[level].claude;
-  log(root, {event: 'fallback', level, tried}, now());
-  return {status: 'fallback', provider: 'claude', fallback: true, level, agent: claude, tried,
+  const seconds = ran ? elapsed() : undefined;
+  log(root, {event: 'fallback', id, level, tried, seconds}, now());
+  return {status: 'fallback', provider: 'claude', fallback: true, level, agent: claude, tried, seconds,
     note: (ran ? 'No external provider finished the task. ' : 'No external provider is on or has quota left for this level. ')
       + 'Run it with the Agent tool: model "' + claude.model + '", effort "' + claude.effort + '".'};
 }
@@ -544,21 +559,21 @@ export async function runDelegate(root: string, cwd: string, options: RunOptions
 // the second provider's review, then the patch goes into the workspace. The chat gets a short record; the
 // full answer, patch, check output and review stay in the run's folder.
 async function finish(root: string, workspace: string, workdir: string, iso: Isolation | null, id: string, provider: Provider, model: string, level: Level,
-  first: Attempt, call: typeof attempt, options: RunOptions, tried: {provider: Provider; reason: string}[], now: () => number) {
+  first: Attempt, call: typeof attempt, options: RunOptions, tried: {provider: Provider; reason: string}[], now: () => number, elapsed: () => number) {
   const readOnly = !!options.readOnly, record = join(runsDir(root), id);
-  let result = first, seconds = first.seconds, check: Check | null = null, repaired = false;
-  if (options.check && !readOnly) {
+  let result = first, check: Check | null = null, repaired = false;
+  if (options.check?.trim() && !readOnly) {
     check = await runCheck(options.check, workdir);
     if (!check.ok && result.thread) {
       const again = await call(provider, level, 'The orchestrator ran `' + options.check + '` and it failed:\n' + check.tail
         + '\nFix the cause in the workspace, then end with at most 5 short lines as before.', workdir, false, result.thread, options.timeout ?? LEVEL_TIMEOUT_MS[level], root);
       log(root, {event: 'repair', id, provider, ok: again.ok, seconds: again.seconds, usage: again.usage}, now());
-      if (again.ok) { result = {...again, thread: again.thread ?? result.thread}; seconds += again.seconds; repaired = true; check = await runCheck(options.check, workdir); }
+      if (again.ok) { result = {...again, thread: again.thread ?? result.thread}; repaired = true; check = await runCheck(options.check, workdir); }
     }
   }
   const diff = iso ? collect(iso) : {patch: '', files: []};
   const violations = iso ? gate(diff.patch, diff.files, {paths: options.paths, allow: options.allow}) : [];
-  // The other provider reads the change when the work is complex or the caller asks; findings come back, the change is not held.
+  // Only critical patches require a clean review when one was requested.
   let review: {by: string; findings: string[]} | {skipped: string} | null = null;
   const wantReview = options.review ?? LEVELS.indexOf(level) >= LEVELS.indexOf('complex');
   if (wantReview && diff.patch && !violations.length && (!check || check.ok)) {
@@ -571,9 +586,14 @@ async function finish(root: string, workspace: string, workdir: string, iso: Iso
       const read = await call(other, level, ask, workdir, true, null, options.timeout ?? LEVEL_TIMEOUT_MS[level], root);
       log(root, {event: 'review', id, provider: other, ok: read.ok, seconds: read.seconds, usage: read.usage}, now());
       const findings = read.answer.split('\n').map(line => line.trim()).filter(line => line && !/^`?OK`?\.?$/i.test(line)).slice(0, 5).map(line => line.slice(0, 240));
-      review = read.ok ? {by: LABEL[other], findings} : {skipped: LABEL[other] + ' failed'};
+      review = read.ok && read.answer.trim() ? {by: LABEL[other], findings} : {skipped: LABEL[other] + ' failed'};
       keep(record, {'review.md': read.answer});
     }
+  }
+  if (level === 'critical' && diff.patch.trim()) {
+    if (!check) violations.push('critical change requires --check');
+    if (review && 'skipped' in review) violations.push('critical review unavailable: ' + review.skipped);
+    else if (review?.findings.length) violations.push('critical review has findings');
   }
   let status: string, applyError = '';
   if (readOnly) status = 'answered';
@@ -582,8 +602,10 @@ async function finish(root: string, workspace: string, workdir: string, iso: Iso
   else if (check && !check.ok) status = 'check_failed';
   else if (!diff.patch.trim()) status = 'no_change';
   else { const applied = apply(iso.repo, diff.patch); status = applied.ok ? 'applied' : 'conflict'; applyError = applied.error; }
+  const verified = status === 'applied' && check?.ok === true && (!wantReview || (review !== null && 'findings' in review && !review.findings.length));
+  const seconds = elapsed();
   keep(record, {'answer.md': result.answer, 'patch.diff': diff.patch, 'check.txt': check ? check.command + '\nexit ' + check.exit + '\n' + check.tail : '',
-    'run.json': JSON.stringify({id, workspace, repo: iso?.repo ?? null, provider, model, level, status, task: options.task}, null, 2)});
+    'run.json': JSON.stringify({id, workspace, repo: iso?.repo ?? null, provider, model, level, status, verified, violations, task: options.task}, null, 2)});
   const files = diff.files.map(f => f.path + (f.added === null ? ' (binary)' : ' +' + f.added + ' -' + f.removed));
   // The work state keeps a line of what the run did, so a handoff carries it.
   try {
@@ -591,7 +613,7 @@ async function finish(root: string, workspace: string, workdir: string, iso: Iso
       + (files.length ? '; ' + diff.files.slice(0, 5).map(f => f.path).join(', ') + (files.length > 5 ? ' +' + (files.length - 5) : '') : '')], now());
   } catch { /* the work state is a convenience; the result still goes back */ }
   const out = {
-    status, provider, model, level, seconds, ...(result.thread ? {thread: provider + ':' + result.thread} : {}),
+    status, verified, provider, model, level, seconds, ...(result.thread ? {thread: provider + ':' + result.thread} : {}),
     ...(readOnly ? {answer: clip(result.answer, ANSWER_CHARS)} : {summary: clip(result.answer.trim(), SUMMARY_CHARS)}),
     ...(files.length ? {files: files.slice(0, 20).concat(files.length > 20 ? ['+' + (files.length - 20) + ' more'] : [])} : {}),
     ...(check ? {check: {command: check.command, ok: check.ok, ...(repaired ? {repaired: true} : {}), ...(check.ok ? {} : {tail: check.tail.slice(-800)})}} : {}),
@@ -602,7 +624,7 @@ async function finish(root: string, workspace: string, workdir: string, iso: Iso
     ...(status === 'applied' && !check ? {note: 'No --check was given: nothing verified this change.'} : {}),
     ...(status === 'changed_in_place' ? {note: 'Not a git workspace: the run changed files in place, unchecked at the border.'} : {}),
   };
-  log(root, {event: 'result', id, provider, status, files: diff.files.length, check: check?.ok ?? null, repaired, findings: review && 'findings' in review ? review.findings.length : null,
+  log(root, {event: 'result', id, provider, status, verified, seconds, files: diff.files.length, check: check?.ok ?? null, repaired, findings: review && 'findings' in review ? review.findings.length : null,
     violations: violations.length, return_chars: JSON.stringify(out).length}, now());
   return out;
 }
@@ -627,14 +649,36 @@ export function report(root: string, days = 7, now = Date.now()) {
     .filter(e => e && Date.parse(e.at) >= since) : [];
   const count = (pick: (e: any) => boolean) => entries.filter(pick).length;
   const results = entries.filter(e => e.event === 'result');
+  const applied = results.filter(r => r.status === 'applied');
+  const attempts = entries.filter(e => ['run', 'repair', 'review'].includes(e.event));
+  // Older logs only have attempt durations. Prefer one wall time per job when recorded.
+  const durations = new Map<string, number>();
+  for (const e of attempts) {
+    if (!Number.isFinite(e.seconds) || (!e.id && e.event !== 'run')) continue;
+    durations.set(e.id ?? e, (durations.get(e.id) ?? 0) + e.seconds);
+  }
+  for (const e of entries)
+    if ((e.event === 'result' || e.event === 'fallback') && e.id && Number.isFinite(e.seconds)) durations.set(e.id, e.seconds);
+  // A subtotal is not a price estimate. Keep the missing count even when some calls reported zero.
+  const subtotal = (pick: (e: any) => number | undefined) => {
+    const known = attempts.map(pick).filter((n): n is number => Number.isFinite(n) && n! >= 0);
+    return {known_sum: known.length ? known.reduce((sum, n) => sum + n, 0) : null, unknown_attempts: attempts.length - known.length};
+  };
   const median = (xs: number[]) => xs.length ? [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)] : null;
   const statuses: Record<string, number> = {};
   for (const r of results) statuses[r.status] = (statuses[r.status] ?? 0) + 1;
   return {days, runs: Object.fromEntries(PROVIDERS.map(p => [p, {ok: count(e => e.event === 'run' && e.provider === p && e.ok), failed: count(e => e.event === 'run' && e.provider === p && !e.ok)}])),
     fallbacks: count(e => e.event === 'fallback'), routed: count(e => e.event === 'routed'), claude_exemptions: count(e => e.event === 'claude_exemption'), statuses,
+    applied: new Set([...applied, ...entries.filter(e => e.event === 'apply' && e.ok)].map(e => e.id ?? e)).size,
+    verified: applied.filter(r => r.verified ?? (r.check === true && !r.findings)).length,
     check: {given: results.filter(r => r.check !== null && r.check !== undefined).length, passed: results.filter(r => r.check === true).length, repaired: results.filter(r => r.repaired).length},
     reviews: {done: results.filter(r => r.findings !== null && r.findings !== undefined).length, with_findings: results.filter(r => r.findings > 0).length},
-    median_seconds: median(entries.filter(e => e.event === 'run' && e.ok).map(e => e.seconds)),
+    median_seconds: median([...durations.values()]),
+    usage: {attempts: attempts.length,
+      input_tokens: subtotal(e => e.usage?.input_tokens ?? e.usage?.inputTokens ?? e.usage?.input),
+      output_tokens: subtotal(e => e.usage?.output_tokens ?? e.usage?.outputTokens ?? e.usage?.output),
+      total_tokens: subtotal(e => e.usage?.total_tokens ?? e.usage?.totalTokens),
+      cost_usd: subtotal(e => e.usage?.cost_usd ?? e.usage?.total_cost_usd ?? e.cost_usd ?? e.total_cost_usd)},
     median_return_chars: median(results.map(r => r.return_chars).filter(Number.isFinite))};
 }
 function nextReset(limits: Limits | null, now: number) {

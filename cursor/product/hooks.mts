@@ -27,7 +27,7 @@ import {agentInputRefusal} from './agent-inputs.mts';
 import {agentResult, documentLines, largeDocuments, largeReadRules, MAX_BYTES, wholeRead} from './large-reads.mts';
 import {knownSummary, noteDocument, workFolder} from './work-state.mts';
 import {enforcement, findIndex, missingRecord, noteKnowledgeRead, recordFor, settlePending} from './knowledge.mts';
-import {checkout, decisionBlock, decisionIndex, disableAutoMemory, importClaudeMemory, projectMemory, recordDecision} from './memory.mts';
+import {checkout, decisionBlock, recallDecisions, disableAutoMemory, importClaudeMemory, projectMemory, recordDecision} from './memory.mts';
 import {message, STATE_HEADING} from './messages.mts';
 import {viewableCopy, viewableMentions} from './viewable.mts';
 import {describeEnvironments, needsEnvironments} from './environments.mts';
@@ -43,9 +43,10 @@ import {inheritTrust, mcpRefusal, syncProject} from './project-tools.mts';
 import {delegateNote, log as logDelegate, quotaView, refreshIfStale} from './delegate.mts';
 import {commandKey, LONG_MS, predicted, recordDuration} from './background.mts';
 import {isMain, realPath} from './fsutil.mts';
+import {PHASES, render, type Phase, type Outcome} from './hook-platform.mts';
+export {render, type Phase, type Outcome};
 
 type Bag = Record<string, any>;
-export type Phase = 'pre'|'post'|'failed'|'prompt'|'stop'|'compact'|'start'|'end'|'other';
 export type HookEvent = {
   platform: string; event: string; phase: Phase; tool: 'shell'|'write'|'delete'|'mcp'|'other';
   name: string; command?: string; path?: string; args?: Bag; cwd: string; session: string;
@@ -62,25 +63,11 @@ export type HookEvent = {
   // model-call usage (`usage`), never a share of the window.
   tokens?: number; window?: number; usage?: {input: number; read: number; write: number; output: number};
 };
-// notice: a line for the user only (Claude Code `systemMessage`); it adds nothing to the model's context.
-// input: the tool's arguments replaced before it runs (Claude Code `updatedInput`, ADR-0465).
-// document: the handoff document `context` holds, by path (ADR-0472).
-export type Outcome = {decision?: 'allow'|'deny'|'ask'; block?: boolean; reason?: string; context?: string; notice?: string; input?: Bag; document?: string;
-  // ADR-0515: context that goes with the handoff document also when the document goes by path.
-  late?: string};
 // ADR-0472: Claude Code gives the model a hook's additionalContext over 10,000 characters only as a file path and
 // a 2 KB preview (measured 04.12.2026: 9,900 characters reached the model, 10,100 did not). 64 of 77 successors
 // then read that file and the handoff document both: a median 33k characters for one document.
 export const HOOK_CONTEXT_CHARS = 9500;
 
-const PHASES: Record<string, Phase> = {
-  PreToolUse:'pre', PostToolUse:'post', PostToolUseFailure:'failed', UserPromptSubmit:'prompt', Stop:'stop',
-  PreCompact:'compact', SessionStart:'start', SessionEnd:'end', preToolUse:'pre', beforeShellExecution:'pre', beforeMCPExecution:'pre',
-  postToolUse:'post', postToolUseFailure:'failed', beforeSubmitPrompt:'prompt', stop:'stop', preCompact:'compact',
-  sessionStart:'start',
-  // Antigravity runs PreInvocation before every model call; the first one of a turn is the prompt event.
-  PreInvocation:'prompt',
-};
 const SHELL = /^(bash|powershell|shell|run_command|run_shell_command|execute_command)$/i;
 const WRITE = /^(write|edit|edit_file|multiedit|notebookedit|write_to_file|replace_file_content|multi_replace_file_content|write_file|replace)$/i;
 const pick = (value: Bag | undefined, keys: string[]) => {
@@ -2619,7 +2606,7 @@ type HookState = {question: boolean; approved: boolean; settings: boolean; promp
   summary?: {reason: Decision['reason']; prompt?: string; task: string | null};
   // ADR-0447: the choice question the last answer ended with, recorded with the next prompt; the
   // project memory went into this session's context (or was looked up and matched nothing).
-  asked?: string; recalled?: boolean;
+  asked?: string; recalled?: boolean; shownDecisions?: string[];
   // ADR-0537: the `Senden:` steps of the last answer that had them, until the user's next own prompt.
   steps?: string;
   // ADR-0463: Cursor's prompt hook cannot add context, so the notes wait for the turn's first postToolUse.
@@ -2662,57 +2649,6 @@ function turn(state: HookState, prompt: string, now: number) {
     state.failures = {};
     state.diagnose = diagnosisTurn(prompt) || undefined;
   }
-}
-
-// ---- platform output -------------------------------------------------------------------------
-export function render(platform: string, event: string, outcome: Outcome): string {
-  const phase = PHASES[event] ?? 'other';
-  const refused = outcome.decision === 'deny';
-  if (platform === 'claude-code') {
-    if (phase === 'pre' && refused)
-      return JSON.stringify({hookSpecificOutput:{hookEventName:'PreToolUse', permissionDecision:'deny',
-        permissionDecisionReason:outcome.reason}});
-    if (phase === 'pre' && outcome.decision === 'ask')
-      return JSON.stringify({hookSpecificOutput:{hookEventName:'PreToolUse', permissionDecision:'ask',
-        permissionDecisionReason:outcome.reason}});
-    // ADR-0465: no permission decision, so the call still meets the user's permission rules.
-    if (phase === 'pre' && (outcome.input || outcome.context))
-      return JSON.stringify({...(outcome.notice ? {systemMessage:outcome.notice} : {}), hookSpecificOutput:{hookEventName:'PreToolUse',
-        ...(outcome.input ? {updatedInput:outcome.input} : {}), ...(outcome.context ? {additionalContext:outcome.context} : {})}});
-    if (phase === 'stop' && outcome.block) return JSON.stringify({decision:'block', reason:outcome.reason});
-    if (phase === 'prompt' && outcome.block) return JSON.stringify({decision:'block', reason:outcome.reason});
-    if (phase === 'prompt' && outcome.context)
-      return JSON.stringify({...(outcome.notice ? {systemMessage:outcome.notice} : {}),
-        hookSpecificOutput:{hookEventName:'UserPromptSubmit', additionalContext:outcome.context}});
-    if (outcome.notice) return JSON.stringify({systemMessage:outcome.notice});
-    if (phase === 'post' && outcome.context)
-      return JSON.stringify({hookSpecificOutput:{hookEventName:'PostToolUse', additionalContext:outcome.context}});
-    if (phase === 'start' && outcome.context)
-      return JSON.stringify({hookSpecificOutput:{hookEventName:'SessionStart', additionalContext:outcome.context}});
-    return '';
-  }
-  if (platform === 'cursor') {
-    if (phase === 'pre')
-      return JSON.stringify(refused ? {permission:'deny', user_message:outcome.reason, agent_message:outcome.reason} : {permission:'allow'});
-    if (phase === 'prompt') return JSON.stringify(outcome.block ? {continue:false, user_message:outcome.reason} : {continue:true});
-    if ((phase === 'start' || phase === 'post') && outcome.context) return JSON.stringify({additional_context:outcome.context});
-    if (phase === 'stop' && outcome.block) return JSON.stringify({followup_message:outcome.reason});
-    return '{}';
-  }
-  if (phase === 'pre') {
-    if (refused) return JSON.stringify({decision:'deny', reason:outcome.reason});
-    if (outcome.decision === 'ask') return JSON.stringify({decision:'force_ask', reason:outcome.reason});
-    return JSON.stringify({decision:'allow', ...(outcome.input ? {overwrite:outcome.input} : {})});
-  }
-  if (phase === 'stop' && outcome.block) return JSON.stringify({decision:'continue', reason:outcome.reason});
-  // PreInvocation / SessionStart (agy 1.5.18, live run 2026-11-26): `terminate` with an `errorMessage` step ends the
-  // turn before the model call and shows the text to the user only (`-p`: stderr, exit 3); a
-  // `systemMessage` step enters the model's context. A user-only notice (`user_markdown`) is not used:
-  // the documented string form makes agy drop the hook output, and no form was seen by the user.
-  if (phase === 'prompt' && outcome.block)
-    return JSON.stringify({injectSteps:[{errorMessage:{userMessage:outcome.reason}}], terminationBehavior:'terminate'});
-  if ((phase === 'prompt' || phase === 'start') && outcome.context) return JSON.stringify({injectSteps:[{systemMessage:{systemMessage:outcome.context}}]});
-  return '{}';
 }
 
 // ---- one topic, one chat (ADR-0377) -----------------------------------------------------------
@@ -2865,7 +2801,13 @@ function handleCall(platform: string, eventName: string, raw: Bag, options: Opti
     // ADR-0476: the summary drops the once-per-session note on external subagents; it goes in again.
     const on = delegateNote(root);
     const delegation = on ? message('en', 'delegate', on) : null;
-    const context = [behaviorRules(env, languageOf(root, event.cwd, env)), projectRules(root, event.cwd, env), scope, roles, delegation, outcome.context].filter(Boolean).join('\n\n');
+    let pins: string | null = null;
+    if (env.ORKESTRA_MEMORY !== '0') {
+      try { pins = recallDecisions(root, event.cwd, {pinsOnly: true}).text; }
+      catch (error) { console.error('orkestra project memory: ' + String(error)); }
+    }
+    const context = [behaviorRules(env, languageOf(root, event.cwd, env)), projectRules(root, event.cwd, env),
+      pins && message('en', 'project_memory', pins), scope, roles, delegation, outcome.context].filter(Boolean).join('\n\n');
     if (context) return {...outcome, context};
   }
   return withViewable(platform, eventName, raw, options, outcome);
@@ -3160,20 +3102,17 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       // `54ca1dfc`: a failed background command); the user's own prompt ends the reminder.
       if (!automated(event.prompt ?? '')) state.steps = undefined;
       const shown = state.steps ? message('en', 'shown_steps', state.steps) : null;
-      // ADR-0501: the index of the live ledger entries, once per session; Claude Code's memory files of this
-      // folder move into the ledgers first. A successor's handoff carries the topic's decisions: it gets the
-      // personal ones only.
+      // Only revisit a full index when a later user prompt may name an omitted decision.
       let remembered: string | null = null;
-      if (!state.recalled && env.ORKESTRA_MEMORY !== '0' && !automated(event.prompt ?? '')) {
-        state.recalled = true;
+      if ((!state.recalled || state.shownDecisions) && env.ORKESTRA_MEMORY !== '0' && !automated(event.prompt ?? '')) {
         try {
           const home = env.USERPROFILE || env.HOME, claudeDir = env.CLAUDE_CONFIG_DIR || (home ? join(home, '.claude') : '');
-          if (platform === 'claude-code' && claudeDir) importClaudeMemory(root, claudeDir, event.cwd, now);
-          // ADR-0516: a successor skips the project ledgers only when its document carries them (the work state's
-          // decisions); 131 of 177 documents without a state block had no work state, so those successors saw none.
-          const carried = (handed?.context ?? '').includes('### Decisions (live entries');
-          const entries = decisionIndex(root, event.cwd, !successorKey(event.prompt) || !carried);
-          remembered = entries ? message('en', 'project_memory', entries) : null;
+          if (!state.recalled && platform === 'claude-code' && claudeDir) importClaudeMemory(root, claudeDir, event.cwd, now);
+          const carried = successorKey(event.prompt) && handed?.context?.includes('### Decisions (live entries') ? handed.context : undefined;
+          const entries = recallDecisions(root, event.cwd, {prompt: event.prompt, shown: state.shownDecisions, carried});
+          state.recalled = true;
+          state.shownDecisions = entries.shown;
+          remembered = entries.text ? message('en', 'project_memory', entries.text) : null;
         } catch (error) { console.error('orkestra project memory: ' + (error instanceof Error ? error.message : String(error))); }
       }
       if (platform === 'cursor') {

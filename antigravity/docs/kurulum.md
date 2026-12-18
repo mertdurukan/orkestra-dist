@@ -8,9 +8,10 @@ Aşağıdaki komutları paket kökünde çalıştırın.
 - Yetenek durumu: `node launcher.mjs --surface cli probe`
 - Ayarları aç: `node launcher.mjs --surface cli settings --open`
 - Ayarları taşı: `node launcher.mjs --surface cli transfer`
-- Kurulum denetimi (salt okur): `node product/cli.mts doctor`. Node sürümünü,
-  `orchestrator.yaml` ve `device.yaml` dosyalarını, proje profilini ve üç
-  platformun hook kurulumunu denetler. `--repair` yalnız boş yapılandırma oluşturur.
+- Kurulum denetimi: `node product/cli.mts doctor`. Node sürümünü, yapılandırmayı,
+  proje profilini ve üç platformun hook kurulumunu denetler. Cursor veya Antigravity
+  kuruluysa ve imzalı paket kopyası varsa eksik eklentiyi kurar. `--repair` boş
+  yapılandırmayı oluşturur, eşitlemeyi ve bu cihazdaki yol eşlemesini tamamlar.
 - Terminal komutu: Claude Code oturumu her açılışta `~/.local/bin` altına
   `orkestra` komutunu yazar (Windows'ta `orkestra.cmd` de). Paket kökü
   gerekmeden `orkestra settings-path`, `orkestra doctor` gibi çekirdek
