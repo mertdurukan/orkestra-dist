@@ -2939,6 +2939,17 @@ const LEAVE = /(?<!\p{L})[İIiı]sterse(?:n|niz)(?!\p{L})|(?<!\p{L})[İIiı]ster
 // re-opened (live 15.12.2026), so a Stop that continues such an answer only wastes a turn. Every Stop re-prompt checks it.
 const USER_ONLY = /(?<!\p{L})(?:yeni|ayrı|yan)\s+(?:bir\s+)?(?:sohbet|oturum)|(?<!\p{L})sohbet(?:i|te)?\s+(?:aç|başlat)|\b(?:new|separate|side)\s+(?:chat|session)\b/iu;
 const userOnly = (answer: string | undefined) => !!answer && USER_ONLY.test(handed(answer));
+// ADR-0554: rule text did not shorten answers (token experiment AD), so a long answer or a wall paragraph is
+// rewritten once. Limits from 11,686 answers of 14 days (16.12.2026): about 10% of turns go over.
+const LONG = {question: 150, work: 300, paragraph: 150};
+const countWords = (text: string) => (text.match(/[\p{L}\p{N}][\p{L}\p{N}'’.,:/_-]*/gu) ?? []).length;
+export function longAnswer(answer: string | undefined, question: boolean) {
+  if (!answer) return null;
+  const prose = answer.replace(/```[\s\S]*?```/g, ''), limit = question ? LONG.question : LONG.work;
+  const words = countWords(prose), paragraph = Math.max(...prose.split(/\n\s*\n/).map(countWords));
+  if (words > limit) return `${words} words, limit ${limit}`;
+  return paragraph > LONG.paragraph ? `a paragraph of ${paragraph} words, limit ${LONG.paragraph}` : null;
+}
 export function leaveAsk(answer: string | undefined) {
   if (!answer) return false;
   // A quoted phrase names an ask, it does not make one (live 07.12.2026: 'answer "yapayım mı?" diye biterse').
@@ -3220,6 +3231,13 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
     state.wrap = wrapped;
     save();
     return {block: true, reason: message('en', 'no_leave_ask')};
+  }
+  // A wind-up answer carries the handoff state; it ends the chat, so it is not rewritten.
+  const long = reprompt && state.prompt && wrapped === undefined ? longAnswer(event.message, !!state.question) : null;
+  if (long) {
+    state.wrap = wrapped;
+    save();
+    return {block: true, reason: message('en', 'long_answer', long)};
   }
   const found = findProject(root, event.cwd, env);
   const project = found?.project ?? 'default';
