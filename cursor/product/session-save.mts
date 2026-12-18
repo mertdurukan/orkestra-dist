@@ -169,7 +169,10 @@ export function snapshotCommit(tree: string, message: string): {sha: string} | {
   const tmpIndex = join(tmpdir(), 'orkestra-session-index-' + randomBytes(6).toString('hex'));
   try {
     if (existsSync(indexPath)) copyFileSync(indexPath, tmpIndex);
-    const env = {...process.env, GIT_INDEX_FILE: tmpIndex};
+    // A machine with no git identity (a fresh CI runner) would fail commit-tree and lose the snapshot.
+    const named = ['user.name', 'user.email'].every(key => git(tree, ['config', key]).ok);
+    const who = named ? {} : {GIT_AUTHOR_NAME: 'orkestra', GIT_AUTHOR_EMAIL: 'orkestra@localhost', GIT_COMMITTER_NAME: 'orkestra', GIT_COMMITTER_EMAIL: 'orkestra@localhost'};
+    const env = {...who, ...process.env, GIT_INDEX_FILE: tmpIndex};
     const add = git(tree, ['add', '-A'], env);
     if (!add.ok) return {error: add.err || 'git add'};
     unstageSecrets(tree, env);
