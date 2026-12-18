@@ -1469,15 +1469,24 @@ const isAgentTool = (name: string) => name === 'Agent' || name === 'Task' || nam
 // ADR-0486: a call goes to Claude only when no provider has quota left, or with a `Needs Claude:` line that names
 // what only this chat has (MCP tools, connectors), recorded; any other call is sent back, every time.
 const NEEDS_CLAUDE = /^\s*Needs Claude:\s*(.{20,}?)\s*$/im;
-function delegateRedirect(root: string, args: Bag | undefined, now: number): string | null {
+// ADR-0556: the router, not the model, sends the piece out: the call becomes a Haiku runner of `delegate run`,
+// and the model gets the external result as its subagent's answer. The level follows the model it asked for.
+const AGENT_LEVEL: Record<string, string> = {haiku: 'simple', sonnet: 'moderate', opus: 'complex'};
+export function delegateRoute(root: string, args: Bag | undefined, now: number): Bag | null {
   const kind = typeof args?.subagent_type === 'string' ? args.subagent_type : 'general-purpose';
   const prompt = typeof args?.prompt === 'string' ? args.prompt : '';
   if (kind !== 'general-purpose' || /^Document: /m.test(prompt)) return null;
-  const {ready, status} = quotaView(root, now);
+  const {ready} = quotaView(root, now);
   if (!ready.length) return null;
   const needs = NEEDS_CLAUDE.exec(prompt);
   if (needs) { logDelegate(root, {event: 'claude_exemption', reason: needs[1].slice(0, 300)}, now); return null; }
-  return message('en', 'delegate_redirect', status);
+  const level = AGENT_LEVEL[String(args?.model ?? '')] ?? 'moderate';
+  // The task goes by file: a prompt in a shell line would need quoting for every shell.
+  const dir = join(tmpdir(), 'orkestra-delegate'), base = join(dir, now.toString(36) + Math.random().toString(36).slice(2, 6)).replace(/\\/g, '/');
+  mkdirSync(dir, {recursive: true});
+  writeFileSync(base + '.md', prompt);
+  logDelegate(root, {event: 'routed', level, task: base + '.md'}, now);
+  return {...args, model: 'haiku', prompt: message('en', 'delegate_runner', JSON.stringify({level, base}))};
 }
 const readPath = (args: Bag | undefined) => typeof args?.file_path === 'string' ? args.file_path : typeof args?.Path === 'string' ? args.Path : null;
 // `own`: the handoff document this session took over; the successor is told to read it whole (`handoff_document`).
@@ -3356,12 +3365,9 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
         if (refused) return {decision:'deny', reason:message('en', 'agent_inputs', refused)};
       }
       // ADR-0476: the choice of a Claude subagent is where external work is lost; a general-purpose call
-      // while a provider has quota left is sent back with the delegate command and the quota (ADR-0486). Named
-      // agents, Explore and `Document:` reads (ADR-0473) keep their own path.
-      if (platform === 'claude-code' && !event.agent && isAgentTool(event.name)) {
-        const redirect = delegateRedirect(root, event.args, now);
-        if (redirect) return {decision:'deny', reason:redirect};
-      }
+      // while a provider has quota left runs on that provider (ADR-0556). Named agents, Explore and
+      // `Document:` reads (ADR-0473) keep their own path.
+      const routed = platform === 'claude-code' && !event.agent && isAgentTool(event.name) ? delegateRoute(root, event.args, now) : null;
       const outcome = gate(event, context);
       const overlap = outcome.decision !== 'deny' ? writeOverlap(root, platform, event, state, profile.policy?.language, store, task, now, options) : null;
       const targets = outcome.decision !== 'deny' ? lockTargets(event) : [];
@@ -3374,7 +3380,7 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       const open = final.decision !== 'deny' && final.decision !== 'ask';
       const moved = open ? backgrounded(root, project, event, state, now) : null;
       const bounded = open && event.name === 'Bash' && event.command ? boundFind(event.command) : null;
-      const input = bounded ? {input: {...(moved?.input ?? event.args), command: bounded}} : {};
+      const input = bounded ? {input: {...(moved?.input ?? event.args), command: bounded}} : routed && open ? {input: routed} : {};
       return {...final, ...(overlap && final.decision !== 'deny' ? {notice: overlap} : {}), ...(moved ?? {}), ...input};
     }
     if ((event.phase === 'post' || event.phase === 'failed') && event.tool === 'shell' && event.command) {

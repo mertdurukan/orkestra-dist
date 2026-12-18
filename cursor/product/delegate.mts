@@ -631,7 +631,7 @@ export function report(root: string, days = 7, now = Date.now()) {
   const statuses: Record<string, number> = {};
   for (const r of results) statuses[r.status] = (statuses[r.status] ?? 0) + 1;
   return {days, runs: Object.fromEntries(PROVIDERS.map(p => [p, {ok: count(e => e.event === 'run' && e.provider === p && e.ok), failed: count(e => e.event === 'run' && e.provider === p && !e.ok)}])),
-    fallbacks: count(e => e.event === 'fallback'), statuses,
+    fallbacks: count(e => e.event === 'fallback'), routed: count(e => e.event === 'routed'), claude_exemptions: count(e => e.event === 'claude_exemption'), statuses,
     check: {given: results.filter(r => r.check !== null && r.check !== undefined).length, passed: results.filter(r => r.check === true).length, repaired: results.filter(r => r.repaired).length},
     reviews: {done: results.filter(r => r.findings !== null && r.findings !== undefined).length, with_findings: results.filter(r => r.findings > 0).length},
     median_seconds: median(entries.filter(e => e.event === 'run' && e.ok).map(e => e.seconds)),
