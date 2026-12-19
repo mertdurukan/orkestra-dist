@@ -439,6 +439,18 @@ export function claudeArgs(model: string, effort: string | undefined, readOnly: 
 const cursorCommand = (command: string, args: string[]): [string, string[]] => /\.ps1$/i.test(command)
   ? ['powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', command, ...args]] : [command, args];
 
+// Cursor runs started together all rename ~/.cursor/cli-config.json at once and Windows refuses the loser
+// with EPERM before any work (8 of 8 such failures, 15-19.12.2026, came from parallel starts). The loser
+// starts again after a random wait, at most twice.
+export const CURSOR_RACE = /EPERM[^\n]*cli-config\.json/;
+async function runCursor(command: string, args: string[], prompt: string, cwd: string, timeout: number) {
+  for (let left = 2; ; left--) {
+    const ran = await runProcess(...cursorCommand(command, args), prompt, cwd, timeout, childEnv('cursor'));
+    if (!left || !CURSOR_RACE.test(ran.stderr + ran.stdout)) return ran;
+    await new Promise(wake => setTimeout(wake, 1000 + Math.random() * 4000));
+  }
+}
+
 async function attempt(provider: Provider, level: Level, prompt: string, cwd: string, readOnly: boolean, thread: string | null, timeout: number, root?: string): Promise<Attempt> {
   const command = binary(provider);
   const t0 = Date.now();
@@ -448,7 +460,7 @@ async function attempt(provider: Provider, level: Level, prompt: string, cwd: st
     ? await runProcess(command, codexArgs(tier.model, tier.effort ?? 'medium', readOnly, thread), prompt, cwd, timeout, childEnv('gpt'))
     : provider === 'gemini' ? await runProcess(command, agyArgs(tier.model, readOnly, thread, prompt, timeout), '', cwd, timeout + 10_000, childEnv('gemini'))
     : provider === 'claude' ? await runProcess(command, claudeArgs(tier.model, tier.effort, readOnly, thread), prompt, cwd, timeout, childEnv('claude'))
-    : await runProcess(...cursorCommand(command, cursorArgs(tier.model, readOnly, thread, cwd)), prompt, cwd, timeout, childEnv('cursor'));
+    : await runCursor(command, cursorArgs(tier.model, readOnly, thread, cwd), prompt, cwd, timeout);
   const parsed = provider === 'gpt' ? parseCodex(ran.stdout) : provider === 'gemini' ? parseAgy(ran.stdout) : parseCursor(ran.stdout);
   const failed = ran.error || ran.code !== 0 || parsed.error || !parsed.answer;
   const error = failed ? [ran.error, parsed.error, ran.code !== 0 ? 'exit ' + ran.code : '', ran.stderr.trim().slice(-1500)].filter(Boolean).join('\n') || 'no answer' : '';
@@ -679,7 +691,37 @@ export function report(root: string, days = 7, now = Date.now()) {
       output_tokens: subtotal(e => e.usage?.output_tokens ?? e.usage?.outputTokens ?? e.usage?.output),
       total_tokens: subtotal(e => e.usage?.total_tokens ?? e.usage?.totalTokens),
       cost_usd: subtotal(e => e.usage?.cost_usd ?? e.usage?.total_cost_usd ?? e.cost_usd ?? e.total_cost_usd)},
-    median_return_chars: median(results.map(r => r.return_chars).filter(Number.isFinite))};
+    median_return_chars: median(results.map(r => r.return_chars).filter(Number.isFinite)),
+    // Subagent calls the hook gave to the router, per day: a drop to zero shows up here (ADR-0556).
+    routed_by_day: entries.filter(e => e.event === 'routed').reduce((days: Record<string, number>, e) => { days[e.at.slice(0, 10)] = (days[e.at.slice(0, 10)] ?? 0) + 1; return days; }, {}),
+    pairs: scorecard(entries)};
+}
+
+// The weekly scorecard per level and provider (ADR-0560): how often the work passed at the first try, the
+// failures that were not the model's, time and tokens. A pair with enough runs that does badly gets a
+// suggestion; the change stays the user's (K-23).
+export const CARD_MIN_RUNS = 20, CARD_MIN_FIRST_PASS = 0.7;
+const NOT_MODEL = new RegExp(QUOTA.source + '|' + CURSOR_RACE.source + '|CLI not found', 'i');
+const tokens = (u: any) => u ? (u.input_tokens ?? u.inputTokens ?? 0) + (u.output_tokens ?? u.outputTokens ?? 0) : null;
+export function scorecard(entries: any[]) {
+  const median = (xs: number[]) => xs.length ? [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)] : null;
+  const resultOf = new Map(entries.filter(e => e.event === 'result').map(e => [e.id, e]));
+  const pairs = new Map<string, any[]>();
+  for (const e of entries) if (e.event === 'run' && e.level) pairs.set(e.level + '/' + e.provider, [...(pairs.get(e.level + '/' + e.provider) ?? []), e]);
+  return [...pairs].sort(([a], [b]) => a.localeCompare(b)).map(([pair, runs]) => {
+    const [level, provider] = pair.split('/') as [Level, Provider];
+    const done = runs.map(r => resultOf.get(r.id)).filter(r => r && r.provider === provider);
+    const firstPass = done.filter(r => ['applied', 'answered', 'no_change'].includes(r.status) && !r.repaired).length;
+    const notModel = runs.filter(r => !r.ok && NOT_MODEL.test(r.error ?? '')).length;
+    const counted = runs.length - notModel, rate = counted ? Math.round(firstPass / counted * 100) / 100 : null;
+    const stronger = LEVELS[LEVELS.indexOf(level) + 1];
+    return {level, provider, runs: runs.length, not_model_failures: notModel, first_pass: rate,
+      median_seconds: median(runs.filter(r => r.ok).map(r => r.seconds)), median_tokens: median(runs.map(r => tokens(r.usage)).filter((t): t is number => t !== null)),
+      ...(counted >= CARD_MIN_RUNS && rate !== null && rate < CARD_MIN_FIRST_PASS ? {suggest: stronger
+        ? 'orkestra delegate model --level ' + level + ' --provider ' + provider + ' --model ' + TIERS[stronger][provider].model
+          + ('effort' in TIERS[stronger][provider] ? ' --effort ' + (TIERS[stronger][provider] as {effort: string}).effort : '')
+        : 'no stronger level: read the failed runs'} : {})};
+  });
 }
 function nextReset(limits: Limits | null, now: number) {
   const times = [limits?.five_hour?.resets, limits?.weekly?.resets].filter((t): t is string => !!t).map(Date.parse).filter(t => t > now);
