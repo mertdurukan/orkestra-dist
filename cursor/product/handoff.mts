@@ -146,7 +146,7 @@ export function remainingCalls(task: {criteria: string[]; status?: string}, perC
   return task.criteria.length > 0 ? Math.max(minimum, task.criteria.length * perCriterion) : 0;
 }
 
-// user: the user asked for the handoff (`takeover` / `handoff`, ADR-0387); the cost rule did not decide.
+// user: the user asked for the handoff (`handoff`, ADR-0387); the cost rule did not decide.
 // ADR-0471: a successor whose first turn ended at or above this share of the ceiling rebuilt the work by
 // reading it again, and its own successor would do the same: the chain handed off every 5-25 minutes at
 // 211k-240k (RNV, 04.12.2026: 12 handoffs in two hours, successors back at ~180k of a 209k ceiling).

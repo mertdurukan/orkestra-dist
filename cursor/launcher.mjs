@@ -18,17 +18,15 @@ const settingsCommands = new Set(["settings-path", "init", "settings-export", "s
 const usage = "node launcher.mjs --surface <cli|ide> <help|probe|inspect-capture|settings|transfer|init|doctor|settings-export|settings-import|settings-set|tools|usage|commands|task>";
 
 // `/orkestra:help`: read from the installed package each time, so a command or skill added later is listed too.
-// The user's everyday commands come first in this order; an alias sits right after the command it copies (ADR-0534).
-const FREQUENT = ["help", "devam", "handoff", "is-raporu", "planla", "sorgula"];
-const SAME_AS = { takeover: "handoff", "work-report": "is-raporu", probe: "sorgula" };
+// The user's everyday commands come first in this order (ADR-0534); each command has one name (ADR-0561).
+const FREQUENT = ["help", "devam", "handoff", "work-report", "planla", "probe"];
 function listCommands() {
   const read = (kind, base, file) => {
     const text = readFileSync(file, "utf8");
     const line = text.split(/\r?\n/).find(l => l.startsWith("description:")) ?? "";
     const entry = { kind, name: `/orkestra:${base}`, description: line.slice(12).trim().replace(/^["']|["']$/g, ""),
       user_only: /^disable-model-invocation:\s*true\s*$/m.test(text) };
-    if (SAME_AS[base]) entry.same_as = `/orkestra:${SAME_AS[base]}`;
-    entry.frequent = FREQUENT.includes(SAME_AS[base] ?? base);
+    entry.frequent = FREQUENT.includes(base);
     return entry;
   };
   const entries = [];
@@ -43,9 +41,9 @@ function listCommands() {
     }
   }
   const rank = entry => {
-    const base = (entry.same_as ?? entry.name).slice(10);
+    const base = entry.name.slice(10);
     const top = FREQUENT.indexOf(base);
-    return [top < 0 ? FREQUENT.length : top, entry.kind === "command" ? 0 : 1, base, entry.same_as ? 1 : 0];
+    return [top < 0 ? FREQUENT.length : top, entry.kind === "command" ? 0 : 1, base];
   };
   return entries.sort((a, b) => {
     const [x, y] = [rank(a), rank(b)];

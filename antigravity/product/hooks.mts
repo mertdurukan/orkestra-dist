@@ -245,6 +245,7 @@ export function forcePush(command: string | undefined) {
   return runs.some(words => gitSubcommand(words) === 'push'
       ? words.slice(gitIndex(words)! + 1).some(word => word.dynamic || FORCE_WORD.test(word.text))
       : !!words[0]?.dynamic && FORCE_TEXT.test(words.map(w => w.text).join(' ')))
+    || runs.some(words => { const api = ghRefWrite(words); return typeof api === 'object' && api.force; })
     || code.some(text => FORCE_TEXT.test(text));
 }
 function sqlAction(sql: string): string | null {
@@ -267,7 +268,7 @@ export function externalAction(event: HookEvent): {service: string; action: stri
     const {runs, code} = invoked(command);
     const named = (pattern: RegExp) => runs.some(words => words[0]?.dynamic && pattern.test(words.map(w => w.text).join(' ')))
       || code.some(text => pattern.test(text));
-    if (runs.some(words => gitSubcommand(words) === 'push') || named(/\bgit\b.*\bpush\b/i)) return {service:'github', action:'push'};
+    if (runs.some(words => gitSubcommand(words) === 'push' || ghRefWrite(words)) || named(/\bgit\b.*\bpush\b/i)) return {service:'github', action:'push'};
     const listed = runs.map(ghPr).find(Boolean) ?? /\bgh\b.*\bpr\s+(create|edit|comment|close|merge)\b/i.exec(code.join('\n'))?.[1]?.toLowerCase();
     if (listed) return {service:'github', action:'pr_' + listed};
     if (/\bpsql\b/i.test(command)) { const action = sqlAction(command); if (action) return {service:'postgresql', action}; }
@@ -755,7 +756,8 @@ function segments(text: string): Segment[] {
     if (char === '\\' && text[index + 1] === '\n') { index++; continue; }
     if (char === '\\' && (text[index + 1] === ' ' || text[index + 1] === '\t')) { append(text[++index]); continue; }
     if (/\s/.test(char) && char !== '\n') { finish(); continue; }
-    if (char === '\n' || char === ';' || char === '|' || char === '{' || char === '}') {
+    // A brace inside a word is text (`repos/{owner}/{repo}` of gh api, ADR-0561); only a word's own brace groups.
+    if (char === '\n' || char === ';' || char === '|' || char === '{' && !word || char === '}' && !word?.text.includes('{')) {
       split();
       if (char === '|' && text[index + 1] !== '|' && text[index - 1] !== '|') segment.piped = true;
       continue;
@@ -1590,6 +1592,9 @@ export function pushBranches(command: string, cwd: string, deleted = new Set<str
   const found: string[] = [];
   for (const words of runs) {
     if (words[0]?.dynamic && /\bgit\b.*\bpush\b/i.test(words.map(w => w.text).join(' '))) return null;
+    const api = ghRefWrite(words);
+    if (api === 'unknown' || api && (!BRANCH.test(api.branch) || api.branch.includes('..'))) return null;
+    if (api) { found.push(api.branch); if (api.deleting) deleted.add(api.branch); continue; }
     const index = gitIndex(words);
     if (index === undefined || words[index]?.text.toLowerCase() !== 'push') continue;
     // A placed push runs in its repository, its `-C` already applied (`-C ~/x` reads the home folder).
@@ -1704,6 +1709,35 @@ export function pushRefusal(event: HookEvent, github: Bag): {key: string; arg: s
     if (!patterns.some(pattern => branchMatches(pattern, branch))) return {key: 'push_unlisted', arg: arg(branch)};
   }
   return null;
+}
+// ADR-0561: a `gh api` write to a branch is a push. DELETE …/git/refs/heads/X and POST …/branches/X/rename
+// remove X; PATCH …/git/refs/heads/X moves it, a rewrite with `force=true` or a body from a file (`--input`).
+// 'unknown' when a dynamic word may hide such a write; undefined for anything else (reads, tags, other paths).
+const GH_REF = /^\/?repos\/[^/]+\/[^/]+\/(?:git\/refs\/heads\/(.+)|branches\/(.+)\/rename)$/;
+const GH_VALUE = /^(?:-H|--header|-q|--jq|-t|--template|--hostname|--cache|-p|--preview)$/;
+function ghRefWrite(words: Word[]): {branch: string; deleting: boolean; force: boolean} | 'unknown' | undefined {
+  if (words[0]?.dynamic || words[0]?.text.toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '') !== 'gh' || words[1]?.text !== 'api') return undefined;
+  let method: string | undefined, endpoint: string | undefined, fields = false, force = false, input = false, hidden = false;
+  for (let at = 2; at < words.length; at++) {
+    const text = words[at].text, eq = text.indexOf('=');
+    hidden ||= words[at].dynamic;
+    const [flag, inline] = text.startsWith('--') && eq > 0 ? [text.slice(0, eq), text.slice(eq + 1)] : /^-X./.test(text) ? ['-X', text.slice(2)] : [text, undefined];
+    const value = () => { hidden ||= inline === undefined && !!words[at + 1]?.dynamic; return inline ?? words[++at]?.text ?? ''; };
+    if (flag === '-X' || flag === '--method') method = value().toUpperCase();
+    else if (/^(?:-f|-F|--field|--raw-field)$/.test(flag)) { fields = true; force ||= /^force=(?:true|1)?$/i.test(value()); }
+    else if (flag === '--input') { input = true; value(); }
+    else if (GH_VALUE.test(flag)) value();
+    else if (!flag.startsWith('-')) endpoint ??= flag;
+  }
+  const verb = method ?? (fields || input ? 'POST' : 'GET');
+  if (verb === 'GET') return undefined;
+  if (hidden) return /refs|branches/.test(words.map(w => w.text).join(' ')) ? 'unknown' : undefined;
+  const match = endpoint ? GH_REF.exec(endpoint.split('?')[0]) : null;
+  if (!match) return undefined;
+  // An encoded name (`feature%2Fx`) fails the branch test later and stays closed.
+  const branch = match[1] ?? match[2];
+  if (match[2] !== undefined) return verb === 'POST' ? {branch, deleting: true, force: false} : undefined;
+  return verb === 'DELETE' ? {branch, deleting: true, force: false} : verb === 'PATCH' ? {branch, deleting: false, force: force || input} : undefined;
 }
 // `gh [-R repo] pr create|edit|comment|close|merge` → the action.
 function ghPr(words: Word[]) {
@@ -1865,10 +1899,10 @@ export function taskPrefix(task: Bag) {
 // Headless sessions start their own successor; an interactive chat is moved by the user.
 const headless = (platform: string, entry: string | undefined) => platform === 'claude-code' && !!entry && /^sdk/.test(entry);
 const RESUME = /\b(?:burada devam|continue here)\b/i;
-// The user's own handoff command (ADR-0387): `takeover` or `handoff`, slash optional, as the whole
+// The user's own handoff command (ADR-0387): `handoff` (one name, ADR-0561), slash optional, as the whole
 // prompt, so a sentence that mentions it does not hand off. Picked from the slash menu it arrives as
 // `/orkestra:handoff` (revision 2).
-const MANUAL = /^\s*(?:\/(?:orkestra:)?)?(?:takeover|handoff)\s*$/i;
+const MANUAL = /^\s*(?:\/(?:orkestra:)?)?handoff\s*$/i;
 // ADR-0471: the user turns automatic handoff off or on for this chat, as the whole prompt like MANUAL.
 const HOLD = /^\s*(?:\/(?:orkestra:)?)?(?:devir kapal[ıi]|handoff off)\s*$/i;
 const RELEASE = /^\s*(?:\/(?:orkestra:)?)?(?:devir a[çc][ıi]k|handoff on)\s*$/i;
@@ -2183,7 +2217,7 @@ function promptHandoff(platform: string, root: string, env: Bag, event: HookEven
           + (late ? '\n\n' + late : ''), document: document.path, ...(late ? {late} : {})};
       }
     }
-    // `takeover` / `handoff`: hand off now whatever the cost rule says (ADR-0387). Open work goes with its task, as
+    // `handoff`: hand off now whatever the cost rule says (ADR-0387). Open work goes with its task, as
     // above; the command itself is not a pending request. A chat resumed after an earlier handoff
     // locks again and points at the successor it already has (one record per session).
     if (MANUAL.test(prompt)) {
