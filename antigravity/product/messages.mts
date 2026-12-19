@@ -52,7 +52,7 @@ export const MESSAGES: Record<string, Record<string, Text>> = {
     compact_scope: arg => 'Chat scope (user\'s words): «' + arg + '». The summary above may list several requests; only this one is the chat\'s scope. Status answers and next steps cover only it; each other request gets one line offering a new chat for it, nothing more. The scope is fixed. Before any solution, read the current state (code, output, record).',
     // arg: the output language (`language`, tr|en); appended to the working rules as their last item.
     reply_language: arg => '10. Reply in ' + (arg === 'en' ? 'English' : 'Turkish') + ' whatever the input language'
-      + (arg === 'en' ? '' : '; technical terms may stay English') + '; quote output and code verbatim.',
+      + (arg === 'en' ? '' : '; technical terms stay in English as the industry writes them (tool, subagent, hook), never swapped for a Turkish word') + '; quote output and code verbatim.',
     // ADR-0501: arg is the index of the live ledger entries, one line each.
     project_memory: arg => 'Live decisions and preferences (Orkestra ledgers, the only memory; ids count per ledger; the file holds each entry\'s reason; check them against the current state; replace one with `orkestra decision add … --supersedes K-n`, never copy one elsewhere):\n' + arg,
     question_rule: () => 'Info question: answer directly in at most 5 sentences, a short paragraph per point; no tables, status reports or scans beyond the claims; check every claim you state; detail only on request.',
