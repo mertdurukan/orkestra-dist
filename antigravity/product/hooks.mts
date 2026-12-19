@@ -1575,11 +1575,13 @@ function gitSubcommand(words: Word[]) {
 // Branches a push updates, read from the line: `git push [remote] [refspec...]` with `-u`, `src:dst`,
 // `HEAD:dst`, `refs/heads/dst`; no refspec (or `HEAD`) is the current branch, asked from git with the
 // line's own global options (`-C dir`). null when any target cannot be told: a dynamic word, inline
-// code, `--all`/`--mirror`/`--tags`, a delete, a non-branch ref, a detached HEAD (fail-closed).
+// code, `--all`/`--mirror`/`--tags`, a non-branch ref, a detached HEAD (fail-closed). A delete (`-d X`,
+// `--delete X`, `:X`) targets X, so the profile's branch patterns decide it like any push (ADR-0556).
 const PUSH_VALUE = /^(?:-o|--push-option|--repo|--receive-pack|--exec)$/;
-const PUSH_MANY = /^(?:--all|--branches|--mirror|--tags|--follow-tags|--delete|--prune|-[a-zA-Z]*d[a-zA-Z]*)$/;
+const PUSH_MANY = /^(?:--all|--branches|--mirror|--tags|--follow-tags|--prune)$/;
+const PUSH_DELETE = /^(?:--delete|-[a-zA-Z]*d[a-zA-Z]*)$/;
 const BRANCH = /^[a-zA-Z0-9][a-zA-Z0-9._/-]*$/;
-export function pushBranches(command: string, cwd: string): string[] | null {
+export function pushBranches(command: string, cwd: string, deleted = new Set<string>()): string[] | null {
   const {runs, code} = invoked(command);
   if (code.some(text => /\bgit\b.*\bpush\b/i.test(text))) return null;
   // The current branch is the one of the folder the push runs in (after the line's own `cd`).
@@ -1602,24 +1604,29 @@ export function pushBranches(command: string, cwd: string): string[] | null {
       return current = run.status === 0 && run.stdout.trim() ? run.stdout.trim() : null;
     };
     const positional: string[] = [];
+    let deleting = false;
     for (let at = index + 1; at < words.length; at++) {
       const word = words[at];
       if (word.dynamic) return null;
       if (word.text === '--') { for (const rest of words.slice(at + 1)) { if (rest.dynamic) return null; positional.push(rest.text); } break; }
       if (PUSH_MANY.test(word.text) || /^--(?:delete|all|mirror|tags)=/.test(word.text)) return null;
+      if (PUSH_DELETE.test(word.text)) { deleting = true; continue; }
       if (PUSH_VALUE.test(word.text)) { at++; continue; }
       if (word.text.startsWith('-')) continue;
       positional.push(word.text);
     }
-    const refspecs = positional.length > 1 ? positional.slice(1) : ['HEAD'];
+    const refspecs = positional.length > 1 ? positional.slice(1) : deleting ? [] : ['HEAD'];
+    if (!refspecs.length) return null;
     for (const refspec of refspecs) {
       const spec = refspec.replace(/^\+/, '');
-      if (spec.startsWith(':')) return null;  // `:dst` deletes dst
+      if (deleting && spec.includes(':')) return null;
+      // `:dst` deletes dst; the branch test below decides it.
       let target = spec.includes(':') ? spec.slice(spec.lastIndexOf(':') + 1) : spec;
       if (target === 'HEAD' || target === '@') { const branch = head(); if (!branch) return null; target = branch; }
       target = target.replace(/^refs\/heads\//, '');
       if (!target || target.startsWith('refs/') || !BRANCH.test(target) || target.includes('..') || target.includes('//')) return null;
       found.push(target);
+      if (deleting || spec.startsWith(':')) deleted.add(target);
     }
   }
   return found.length ? [...new Set(found)] : null;
@@ -1685,11 +1692,14 @@ export function pushRefusal(event: HookEvent, github: Bag): {key: string; arg: s
   const patterns: string[] = Array.isArray(github?.allowed_push_branches) ? github.allowed_push_branches : [];
   const arg = (branch?: string) => JSON.stringify({branch, patterns});
   const named = event.tool === 'mcp' ? pick(event.args, ['branch']) : undefined;
-  const branches = event.tool === 'shell' && event.command ? pushBranches(event.command, event.cwd)
+  const deleted = new Set<string>();
+  const branches = event.tool === 'shell' && event.command ? pushBranches(event.command, event.cwd, deleted)
     : typeof named === 'string' && BRANCH.test(named) && !named.includes('..') ? [named] : null;
   if (!branches) return {key: 'push_unresolved', arg: arg()};
   const closed = [...PROTECTED_BRANCHES, ...(typeof github?.default_branch === 'string' ? [github.default_branch] : [])];
   for (const branch of branches) {
+    // A profile that names main opens pushes to it, never its deletion (ADR-0557).
+    if (closed.includes(branch) && deleted.has(branch)) return {key: 'push_delete_protected', arg: arg(branch)};
     if (closed.includes(branch) && !patterns.includes(branch)) return {key: 'push_protected', arg: arg(branch)};
     if (!patterns.some(pattern => branchMatches(pattern, branch))) return {key: 'push_unlisted', arg: arg(branch)};
   }

@@ -62,6 +62,7 @@ export const MESSAGES: Record<string, Record<string, Text>> = {
     approval: arg => 'External operation: ' + arg + ' needs user approval; retry after the user says "approve" in this turn.',
     denied: arg => 'External operation: ' + arg + ' is closed in the project profile.',
     // arg: JSON {branch?, patterns} (hooks.mts `pushRefusal`).
+    push_delete_protected: arg => 'Push: deleting the protected branch "' + JSON.parse(arg).branch + '" (default branch, main, master, dev) is closed in every profile.',
     push_protected: arg => { const c = JSON.parse(arg); return 'Push: "' + c.branch + '" is a protected branch (default branch, main, master, dev); unless the profile names it exactly, pushes to it are closed whatever the rule; changes go in by PR. Allowed branch patterns: ' + (c.patterns.join(', ') || '(none)') + '.'; },
     push_unlisted: arg => { const c = JSON.parse(arg); return 'Push: branch "' + c.branch + '" matches none of the allowed branch patterns. Allowed branch patterns: ' + (c.patterns.join(', ') || '(none)') + '.'; },
     push_unresolved: arg => { const c = JSON.parse(arg); return 'Push: the target branch cannot be told from the command; name it (git push origin <branch>). Allowed branch patterns: ' + (c.patterns.join(', ') || '(none)') + '.'; },
