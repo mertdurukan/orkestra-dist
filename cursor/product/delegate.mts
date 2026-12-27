@@ -233,13 +233,22 @@ function onPath(name: string) {
   const result = spawnSync(process.platform === 'win32' ? 'where' : 'which', [name], {encoding: 'utf8', windowsHide: true});
   return result.status === 0;
 }
+// ADR-0586: on macOS and Linux the installer keeps each version in ~/.local/share/cursor-agent/versions and links
+// `cursor-agent` on PATH to the newest; another CLI's installer can take that link (Grok's did on 12.12.2026).
+export function cursorInstall(home = homedir()): string | null {
+  const dir = join(home, '.local', 'share', 'cursor-agent', 'versions');
+  try {
+    for (const version of readdirSync(dir).sort().reverse()) if (existsSync(join(dir, version, 'cursor-agent'))) return join(dir, version, 'cursor-agent');
+  } catch { /* not installed this way */ }
+  return null;
+}
 // Cursor: ORKESTRA_CURSOR, else its installer's PowerShell launcher on Windows (a .cmd cannot be spawned
-// without a shell), else `cursor-agent` on PATH.
+// without a shell), else the installer's newest version, else `cursor-agent` on PATH.
 export function cursorBinary(): string | null {
   if (process.env.ORKESTRA_CURSOR) return process.env.ORKESTRA_CURSOR;
   const ps1 = process.platform === 'win32' && process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'cursor-agent', 'cursor-agent.ps1') : null;
   if (ps1 && existsSync(ps1)) return ps1;
-  return onPath('cursor-agent') ? 'cursor-agent' : null;
+  return (process.platform === 'win32' ? null : cursorInstall()) ?? (onPath('cursor-agent') ? 'cursor-agent' : null);
 }
 export function claudeBinary(): string | null {
   if (process.env.ORKESTRA_CLAUDE) return process.env.ORKESTRA_CLAUDE;
