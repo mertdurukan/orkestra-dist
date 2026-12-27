@@ -6,7 +6,7 @@
 // the model never calls a record command. A passing gate adds no text to the model's context.
 // Every refusal is `deny` with a reason on all three platforms; approval comes from the user's own
 // words in that turn, never from a platform `ask` dialog (not enforced by every platform).
-import {closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, writeFileSync} from 'node:fs';
+import {closeSync, existsSync, globSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, writeFileSync} from 'node:fs';
 import {basename, dirname, extname, isAbsolute, join, relative, resolve} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {homedir, tmpdir} from 'node:os';
@@ -1455,16 +1455,27 @@ function invoked(command: string, depth = 0): {runs: Word[][]; code: string[]; p
 const READERS = /^(?:cat|type|gc|get-content|more|bat|less)$/;
 const COUNTED = /^-(?:n\d*|totalcount|head|tail|first|last)$/i;
 export function shellReads(command: string, cwd: string): string[] {
-  const list = segments(withoutBodies(command)).filter(segment => !segment.group);
-  const found: string[] = [];
+  const list = segments(withoutBodies(command));
+  const found: string[] = [], frames: (string | null)[] = [];
+  let directory: string | null = cwd;
   list.forEach((segment, index) => {
+    if (segment.group === '(') { frames.push(directory); return; }
+    if (segment.group === ')') { directory = frames.pop() ?? directory; return; }
     const words = commandStart(segment.words).words;
     const program = words[0]?.text.toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '');
-    if (!program || !READERS.test(program) || list[index + 1]?.piped || words.some(word => COUNTED.test(word.text))) return;
+    if (/^(?:cd|chdir|set-location|sl|pushd|push-location)$/.test(program ?? '')) {
+      const place = words[1] && placePath(words[1]);
+      directory = place && directory !== null ? resolve(directory, place) : null;
+      return;
+    }
+    if (!program || !READERS.test(program) || list[index + 1]?.piped || segment.redirects.some(item => item && !NULL_DEVICE.test(item.text)) || words.some(word => COUNTED.test(word.text))) return;
     for (const word of words.slice(1)) {
       const text = word.text.replace(/^-(?:path|literalpath):/i, '');
-      if (word.dynamic || !text || text.startsWith('-')) continue;
-      found.push(resolve(cwd, text));
+      if (word.dynamic || !text || text.startsWith('-') || directory === null && !isAbsolute(text)) continue;
+      // The shell opens `src/{a,b}.ts` and `src/*.ts` itself: the files they name are the ones printed.
+      const base = directory ?? cwd;
+      if (/[*?{]/.test(text)) found.push(...globSync(text, {cwd: base}).map(path => resolve(base, path)));
+      else found.push(resolve(base, text));
     }
   });
   return found;
