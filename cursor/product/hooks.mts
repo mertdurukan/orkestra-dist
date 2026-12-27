@@ -3206,7 +3206,10 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       const compose = (handoff: string | undefined) => [rules, opening, anchored, environments, delegation, remembered, handoff, notice, diagnosis, errors, shown].filter(Boolean).join('\n\n');
       let context = compose(handed?.context);
       // ADR-0472: a document that would push the context past the hook limit goes by path; the successor reads it once.
-      if (platform === 'claude-code' && handed?.document && context.length > HOOK_CONTEXT_CHARS) context = compose(message('en', 'handoff_document', handed.document) + (handed.late ? '\n\n' + handed.late : ''));
+      // The viewable-copy line and the prompt tail (ADR-0566) go in later: past the limit the tail would reach the model only as a file preview.
+      const copies = viewableMentions(root, event.cwd, event.prompt);
+      const later = (copies.length ? message('en', 'viewable_copy', copies.join(', ')).length + 2 : 0) + promptTail().length + 2;
+      if (platform === 'claude-code' && handed?.document && context.length + later > HOOK_CONTEXT_CHARS) context = compose(message('en', 'handoff_document', handed.document) + (handed.late ? '\n\n' + handed.late : ''));
       return {...(context ? {context} : {}), ...(topic?.notice ? {notice: topic.notice} : {})};
     } finally { save(); }
   }
