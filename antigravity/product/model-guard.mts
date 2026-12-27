@@ -14,7 +14,7 @@ type Bag = Record<string, any>;
 // An Agent `model` alias names the newest model of its family: it passes when the list holds one of them.
 const ALIAS = /^(opus|sonnet|haiku|fable)$/i;
 const AGY_ALIAS = /^(flash_lite|flash|pro)$/i;
-function subagentAllowed(allowed: unknown, model: string) {
+export function subagentAllowed(allowed: unknown, model: string) {
   if (model === 'inherit' || !Array.isArray(allowed) || !allowed.length) return true;
   if (ALIAS.test(model)) return allowed.some(item => typeof item === 'string' && item.startsWith('claude-' + model.toLowerCase() + '-'));
   if (AGY_ALIAS.test(model)) {

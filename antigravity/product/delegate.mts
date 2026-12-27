@@ -12,6 +12,8 @@ import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {atomicWrite} from './lean.mts';
 import {noteResults, workView} from './work-state.mts';
+import {findProject, loadProfile} from './policy.mts';
+import {subagentAllowed} from './model-guard.mts';
 import {apply, childEnv, cleanup, collect, gate, isolate, keep, runCheck, type Check, type Isolation} from './delegate-isolate.mts';
 
 export const PROVIDERS = ['gpt', 'gemini', 'cursor', 'claude'] as const;
@@ -300,6 +302,23 @@ export function choose(state: DelegateState, prefer?: Provider): Provider[] {
 export function tierFor(state: DelegateState, level: Level, provider: Provider): {model: string; effort?: string} {
   return state.models?.[level]?.[provider] ?? TIERS[level][provider];
 }
+// ADR-0585: with the project's `allowed_models`, a model the list leaves out is never picked: the nearest level
+// above with a listed model, else the nearest below; null when the provider has none. Codex runs no Orkestra
+// hook and the list names no GPT model, so GPT keeps its tier.
+export function pickTier(state: DelegateState, level: Level, provider: Provider, allowed?: unknown): {model: string; effort?: string} | null {
+  if (provider === 'gpt' || !Array.isArray(allowed) || !allowed.length) return tierFor(state, level, provider);
+  const at = LEVELS.indexOf(level);
+  for (const l of [...LEVELS.slice(at), ...LEVELS.slice(0, at).reverse()])
+    if (subagentAllowed(allowed, tierFor(state, l, provider).model)) return tierFor(state, l, provider);
+  return null;
+}
+// The project's model list, as the hooks read it (ADR-0403); none outside a known project.
+export function allowedModels(root: string, cwd: string): unknown {
+  try {
+    const project = findProject(root, cwd)?.project;
+    return project ? loadProfile(root, project).policy?.allowed_models : undefined;
+  } catch { return undefined; }
+}
 const modelName = (tier: {model: string; effort?: string}) => tier.model + (tier.effort ? ' ' + tier.effort : '');
 
 // Why a run of this level does not fit the provider's quota left, after the runs in flight; null when it fits.
@@ -453,11 +472,12 @@ async function runCursor(command: string, args: string[], prompt: string, cwd: s
   }
 }
 
-async function attempt(provider: Provider, level: Level, prompt: string, cwd: string, readOnly: boolean, thread: string | null, timeout: number, root?: string): Promise<Attempt> {
+async function attempt(provider: Provider, level: Level, prompt: string, cwd: string, readOnly: boolean, thread: string | null, timeout: number, root?: string, allowed?: unknown): Promise<Attempt> {
   const command = binary(provider);
   const t0 = Date.now();
   if (!command) return {ok: false, answer: '', error: CLI_NAME[provider] + ' CLI not found', thread: null, usage: null, seconds: 0};
-  const tier = tierFor(root ? readState(root) : {on: {}, paused: {}, limits: {}, threads: {}, running: {}}, level, provider);
+  const state = root ? readState(root) : {on: {}, paused: {}, limits: {}, threads: {}, running: {}};
+  const tier = pickTier(state, level, provider, allowed) ?? tierFor(state, level, provider);
   const ran = provider === 'gpt'
     ? await runProcess(command, codexArgs(tier.model, tier.effort ?? 'medium', readOnly, thread), prompt, cwd, timeout, childEnv('gpt'))
     : provider === 'gemini' ? await runProcess(command, agyArgs(tier.model, readOnly, thread, prompt, timeout), '', cwd, timeout + 10_000, childEnv('gemini'))
@@ -474,7 +494,8 @@ export type RunOptions = {level: string; task: string; provider?: string; contin
   // may change, and the second provider's review (default: from level complex up).
   check?: string; paths?: string[]; allow?: string[]; review?: boolean;
   // Tests replace the CLI call.
-  attempt?: typeof attempt};
+  attempt?: typeof attempt;
+  allowed?: unknown};
 
 export const runsDir = (root: string) => join(root, 'state', 'delegate', 'runs');
 const worksDir = (root: string) => join(root, 'state', 'delegate', 'work');
@@ -516,6 +537,7 @@ export async function runDelegate(root: string, cwd: string, options: RunOptions
   const stale = enabled(state).filter(p => !state.limits[p] || now() - Date.parse(state.limits[p]!.at) > STALE_MS);
   state = stale.length && !options.attempt ? refresh(root, now(), stale) : changeState(root, s => settle(s, now()));
   const order = choose(state, (named?.[1] ?? options.provider) as Provider | undefined);
+  const allowed = options.allowed ?? allowedModels(root, workspace);
   const tried: {provider: Provider; reason: string}[] = [];
   const id = new Date(now()).toISOString().replace(/\D/g, '').slice(0, 14) + '-' + process.pid.toString(36) + Math.random().toString(36).slice(2, 6);
   try { prune(root, now()); } catch { /* housekeeping */ }
@@ -529,14 +551,16 @@ export async function runDelegate(root: string, cwd: string, options: RunOptions
       // The quota left after the runs in flight must hold this level (ADR-0486); else the next provider, then Claude.
       const short = shortfall(readState(root), provider, level, now());
       if (short) { tried.push({provider, reason: short}); continue; }
+      const tier = pickTier(state, level, provider, allowed);
+      if (!tier) { tried.push({provider, reason: 'no model of this provider in allowed_models'}); continue; }
       changeState(root, s => { s.running[id] = {provider, level, at: new Date(now()).toISOString(), pid: process.pid, workdir}; });
       // A run stopped by hand leaves this `start` without its `run` (ADR-0522).
       log(root, {event: 'start', id, provider, level, pid: process.pid, workdir}, now());
       ran = true;
       const known = options.continue ? state.threads[workspace]?.[provider] : undefined;
       const thread = named ? (named[1] === provider ? named[2] : null) : known && now() - Date.parse(known.at) < THREAD_MS ? known.id : null;
-      const result = await call(provider, level, prompt, workdir, readOnly, thread, options.timeout ?? LEVEL_TIMEOUT_MS[level], root);
-      const model = modelName(tierFor(state, level, provider));
+      const result = await call(provider, level, prompt, workdir, readOnly, thread, options.timeout ?? LEVEL_TIMEOUT_MS[level], root, allowed);
+      const model = modelName(tier);
       // `session`: the Claude Code chat that ran it, whose status band sums the run's tokens.
       log(root, {event: 'run', id, provider, model, level, ok: result.ok, seconds: result.seconds, usage: result.usage, thread: result.thread, continued: !!thread,
         session: process.env.CLAUDE_CODE_SESSION_ID ?? null,
@@ -561,7 +585,7 @@ export async function runDelegate(root: string, cwd: string, options: RunOptions
     if (iso) cleanup(iso);
     if (ran) changeState(root, s => { delete s.running[id]; });
   }
-  const claude = TIERS[level].claude;
+  const claude = (pickTier({...state, models: undefined}, level, 'claude', allowed) ?? TIERS[level].claude) as {model: string; effort: string};
   const seconds = ran ? elapsed() : undefined;
   log(root, {event: 'fallback', id, level, tried, seconds}, now());
   return {status: 'fallback', provider: 'claude', fallback: true, level, agent: claude, tried, seconds,
@@ -819,7 +843,8 @@ export async function delegateCommand(root: string, cwd: string, action: string 
   if (action === 'status') {
     if (target && !PROVIDERS.includes(target as Provider)) throw new Error('delegate status [' + PROVIDERS.join('|') + '] [--refresh]');
     const state = options.refresh ? refresh(root, now, target ? [target as Provider] : undefined) : changeState(root, s => settle(s, now));
-    return {providers: view(state, now), order: orderOf(state), models: Object.fromEntries(LEVELS.map(level => [level, Object.fromEntries(PROVIDERS.map(p => [p, modelName(tierFor(state, level, p))]))])),
+    const allowed = allowedModels(root, cwd);
+    return {providers: view(state, now), order: orderOf(state), models: Object.fromEntries(LEVELS.map(level => [level, Object.fromEntries(PROVIDERS.map(p => { const tier = pickTier(state, level, p, allowed); return [p, tier ? modelName(tier) : 'none in allowed_models']; }))])),
       running: runningView(root, state, now), fallback: 'claude', log: logFile(root)};
   }
   if (action === 'on' || action === 'off') {
