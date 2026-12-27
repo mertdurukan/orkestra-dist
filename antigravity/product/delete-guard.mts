@@ -3,7 +3,7 @@ import {spawnSync} from 'node:child_process';
 import {existsSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {dirname, isAbsolute, join, resolve} from 'node:path';
-import {commandStart, placePath, segments, withoutBodies} from './hooks.mts';
+import {commandStart, placePath, segments, withoutBodies} from './shell-lines.mts';
 
 type Word = {text: string; dynamic: boolean};
 const HOME_FOLDERS = new Set(['.claude', '.orkestra', '.ssh', '.gnupg', '.config', '.gemini', '.cursor', '.codex', 'desktop', 'documents',
