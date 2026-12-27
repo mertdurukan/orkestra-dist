@@ -23,6 +23,7 @@ import {sweepInBackground} from './branch-archive.mts';
 import {deliverToMain, saveTrees, takeDeliveryFailures} from './session-save.mts';
 import {SENDEN} from './awaited.mts';
 import {agentInputRefusal} from './agent-inputs.mts';
+import {rtkBreaks, unsafeDelete} from './delete-guard.mts';
 import {agentResult, documentLines, largeDocuments, largeReadRules, MAX_BYTES, wholeRead} from './large-reads.mts';
 import {knownSummary, noteDocument, workFolder} from './work-state.mts';
 import {enforcement, findIndex, missingRecord, noteKnowledgeRead, recordFor, settlePending} from './knowledge.mts';
@@ -671,7 +672,7 @@ const NULL_DEVICE = /^(?:\/dev\/null|nul|\$null)$/i;
 // Heredoc bodies and PowerShell here-strings are data for the command, not commands.
 // `bodies` collects them for a program that reads its code from stdin (`python - <<EOF`); `expanding`
 // collects those the shell still expands (`<<EOF` unquoted, `@"..."@`), whose substitutions run (ADR-0454).
-function withoutBodies(command: string, bodies?: string[], expanding?: string[]) {
+export function withoutBodies(command: string, bodies?: string[], expanding?: string[]) {
   // A here-string reaches a program through a pipe (`$py = @'...'@; $py | python -`), so it is a body too.
   const text = command.replace(/@(['"])\r?\n([\s\S]*?)\r?\n\1@/g, (_, quote: string, body: string) => {
     bodies?.push(body);
@@ -707,7 +708,7 @@ function withoutBodies(command: string, bodies?: string[], expanding?: string[])
 }
 // A small shell reader: words with their quoting, command separators and output redirections.
 // `text` comes without heredoc bodies (`withoutBodies`).
-function segments(text: string): Segment[] {
+export function segments(text: string): Segment[] {
   const result: Segment[] = [];
   let segment: Segment = {words: [], redirects: []};
   let word: Word | null = null, redirect = false, input = false;
@@ -832,7 +833,7 @@ const PREFIX = new Set(['then','do','else','elif','if','while','until','!','time
 // The command a segment runs, for every reader of a segment (ADR-0458): before, only writerTargets skipped
 // these words, so `do python -c "open(...,'w')"` and `sudo node -e ...` hid their code from the
 // configuration gate. `fed`: xargs runs the command with words from its input.
-function commandStart(words: Word[]): {words: Word[]; fed: boolean} {
+export function commandStart(words: Word[]): {words: Word[]; fed: boolean} {
   let fed = false;
   for (;;) {
     const first = words[0];
@@ -1675,7 +1676,7 @@ export function pushPlaces(command: string, cwd: string): {cwd: string; repo: st
 // from another project's chat to ~/Mert took the session folder's rule, 16.12.2026); any other variable is unknown.
 const HOME_PREFIX = /^(?:~|\$HOME|\$\{HOME\}|\$env:(?:USERPROFILE|HOME))(?=[\\/]|$)/i;
 const realPlace = (path: string) => { try { return realpathSync(path); } catch { return path; } };
-function placePath(word: Word) {
+export function placePath(word: Word) {
   const text = word.text.replace(HOME_PREFIX, () => homedir());
   return /[$`]/.test(text) || word.dynamic && text === word.text ? null : drivePath(text);
 }
@@ -1895,6 +1896,9 @@ function decide(event: HookEvent, context: Context): Outcome {
     : event.platform === 'claude-code' || event.platform === 'antigravity' ? {decision:'ask', reason:message(language, 'approval_ask', label)} : deny(key);
   // ADR-0546: deletion is no gate any more; a force push still rewrites remote history.
   if (forcePush(event.command)) return deny('force_push');
+  // ADR-0589: only a recursive delete that can take the user's own data.
+  const unsafe = event.tool === 'shell' ? unsafeDelete(event.command, event.cwd) : null;
+  if (unsafe) return deny('unsafe_delete', unsafe);
   // Model ceiling (ADR-0403): an agent outside the profile's models or effort runs no tool.
   if (context.model) return deny(context.model.key, context.model.arg);
   // Paused task (ADR-0358): the user's or a budget gate's stop holds until the user resumes it.
@@ -3390,7 +3394,8 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       const open = final.decision !== 'deny' && final.decision !== 'ask';
       const moved = open ? backgrounded(root, project, event, state, now) : null;
       const bounded = open && event.name === 'Bash' && event.command ? boundFind(event.command) : null;
-      const input = bounded ? {input: {...(moved?.input ?? event.args), command: bounded}} : routed && open ? {input: routed} : {};
+      const input = bounded ? {input: {...(moved?.input ?? event.args), command: bounded}} : routed && open ? {input: routed}
+        : platform === 'claude-code' && !moved && final.decision !== 'deny' && rtkBreaks(event.command) ? {input: event.args} : {};
       return {...final, ...(overlap && final.decision !== 'deny' ? {notice: overlap} : {}), ...(moved ?? {}), ...input};
     }
     if ((event.phase === 'post' || event.phase === 'failed') && event.tool === 'shell' && event.command) {

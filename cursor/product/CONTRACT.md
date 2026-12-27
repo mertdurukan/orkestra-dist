@@ -159,7 +159,7 @@ not enforced.
   names the syntax of the command it came from (I-270, 2026-11-25).
 - Every refusal is `deny` with a reason, on all three platforms. A step that needs consent is `ask` in
   Claude Code and Antigravity and `deny` in Cursor, which does not enforce the question (ADR-0349 rev. 1).
-- Blocking gates: force push guard (always denied; deletes pass, ADR-0546); configuration guard
+- Blocking gates: force push guard (always denied; deletes pass, ADR-0546); recursive deletes that can take the user's own data (ADR-0589); configuration guard
   (direct writes to configuration and task state) and settings request (settings commands, and deletes of the
   user's records, need consent in `control` only, ADR-0575); write lock (stage 1 and
   turns whose prompt ends with `?`); scope (`start|replan --scope PATH`, workspace-relative prefixes;
