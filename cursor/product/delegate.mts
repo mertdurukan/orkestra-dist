@@ -288,9 +288,9 @@ export function spent(limits: Limits | undefined, now = Date.now()): string | nu
   const resets = windows.map(w => w.resets ? Date.parse(w.resets) : now + RETRY_MS).filter(time => time > now);
   return new Date(resets.length ? Math.max(...resets) : now + RETRY_MS).toISOString();
 }
-// The default order (ADR-0499): the next one takes the work only when the one before is out of quota or fails.
+// The default order (ADR-0499, ADR-0584): the next one takes the work only when the one before is out of quota or fails.
 // `delegate order` sets the user's own (ADR-0532); providers it leaves out follow in this order.
-export const PRIORITY: readonly Provider[] = ['cursor', 'gemini', 'gpt', 'claude'];
+export const PRIORITY: readonly Provider[] = ['gemini', 'gpt', 'cursor', 'claude'];
 export const orderOf = (state: DelegateState): Provider[] => [...new Set([...(state.order ?? []), ...PRIORITY])];
 export function choose(state: DelegateState, prefer?: Provider): Provider[] {
   const ready = enabled(state).filter(p => !state.paused[p]), order = orderOf(state);
