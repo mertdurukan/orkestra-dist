@@ -12,6 +12,7 @@ import {limitMode, redact, type Store} from './state.mts';
 import {commitWorkspace, type CommitResult, type Open, type OpenState} from './successor.mts';
 import {pushCommittedTree, saveTrees} from './session-save.mts';
 import {STATE_HEADING} from './messages.mts';
+import {cursorInstall} from './cursor-bin.mts';
 import {noteOpenWork, noteResults, workFile, workFolder, workView} from './work-state.mts';
 
 // Prices come from the model profile table (`models.mts`, `models.json`), in cache-read tokens.
@@ -60,7 +61,8 @@ export const DOCUMENT_CHARS = 32000, WORK_CHARS = 10000;
 // `turns` > 0: the platform's own turn cap for the headless successor (ADR-0358); only Claude Code has one here.
 export const LAUNCH: Record<string, (name: string, prompt: string, turns?: number) => string[]> = {
   'claude-code': (name, prompt, turns = 0) => ['claude', '-n', name, ...(turns > 0 ? ['--max-turns', String(turns)] : []), '-p', prompt],
-  cursor: (_name, prompt) => ['cursor-agent', '-p', prompt],
+  // ADR-0587: the installer's own Cursor CLI, not a `cursor-agent` link another CLI took (ADR-0586).
+  cursor: (_name, prompt) => [(process.platform === 'win32' ? null : cursorInstall()) ?? 'cursor-agent', '-p', prompt],
   antigravity: (_name, prompt) => ['agy', '-p', prompt],
 };
 

@@ -13,6 +13,8 @@ import {fileURLToPath} from 'node:url';
 import {atomicWrite} from './lean.mts';
 import {noteResults, workView} from './work-state.mts';
 import {findProject, loadProfile} from './policy.mts';
+import {cursorInstall} from './cursor-bin.mts';
+export {cursorInstall};
 import {subagentAllowed} from './model-guard.mts';
 import {apply, childEnv, cleanup, collect, gate, isolate, keep, runCheck, type Check, type Isolation} from './delegate-isolate.mts';
 
@@ -233,15 +235,6 @@ function onPath(name: string) {
   const result = spawnSync(process.platform === 'win32' ? 'where' : 'which', [name], {encoding: 'utf8', windowsHide: true});
   return result.status === 0;
 }
-// ADR-0586: on macOS and Linux the installer keeps each version in ~/.local/share/cursor-agent/versions and links
-// `cursor-agent` on PATH to the newest; another CLI's installer can take that link (Grok's did on 12.12.2026).
-export function cursorInstall(home = homedir()): string | null {
-  const dir = join(home, '.local', 'share', 'cursor-agent', 'versions');
-  try {
-    for (const version of readdirSync(dir).sort().reverse()) if (existsSync(join(dir, version, 'cursor-agent'))) return join(dir, version, 'cursor-agent');
-  } catch { /* not installed this way */ }
-  return null;
-}
 // Cursor: ORKESTRA_CURSOR, else its installer's PowerShell launcher on Windows (a .cmd cannot be spawned
 // without a shell), else the installer's newest version, else `cursor-agent` on PATH.
 export function cursorBinary(): string | null {
@@ -312,10 +305,12 @@ export function tierFor(state: DelegateState, level: Level, provider: Provider):
   return state.models?.[level]?.[provider] ?? TIERS[level][provider];
 }
 // ADR-0585: with the project's `allowed_models`, a model the list leaves out is never picked: the nearest level
-// above with a listed model, else the nearest below; null when the provider has none. Codex runs no Orkestra
-// hook and the list names no GPT model, so GPT keeps its tier.
+// above with a listed model, else the nearest below; null when the provider has none. ADR-0587: Codex runs no
+// Orkestra hook, so the list holds GPT only once it names a GPT model; until then GPT keeps its tier.
+const GPT_MODEL = /^gpt-/i;
 export function pickTier(state: DelegateState, level: Level, provider: Provider, allowed?: unknown): {model: string; effort?: string} | null {
-  if (provider === 'gpt' || !Array.isArray(allowed) || !allowed.length) return tierFor(state, level, provider);
+  if (!Array.isArray(allowed) || !allowed.length) return tierFor(state, level, provider);
+  if (provider === 'gpt' && !allowed.some(item => typeof item === 'string' && GPT_MODEL.test(item))) return tierFor(state, level, provider);
   const at = LEVELS.indexOf(level);
   for (const l of [...LEVELS.slice(at), ...LEVELS.slice(0, at).reverse()])
     if (subagentAllowed(allowed, tierFor(state, l, provider).model)) return tierFor(state, l, provider);
