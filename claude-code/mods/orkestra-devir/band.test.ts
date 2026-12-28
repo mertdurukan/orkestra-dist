@@ -8,6 +8,10 @@ const props = (isWorking = false) => ({
   hasSurvey: false, isCollapsed: false, isWorking, maxRows: 10, bodyColumns: 120, scroll: { offset: 0, bodyRows: 10 },
 })
 
+// What the orkestra hooks leave for the band in a project whose `archive.branch` is `dev`.
+const POINT = 'C:/home/.orkestra/state/point/claude-code/s1.json'
+const DEV = JSON.stringify({ context: 84000, point: 300000, exempt: false, branch: 'dev' })
+
 const END = { answer: 'ok', reason: 'answer' } as any
 
 type World ={
@@ -31,12 +35,17 @@ type World ={
   starts?: string[]; refuseStart?: string
   // `archive_session` answers with this error (a pinned chat the app keeps).
   refuseArchive?: string
+  // The reasons `archive_session` was called with.
+  reasons?: string[]
   // `get_window_layout`: whether this chat is on screen (unset: no layout answer).
   onScreen?: boolean
   // The direct start's answer names this session id; `detached` collects detach_session's targets.
   startedId?: string; detached?: string[]
   // `get_session` self's `isArchived` (unset: the app does not say).
   isArchived?: boolean
+  // The chat's commits in a project with the delivery branch `dev` (ADR-0597), unpushed all: `on` the local `dev`
+  // as they are, or as an `equal` patch under another id. `noDev`: the repository has no local `dev`.
+  work?: ('on' | 'equal' | 'new')[]; noDev?: boolean
   // The transcript's newest rows, as `$.session.messages` returns them.
   messages?: { role: 'user' | 'assistant'; text: string; toolUses: object[] }[]
   // `/clear` (ADR-0429): `clears` lets it start a new conversation (the session id becomes `s2`);
@@ -90,6 +99,10 @@ function engine(on: any, world: World) {
     if (argv[1] === 'diff') return ok(argv.includes('--stat') ? ' a.ts | 2 +-' : '+const a = 2\n-const a = 1')
     if (argv[1] === 'log') return ok('Durum bandı: eski konu\n')
     if (argv[1] === 'rev-parse') return ok('abc1234\n')
+    if (argv[1] === 'rev-list' && argv.at(-1)!.endsWith('/dev...HEAD')) {
+      if (world.noDev && argv.at(-1) === 'refs/heads/dev...HEAD') return { value: { exitCode: 128, stdout: '', stderr: 'fatal: bad revision' } }
+      return ok(`${(world.work ?? []).filter(commit => commit === 'new' || commit === 'equal' && !argv.includes('--cherry-pick')).length}\n`)
+    }
     if (argv[1] === 'rev-list') return ok('3\n')
     if (argv[1] === 'merge-base' && argv.at(-1) === 'refs/heads/main') return { value: { exitCode: world.onMain ? 0 : 1, stdout: '', stderr: '' } }
     if (argv[1] === 'commit') {
@@ -109,6 +122,7 @@ function engine(on: any, world: World) {
     if (e.tool === 'detach_session') world.detached?.push(e.args?.session_id)
     if (e.tool === 'set_session_title') world.titles?.push(e.args?.title)
     if (e.tool === 'dismiss_task') return { value: { content: [{ type: 'text', text: world.dismiss ?? 'Withdrawn.' }] } }
+    if (e.tool === 'archive_session') world.reasons?.push(e.args?.reason)
     if (e.tool === 'archive_session' && world.refuseArchive) return { value: { isError: true, content: [{ type: 'text', text: world.refuseArchive }] } }
     if (e.tool === 'get_window_layout' && world.onScreen !== undefined)
       return { value: { content: [{ type: 'text', text: JSON.stringify({ this_session: { on_screen: world.onScreen } }) }] } }
@@ -469,6 +483,58 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await view.ui.unmount()
   })
 
+  // Live 28.12.2026: DelegateDone gathers finished work on the local `dev` (`archive.branch`); the band counted
+  // 24 commits against origin/main, and its button would have pushed them to main, which publishes the site.
+  test(`${surface}: with a delivery branch only work not yet on it is open, and the button pushes nothing`, async ($, on) => {
+    const world: World = { merged: false, work: ['on', 'equal', 'new', 'new'], files: { [POINT]: DEV }, prompts: [], git: [] }
+    const clock = engine(on, world)
+    await $.turn.complete(END)
+    await clock.settle()
+    let view = await texts($, surface)
+    expect(view.line).toContain('Açık · 2 commit')
+    expect((await view.ui.findAll({ type: 'Button' })).map((b: any) => [b.key, b.props.label])).toEqual([['push', "Dev'e al"]])
+    await view.ui.press({ key: 'push' })
+    await clock.settle()
+    expect(world.prompts!.at(-1).text).toContain('onto the local dev branch')
+    expect(world.prompts!.at(-1).text).toContain('Do not push')
+    expect(world.prompts!.at(-1).text).not.toContain('main')
+    expect(world.git).not.toContain('fetch')
+    await view.ui.unmount()
+
+    // A clone without a local `dev` compares with origin's.
+    world.noDev = true
+    await $.turn.complete(END)
+    await clock.settle()
+    view = await texts($, surface)
+    expect(view.line).toContain('Açık · 2 commit')
+    await view.ui.unmount()
+  })
+
+  for (const [why, work] of [['on the local delivery branch, unpushed', ['on', 'on']], ['on the delivery branch under another id', ['equal']]] as [string, World['work']][])
+    test(`${surface}: work ${why} leaves nothing open`, async ($, on) => {
+      const clock = engine(on, { merged: false, work, files: { [POINT]: DEV } })
+      await $.turn.complete(END)
+      await clock.settle()
+      const view = await texts($, surface)
+      expect(view.line).toContain('Arşivlenebilir')
+      expect((await view.ui.findAll({ type: 'Button' })).map((b: any) => b.key)).toEqual(['archive'])
+      await view.ui.unmount()
+    })
+
+  test(`${surface}: a project without a delivery branch is measured against main`, async ($, on) => {
+    const world: World = { merged: false, work: ['on'], files: { [POINT]: JSON.stringify({ point: 300000, exempt: false }) }, prompts: [] }
+    const clock = engine(on, world)
+    await $.turn.complete(END)
+    await clock.settle()
+    const view = await texts($, surface)
+    expect(view.line).toContain('Açık · 3 commit')
+    expect((await view.ui.findAll({ type: 'Button' })).map((b: any) => b.props.label)).toEqual(["Main'e al"])
+    await view.ui.press({ key: 'push' })
+    await clock.settle()
+    expect(world.prompts!.at(-1).text).toContain('push to origin main')
+    await view.ui.unmount()
+  })
+
   test(`${surface}: no push button while work runs`, async ($, on) => {
     const clock = engine(on, { merged: false, onMain: true })
     await $.turn.complete(END)
@@ -813,10 +879,21 @@ test('delegated: own work on main, started chats running, nothing left to the us
   expect(JSON.parse(record!.text)).toMatchObject({ children: 1, archived: true })
 })
 
+test('delegated: own work on the local delivery branch counts as done, and the reason names it', async ($, on) => {
+  const world: World = { calls: [], reasons: [], linked: [RUNNING_CHILD], merged: false, work: ['on', 'equal'], files: { [POINT]: DEV } }
+  const clock = engine(on, world)
+  await $.turn.complete(END)
+  await clock.settle()
+  expect(world.calls).toContain('archive_session')
+  expect(world.reasons![0]).toContain('dev dalında')
+  expect(world.reasons![0]).not.toContain('main')
+})
+
 const kept: [string, World, any?][] = [
   ['a started chat idle (it would be archived along)', { linked: [RUNNING_CHILD, { sessionId: 'local_b', isRunning: false, startedBy: 'local_self' }] }],
   ['uncommitted work', { dirty: true, linked: [RUNNING_CHILD] }],
   ['work not on main', { merged: false, linked: [RUNNING_CHILD] }],
+  ['work not on the delivery branch', { work: ['new'], files: { [POINT]: DEV }, linked: [RUNNING_CHILD] }],
   ['an answer that leaves the user something', { linked: [RUNNING_CHILD] }, { answer: 'Tamam.\n\nAçık: kartı başlatmak', reason: 'answer' }],
   // Live 15.12.2026: a Stop hook reopened the turn and the model ended it with no text; the step still on screen counts.
   ['an empty end under an answer that leaves the user something', { linked: [RUNNING_CHILD], messages: [

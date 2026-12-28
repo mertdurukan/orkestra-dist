@@ -514,6 +514,8 @@ const NOT_REPO = /not a git repository|bir git deposu/i
 // minutes): a stale ref called work unmerged that was already on main (live 27.11.2026).
 // A commit already on the local `main` is unpushed, not unmerged: live 29.11.2026 the turn-end merge
 // (ADR-0380) had put 57 commits on the local `main` and the band still said "main'e alınmamış commit".
+// A project with a delivery branch (`archive.branch`, ADR-0592) is measured against that local branch
+// alone, by content: `orkestra deliver` pushes it, no chat does (ADR-0597).
 let fetchedAt = -Infinity
 async function blocker($: any, b: Band, working: boolean): Promise<Left> {
   if (working) return { why: 'tur sürüyor' }
@@ -531,6 +533,16 @@ async function blocker($: any, b: Band, working: boolean): Promise<Left> {
   const changes = status.stdout.split('\n').filter(line => line.trim()).length
   // Short reasons (user, 14.12.2026: the band wrapped): the button beside it (Commit'le, Push'la, Main'e al) names the step.
   if (changes) return { why: `${changes} değişiklik`, git: 'dirty' }
+  if (b.branch) {
+    // No local branch yet: origin's, as the archive delivery does. Neither readable: the work is held.
+    for (const ref of [`refs/heads/${b.branch}`, `refs/remotes/origin/${b.branch}`]) {
+      const missing = await git($, ['rev-list', '--count', '--cherry-pick', '--right-only', '--no-merges', `${ref}...HEAD`])
+      if (missing.exitCode !== 0) continue
+      const count = Number(missing.stdout.trim())
+      return count ? { why: `${count} commit`, git: 'unmerged' } : null
+    }
+    return { why: 'commit', git: 'unmerged' }
+  }
   const now = await $.clock.now()
   if (now - fetchedAt > FETCH_EVERY_MS) {
     fetchedAt = now
@@ -551,6 +563,12 @@ const PUSH_PROMPT = {
   unpushed: "Push this chat's commits on the local main to origin main, following this repository's rules: run the checks it requires before pushing.",
   unmerged: "Bring this chat's commits onto main and push to origin main, following this repository's rules: rebase or fast-forward onto main and run the checks it requires before pushing.",
 } as const
+// With a delivery branch the work stops there: pushing it is `orkestra deliver`'s (ADR-0592).
+const queuePrompt = (branch: string) =>
+  `Bring this chat's commits onto the local ${branch} branch, following this repository's rules: rebase or fast-forward onto ${branch} and run the checks it requires. Do not push.`
+// "Main'e al", "Dev'e al", "Develop'a al": the dative follows the name's last vowel.
+const takeLabel = (branch: string) =>
+  `${branch[0].toUpperCase()}${branch.slice(1)}'${/[aeiou]$/i.test(branch) ? 'y' : ''}${/[aou][^aeiou]*$/i.test(branch) ? 'a' : 'e'} al`
 
 // This chat's own app session id, asked once. Unknown (the call failed): no chat counts as started here.
 let selfId: string | null = null
@@ -578,7 +596,7 @@ async function linkedSessions($: any) {
 
 // A chat whose own work is done while the chats it started still run is archived at turn end
 // (ADR-0401): its reports would only wake it for turns that re-read its whole context. Every condition
-// is read, none is guessed: own work committed and on `origin/main`, the answer leaves the user
+// is read, none is guessed: own work committed and on `origin/main` or the delivery branch, the answer leaves the user
 // nothing, no agent or background command, no started chat idle (archiving takes idle side sessions
 // with it) and none started with `wake_when_done` (this chat waits on its result). Two chats touching
 // the same files is left to each one: it rebases onto main and passes the tests before it pushes.
@@ -596,7 +614,7 @@ async function delegate($: any, session: string) {
   if (b.blocker !== 'başlattığı sohbet çalışıyor') return
   if ((await blocker($, { ...b, children: 0 }, false)) !== null) return
   const done = await call($, 'ccd_session_mgmt', 'archive_session', {
-    session_id: 'self', reason: `Orkestra: iş başlattığı ${b.children} sohbette sürüyor; bu sohbetin işi main'de`,
+    session_id: 'self', reason: `Orkestra: iş başlattığı ${b.children} sohbette sürüyor; bu sohbetin işi ${b.branch ? `${b.branch} dalında` : "main'de"}`,
   })
   try {
     const path = (await requestPath($)).replace(/\.json$/, '.delegated.json')
@@ -732,14 +750,17 @@ async function refresh($: any, working = false, withLinked = true): Promise<void
     } catch (error) { await recordCommit($, { ok: false, step: 'tokens', error: error instanceof Error ? error.message : String(error) }) }
     // ADR-0478: the handoff point the orkestra hooks wrote at the last measurement; none: the band's own share.
     let point: Band['point'] = null
+    // The project's delivery branch, in the same file (ADR-0597); unreadable: the one last read.
+    let branch: Band['branch'] = null
     try {
       const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
       const path = `${home}/.orkestra/state/point/claude-code/${String(await $.session.id()).replace(/[^\w.-]/g, '_')}.json`
       if (await $.fs.exists(path)) {
         const read = JSON.parse(await $.fs.read(path))
+        if (typeof read.branch === 'string' && read.branch) branch = read.branch
         if (Number.isFinite(read.point) && read.point > 0) point = { point: read.point, exempt: !!read.exempt }
       }
-    } catch { /* unreadable: the band's own share */ }
+    } catch { branch = undefined /* unreadable: the band's own share */ }
     let handedOff = false
     try {
       const taken = (await requestPath($)).replace(/\.json$/, '.taken.json')
@@ -748,7 +769,7 @@ async function refresh($: any, working = false, withLinked = true): Promise<void
     // Only the fields read here are written, onto the band as it is now: live 01.12.2026 a band read
     // before the awaits above was written back whole, dropping a background command started meanwhile.
     await update($, band, b => {
-      const next: Band = { ...b, ...linked, context: usage.context.percent ?? null, tokens: usage.context.tokens ?? null, point, weekly: weekly(usage.rateLimits), fiveHour: fiveHour(usage.rateLimits), agents, handedOff, outside: providers ?? b.outside,
+      const next: Band = { ...b, ...linked, context: usage.context.percent ?? null, tokens: usage.context.tokens ?? null, point, branch: branch === undefined ? b.branch : branch, weekly: weekly(usage.rateLimits), fiveHour: fiveHour(usage.rateLimits), agents, handedOff, outside: providers ?? b.outside,
         // The ledger as it stands now: a step counted during the reads above stays.
         spent: l && runs ? { main: l.main, model: l.model, agents: Object.values(l.agents), outside: runs } : b.spent }
       // Waiting on started chats ends when none of them is left, running or idle.
@@ -946,14 +967,14 @@ export const register: Register = on => {
     // Uncommitted work offers a commit, in red "Beklenen" too: the commit does not answer the user's
     // question, but it needs no answer either. Never while work runs, which may still change files.
     const buttons: unknown[] = []
-    // Committed work not on `origin/main` offers the next step, so a commit never ends in a state with
+    // Committed work not on `origin/main` (or the delivery branch) offers the next step, so a commit never ends in a state with
     // no way on (live 29.11.2026). The chat does it in a turn of its own (PUSH_PROMPT).
     if (!b.committing && (gitLeft === 'unpushed' || gitLeft === 'unmerged')) {
       const kind = gitLeft
       buttons.push(h(Button, {
-        key: 'push', label: kind === 'unpushed' ? "Push'la" : "Main'e al", plain: true,
+        key: 'push', label: kind === 'unpushed' ? "Push'la" : takeLabel(b.branch ?? 'main'), plain: true,
         onPress: async () => {
-          try { await $.prompt.submit({ text: PUSH_PROMPT[kind], asUser: true }) }
+          try { await $.prompt.submit({ text: b.branch ? queuePrompt(b.branch) : PUSH_PROMPT[kind], asUser: true }) }
           catch (error) {
             await recordCommit($, { ok: false, step: kind, error: error instanceof Error ? error.message : String(error) })
             $.ui.toast(`Orkestra: istem gönderilemedi (${error instanceof Error ? error.message : String(error)})`.slice(0, 200))

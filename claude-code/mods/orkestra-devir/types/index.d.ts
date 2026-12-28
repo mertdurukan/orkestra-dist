@@ -5,6 +5,8 @@ export type Band = {
   tokens?: number | null
   // Where orkestra hands this chat off (ADR-0478): its ceiling, or the successor exemption's limit (`exempt`).
   point?: { point: number; exempt: boolean } | null
+  // The project's delivery branch (`archive.branch`, ADR-0597); null: work goes to `main`.
+  branch?: string | null
   // The subscription's seven-day window used, in percent; null off a subscription.
   weekly?: number | null
   // The subscription's five-hour window used, in percent; null off a subscription.
@@ -38,7 +40,7 @@ export type Band = {
   // The band's "Commit'le" press is running (git and one model call).
   committing?: boolean
   // What git leaves open, which picks the band's button: changes to commit, commits on the local `main`
-  // to push, or commits on another branch to bring onto `main`; null when git leaves nothing.
+  // to push, or commits on another branch to bring onto `main` or the delivery branch; null when git leaves nothing.
   git?: 'dirty' | 'unpushed' | 'unmerged' | null
 }
 

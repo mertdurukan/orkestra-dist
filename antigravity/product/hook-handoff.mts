@@ -211,12 +211,16 @@ export function rereadOf(state: HookState, transcript: string | undefined): numb
   return state.reread = reread;
 }
 // The handoff point for the desktop band (ADR-0478): `state/point/<platform>/<session>.json`, the context now,
-// where this chat hands off and whether that is the successor exemption's limit.
-export function notePoint(root: string, event: HookEvent, context: number | undefined, point: number, exempt: boolean) {
+// where this chat hands off and whether that is the successor exemption's limit; and the project's delivery branch
+// (`archive.branch`, ADR-0597). Without a measurement (session start) the last one stays.
+export function notePoint(root: string, event: HookEvent, env: Bag, measured?: {context: number | null; point: number; exempt: boolean}) {
   const folder = join(root, 'state', 'point', event.platform);
+  const file = join(folder, event.session.replace(/[^\w.-]/g, '_') + '.json');
   try {
+    const project = findProject(root, event.cwd, env)?.project;
+    const branch = project ? loadProfile(root, project).policy?.archive?.branch : undefined;
     mkdirSync(folder, {recursive: true});
-    writeText(join(folder, event.session.replace(/[^\w.-]/g, '_') + '.json'), JSON.stringify({context: context ?? null, point, exempt}));
+    writeText(file, JSON.stringify({...(measured ?? (existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {})), branch}));
   } catch { /* the band keeps its own share */ }
 }
 // Runs after the tool call's own handling (its state is saved): reads only the new transcript lines.
@@ -235,7 +239,7 @@ export function windUp(platform: string, eventName: string, raw: Bag, options: O
     state.window = windowFor(read.model, options.window ?? Number(env.ORKESTRA_CONTEXT_WINDOW));
   }
   const {point, exempt} = handoffPoint(root, platform, state.window ?? windowFor(null), rereadOf(state, event.transcript));
-  notePoint(root, event, state.context, point, exempt);
+  notePoint(root, event, env, {context: state.context ?? null, point, exempt});
   let note: string | null = null;
   if ((state.context ?? 0) < point) state.wrap = undefined;
   else if (state.wrap === undefined) {

@@ -800,6 +800,8 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
   // The session model comes with SessionStart; the handoff prices the cache write with it (ADR-0367).
   if (event.model) state.model = event.model;
   if (event.title) state.title = event.title;
+  // ADR-0597: the desktop band knows the project's delivery branch before the chat's first turn.
+  if (event.phase === 'start' && platform === 'claude-code') notePoint(root, event, env);
   // The entry point (headless or not, ADR-0367) is the session's own: a header the session filled
   // (options.entry, HTTP) or the environment of a command hook in the session's process. The server's
   // environment may belong to another session and is never read (ADR-0370 P4, ADR-0373).
@@ -1209,7 +1211,7 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
           if (state.successorOf && state.settled === undefined && usage.context) { state.settled = usage.context; state.reread ??= usage.context; }
           if (platform === 'claude-code') {
             const {point, exempt} = handoffPoint(root, platform, state.window, rereadOf(state, event.transcript));
-            notePoint(root, event, state.context, point, exempt);
+            notePoint(root, event, env, {context: state.context ?? null, point, exempt});
           }
         }
         state.lastAt = now;
