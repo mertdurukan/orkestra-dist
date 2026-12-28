@@ -35,6 +35,13 @@ export function suiteSummary(output: string) {
   return 'sonuç satırı bulunamadı';
 }
 
+// What the runner prints about the failed tests (node's spec reporter or unittest), so a run whose output
+// is gone afterwards (GitHub Actions) still names a flaky test and its error.
+export function failedTests(output: string) {
+  const at = output.search(/^(✖ failing tests:|={70})$/m);
+  return at < 0 ? '' : '\n' + output.slice(at, at + 8000).trimEnd();
+}
+
 function runSuite(suite: Suite, cwd: string): Promise<Item> {
   return new Promise(done => {
     let output = '';
@@ -48,7 +55,7 @@ function runSuite(suite: Suite, cwd: string): Promise<Item> {
     child.stderr.on('data', d => output += d);
     child.on('error', error => done(item('fail', `çalıştırılamadı: ${error.message}`)));
     child.on('close', code => done(code === 0 ? item('ok', suiteSummary(output))
-      : item('fail', `${suiteSummary(output)}; ayrıntı için: ${[suite.command, ...suite.args].join(' ')}`)));
+      : item('fail', `${suiteSummary(output)}; ayrıntı için: ${[suite.command, ...suite.args].join(' ')}${failedTests(output)}`)));
   });
 }
 
