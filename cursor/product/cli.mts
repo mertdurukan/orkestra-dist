@@ -58,7 +58,7 @@ export const USAGE: Record<string, string> = {
   connectors: 'connectors status | connectors suggest | connectors off|on [SERVER] [--apply]',
   'env-check': 'env-check --sql | env-check TASK --work FILE --reference FILE',
   credential: 'credential list --project ID | credential show|set NAME --project ID | credential import --project ID [--apply] | credential run --project ID --connection NAME -- COMMAND [ARGS...]',
-  sync: 'sync',
+  sync: 'sync [--deletions send|restore]',
   setup: 'setup [--from URL] [--map FROM=TO ...] [--workspace PROJECT=FOLDER ...]',
   decision: 'decision add TEXT [--pin] [--reason TEXT] [--supersedes K-N[,K-M...]] [--topic FOLDER | --user]',
   knowledge: 'knowledge scan [FOLDER] | knowledge add PATH --type decision|finding|document|script --tags A,B --line TEXT --summary TEXT [--env test|prod|none] [--depends R-N,K-N] [--source PATH ...] [--db NAME --schema FILE] | knowledge fresh [FOLDER] [--schema FILE] | knowledge find TOPIC[,TOPIC] [--folder FOLDER] [--hops N] | knowledge pairs',
@@ -108,7 +108,7 @@ async function command(argv: string[], root: string) {
     check: { type: 'string' }, paths: { type: 'string' }, allow: { type: 'string', multiple: true }, review: { type: 'boolean' }, 'no-review': { type: 'boolean' }, days: { type: 'string' },
     type: { type: 'string' }, tags: { type: 'string' }, line: { type: 'string' }, summary: { type: 'string' }, env: { type: 'string' },
     depends: { type: 'string' }, source: { type: 'string', multiple: true }, db: { type: 'string' }, schema: { type: 'string' }, folder: { type: 'string' }, hops: { type: 'string' }, session: { type: 'string' },
-    json: { type: 'boolean' }, map: { type: 'string', multiple: true }, workspace: { type: 'string', multiple: true },
+    json: { type: 'boolean' }, deletions: { type: 'string' }, map: { type: 'string', multiple: true }, workspace: { type: 'string', multiple: true },
   } });
   const [command, subject, stage, ...extra] = positionals;
   if (values.help) return HELP;
@@ -193,7 +193,12 @@ async function command(argv: string[], root: string) {
   if (command === 'sync' || command === 'setup') {
     // Moving between machines (ADR-0503): ledgers, Claude settings and policy through the sync repository.
     if (subject) throw new Error('unknown command or excess arguments');
-    if (command === 'sync') return syncAll(root, claudeDirOf());
+    if (command === 'sync') {
+      // ADR-0596: the answer to a refused mass deletion.
+      const deletions = values.deletions;
+      if (deletions !== undefined && deletions !== 'send' && deletions !== 'restore') throw new Error('--deletions send ya da restore bekler: ' + deletions);
+      return syncAll(root, claudeDirOf(), Date.now(), deletions);
+    }
     // Without --from: the repository of the GitHub sign-in (ADR-0504).
     return setup(root, claudeDirOf(), values.from, values.map ?? [], Date.now(), {workspaces: values.workspace ?? []});
   }

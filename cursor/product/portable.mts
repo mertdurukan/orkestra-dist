@@ -41,10 +41,14 @@ export function claudeDirOf(env: Record<string, string | undefined> = process.en
   const home = env.USERPROFILE || env.HOME;
   return env.CLAUDE_CONFIG_DIR || (home ? join(home, '.claude') : '');
 }
-// Files under `base/rel`, as `rel/...` paths with forward slashes.
+// Files under `base/rel`, as `rel/...` paths with forward slashes. Only a missing folder is empty: one that cannot be
+// read stops the sync, or its files would count as deleted (ADR-0596).
 function walk(base: string, rel: string, skip: Set<string> = new Set()): string[] {
   let entries;
-  try { entries = readdirSync(join(base, rel), {withFileTypes: true}); } catch { return []; }
+  try { entries = readdirSync(join(base, rel), {withFileTypes: true}); } catch (error) {
+    if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return [];
+    throw error;
+  }
   return entries.flatMap(entry => {
     const path = rel ? rel + '/' + entry.name : entry.name;
     if (skip.has(path)) return [];
@@ -84,11 +88,25 @@ function merged(theirs: string, ours: string) {
   return extra.length ? theirs.replace(/\n*$/, '\n') + extra.map(part => '\n' + part.trim() + '\n').join('') : theirs;
 }
 
+// ADR-0596: a lost folder is no deletion. A group whose folder is gone, or that lost at least half of the files of the
+// last sync (MASS_DELETION or more), stops the run before anything is written.
+const MASS_DELETION = 5;
+function refuseMassDeletion(last: Set<string>, all: {group: Group; files: string[]}[]) {
+  for (const {group, files} of all) {
+    if (group.keep) continue;
+    const present = new Set(files.map(file => group.name + '/' + file)), known = [...last].filter(rel => rel.startsWith(group.name + '/'));
+    const gone = known.filter(rel => !present.has(rel)).length;
+    if (gone && (!existsSync(group.local) || gone >= MASS_DELETION && gone * 2 >= known.length))
+      throw new Error(`${group.local}: son eşitlemedeki ${known.length} dosyanın ${gone} tanesi yok, eşitlenmedi. Geri getirmek için: orkestra sync --deletions restore; bilerek sildiysen: orkestra sync --deletions send`);
+  }
+}
+
 // Local → mirror. Returns what was mirrored, so a file changed during the sync is not overwritten on the way back.
-function mirrorOut(root: string, claudeDir: string, now: number) {
+function mirrorOut(root: string, claudeDir: string, now: number, sendDeletions: boolean) {
   const repo = join(root, 'config'), last = manifest(root), first = last === null, exported = new Map<string, Buffer>();
   const found: string[] = [], skipped = new Set<string>();
   const all = groups(root, claudeDir, now).map(group => ({group, files: group.files()}));
+  if (last && !sendDeletions) refuseMassDeletion(last, all);
   for (const {group, files} of all) for (const file of files) {
     const data = readFileSync(join(group.local, file));
     if (data.includes(0)) continue;
@@ -119,9 +137,11 @@ function mirrorOut(root: string, claudeDir: string, now: number) {
   if (!text.includes(ATTRIBUTES.trim())) writeFileSync(attributes, text + ATTRIBUTES);
   return {exported, skipped: [...skipped].sort()};
 }
-// Mirror → local: the merged result. A ledger that grew during the sync keeps its new tail.
-function mirrorIn(root: string, claudeDir: string, exported: Map<string, Buffer>) {
+// Mirror → local: the merged result. A ledger that grew during the sync keeps its new tail; a file deleted on another
+// machine is kept in `sync-backup/` (ADR-0596).
+function mirrorIn(root: string, claudeDir: string, exported: Map<string, Buffer>, now: number) {
   const repo = join(root, 'config'), last = manifest(root) ?? new Set<string>(), files: string[] = [];
+  const backup = join(root, 'sync-backup', new Date(now).toISOString().replace(/[:.]/g, '-'));
   for (const group of groups(root, claudeDir)) {
     const inRepo = new Set(walk(repo, group.name));
     for (const rel of inRepo) {
@@ -137,14 +157,17 @@ function mirrorIn(root: string, claudeDir: string, exported: Map<string, Buffer>
     }
     if (!group.keep) for (const file of group.files()) {
       const rel = group.name + '/' + file;
-      if (!inRepo.has(rel) && (last.has(rel) || exported.has(rel))) rmSync(join(group.local, file));
+      if (inRepo.has(rel) || !(last.has(rel) || exported.has(rel))) continue;
+      put(join(backup, rel), readFileSync(join(group.local, file)));
+      rmSync(join(group.local, file));
     }
   }
   put(manifestFile(root), JSON.stringify({files: files.sort()}, null, 1) + '\n');
 }
 
-// One sync: one at a time (a lock in the repository's .git), its error kept for doctor.
-export function syncAll(root: string, claudeDir: string, now = Date.now()) {
+// One sync: one at a time (a lock in the repository's .git), its error kept for doctor. `deletions` answers a refused
+// mass deletion: `send` passes it on, `restore` syncs as a new machine does, so the repository's files come back.
+export function syncAll(root: string, claudeDir: string, now = Date.now(), deletions?: 'send' | 'restore') {
   if (!syncStatus(root).connected) throw new Error('eşitleme deposu bağlı değil: orkestra setup --from URL');
   const lock = join(root, 'config', '.git', 'orkestra-sync.lock'), error = join(root, 'state', 'sync-error.txt');
   try { if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) unlinkSync(lock); } catch { /* no lock */ }
@@ -152,9 +175,10 @@ export function syncAll(root: string, claudeDir: string, now = Date.now()) {
   try {
     // ADR-0513: this device's handoff-ceiling measurement rides along, once a day.
     noteCeilingMeasurement(root, claudeDir, now);
-    const {exported, skipped} = mirrorOut(root, claudeDir, now);
+    if (deletions === 'restore') rmSync(manifestFile(root), {force: true});
+    const {exported, skipped} = mirrorOut(root, claudeDir, now, deletions === 'send');
     const result = sync(root, now);
-    mirrorIn(root, claudeDir, exported);
+    mirrorIn(root, claudeDir, exported, now);
     // ADR-0535: the other machines' live records; their own ref, never a failed sync.
     let live: string[] = [];
     try { live = fetchLive(root); } catch (failure) { put(join(root, 'state', 'live', 'error.txt'), new Date(now).toISOString() + ' ' + (failure instanceof Error ? failure.message : String(failure)) + '\n'); }

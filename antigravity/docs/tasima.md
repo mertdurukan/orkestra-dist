@@ -7,6 +7,11 @@ geçmişi ve oturumlar depoya gitmez; gizli bilgi içeren dosya eşitlemeyi durd
 Bağlandıktan sonra eşitleme kendiliğinden çalışır: her oturum başında ve her
 `decision add` sonrasında arka planda. Elle: `orkestra sync`.
 
+Ayar klasörü kaybolduysa ya da eşitlenen dosyaların en az yarısı birden silindiyse eşitleme durur
+(ADR-0596); `orkestra doctor` nedeni gösterir. `orkestra sync --deletions restore` dosyaları depodan
+geri getirir, `--deletions send` silmeyi öbür cihazlara gönderir. Başka cihazdan gelen silme önce
+`sync-backup/` altına kopyalanır.
+
 ## Tek satır (ADR-0504)
 
 İlk cihazda da yeni cihazda da aynı satır. Eksik araçları (`node` 24+, `git`,
