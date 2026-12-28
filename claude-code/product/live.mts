@@ -59,7 +59,7 @@ export function saveLive(root: string, input: LiveInput, now = Date.now()): Live
   const same = before?.transcript_mtime === changed;
   if (same && before.snapshot_status !== 'pending') return null;
   mkdirSync(directory, {recursive: true});
-  const document = same ? null : liveDocument({root, platform: input.platform, transcript: input.transcript, workspace: input.workspace, tree: input.cwd, from: input.from});
+  const document = same ? null : liveDocument({root, platform: input.platform, session: input.session, transcript: input.transcript, workspace: input.workspace, tree: input.cwd, from: input.from});
   const previous = before?.snapshot ?? before?.previous_snapshot;
   const snapshot = input.push ? pushSnapshot(input.cwd, key, previous) : undefined;
   if (same && input.push && !snapshot) return null;

@@ -7,7 +7,7 @@ import {dirname, join, resolve} from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {hostname} from 'node:os';
-import {documentHere, findRecord} from './travel.mts';
+import {documentHere, findRecord, liveDirectories} from './travel.mts';
 import {limitMode, redact, type Store} from './state.mts';
 import {commitWorkspace, type CommitResult, type Open, type OpenState} from './successor.mts';
 import {pushCommittedTree, saveTrees} from './session-save.mts';
@@ -391,6 +391,7 @@ const headTail = (text: string, max: number) => text.length <= max ? text
   : text.slice(0, Math.ceil(max * 2 / 3)) + ' […] ' + text.slice(text.length - Math.floor(max / 3));
 // ADR-0440: the requests of the chats before this one (from the previous handoff document) keep their own
 // budget, so a standing request ("never forget …") outlives one handoff; the handoff marker is no request.
+const ANSWERS_HEADING = '## Last answers';
 export const EARLIER_CHARS = 6000, UNSEEN_CHARS = 12000, CARRY_CHARS = 3000;
 export const isMarker = (text: string) => MARKER.test(text) && text.length < 400;
 export function keepRequests(users: string[], budget = REQUEST_CHARS): [number, string][] {
@@ -486,6 +487,8 @@ export function handoffDocument(input: {task: Bag | null; archive: string; trans
   unseen?: string | null; earlier?: string[];
   // ADR-0462: the agent lines of the previous handoff document.
   agents?: string[];
+  // ADR-0591: what the chat's live record kept of a transcript deleted under it.
+  lost?: Lost | null;
   // ADR-0473: the work state documents of the chat's work folders, as they stand.
   work?: string[]}) {
   const {task} = input;
@@ -500,7 +503,7 @@ export function handoffDocument(input: {task: Bag | null; archive: string; trans
     room -= block.length;
     return [number, block.split('\n').map(line => '> ' + line).join('\n') + '\n\n' + text];
   }).reverse();
-  const before = keepRequests(input.earlier ?? [], EARLIER_CHARS);
+  const before = keepRequests(input.lost?.requests ?? input.earlier ?? [], EARLIER_CHARS);
   const unseen = input.unseen?.trim() || null;
   const folder = input.tree || input.workspace;
   const files = changed(folder, task?.base_commit);
@@ -550,10 +553,12 @@ export function handoffDocument(input: {task: Bag | null; archive: string; trans
     '', '## User requests (verbatim)',
     ...(kept.length ? kept.map(([number, text]) => `### ${number}\n${text}`) : ['- no transcript'])];
   const seen = answers.filter(text => !unseen || text.trim() !== unseen);
-  const lastAll = seen.length ? ['', '## Last answers', ...seen.slice(-2).map(text => clip(text, 2500))] : [];
+  const last = [...(input.lost?.answers && seen.length < 2 ? [input.lost.answers] : []), ...seen.slice(-2).map(text => clip(text, 2500))];
+  const lastAll = last.length ? ['', ANSWERS_HEADING, ...last] : [];
   // Tool outputs live only in the transcript: a decision read from a file deleted later was lost on
   // every handoff of the live run (ADR-0367 r11). The path costs a line; the successor searches it on need.
-  const earlier = input.transcript && existsSync(input.transcript) ? ['', '## Earlier chat',
+  const earlier = input.lost ? ['', '## Earlier chat', 'The transcript of this chat was deleted while it ran; the requests and answers from before that come from its live record, tool outputs are gone.'
+    + (users.length ? ` What followed is in ${input.transcript}.` : '')] : input.transcript && existsSync(input.transcript) ? ['', '## Earlier chat',
     `Tool outputs and older answers are not in this document; the full previous chat is ${input.transcript}. `
     + 'When a request refers to material missing here (a file read, a command or query result, an agreed proposal), search that file for it.'] : [];
   const fit = (build: (last: string[], work: string[]) => string[]) => {
@@ -596,10 +601,33 @@ export function handoffDocument(input: {task: Bag | null; archive: string; trans
 
 // ADR-0535: the live record's document, rewritten at every turn end without a model call: the handoff document
 // with the state block of the handoff this chat took (this chat writes none) and the work state as it stands.
-export function liveDocument(input: {root: string; platform: string; transcript: string; workspace: string; tree: string; from?: string}) {
+export function liveDocument(input: {root: string; platform: string; session: string; transcript: string; workspace: string; tree: string; from?: string}) {
   const previous = previousHandoff(input.root, [handoffDirectory(input.root, input.platform, null)], input.transcript, input.from);
   return handoffDocument({task: null, archive: '-', transcript: input.transcript, workspace: input.workspace, tree: input.tree,
-    previous: previous.state, earlier: previous.requests, agents: previous.agents, work: workViews(input.root, [input.tree], null)});
+    previous: previous.state, earlier: previous.requests, agents: previous.agents, lost: lostPart(input.root, input.session, input.transcript),
+    work: workViews(input.root, [input.tree], null)});
+}
+
+// ADR-0591: a transcript deleted under a running chat starts again in the middle: its first message names a parent
+// the file does not hold (27.12.2026: 5 of 78 transcripts, all from the deletion that day). The chat's live record
+// still has the requests and the last answers; those also in the transcript are left out.
+type Lost = {requests: string[]; answers: string};
+function lostPart(root: string, session: string, transcript: string | undefined): Lost | null {
+  if (!transcript) return null;
+  if (existsSync(transcript)) {
+    const first = readFileSync(transcript, 'utf8').split('\n').find(line => line.includes('"parentUuid"'));
+    try { if (!first || !JSON.parse(first).parentUuid) return null; } catch { return null; }
+  }
+  const path = liveDirectories(root).map(directory => join(directory, sessionKey(session) + '.md')).find(file => existsSync(file));
+  if (!path) return null;
+  const text = readFileSync(path, 'utf8'), {users, answers} = conversation(transcript);
+  // A request may stand under the quoted block it answers and may be cut in its middle: its start identifies it.
+  const start = (request: string) => redact(request).replace(/^(?:>.*\n)+\n/, '').slice(0, 150);
+  const kept = new Set(users.map(start));
+  const at = text.indexOf('\n' + ANSWERS_HEADING + '\n'), body = at < 0 ? '' : text.slice(at + ANSWERS_HEADING.length + 2);
+  const end = body.indexOf('\n' + WORK_HEADING);
+  return {requests: documentRequests(text).filter(request => !kept.has(start(request))),
+    answers: answers.reduce((rest, answer) => rest.replace(redact(clip(answer, 2500)), () => ''), end < 0 ? body : body.slice(0, end)).trim()};
 }
 
 // ---- records ---------------------------------------------------------------------------------
@@ -654,7 +682,7 @@ function previousHandoff(root: string, directories: string[], transcript: string
 }
 // The requests a handoff document carries. Requests hold pasted markdown (`## …` lines), so a section ends
 // only at the document's own next heading, and a request at a `### <number>` line.
-const SECTIONS = ['\n## Requests from earlier chats', '\n## User requests (verbatim)', '\n## Last answers', '\n' + WORK_HEADING];
+const SECTIONS = ['\n## Requests from earlier chats', '\n## User requests (verbatim)', '\n' + ANSWERS_HEADING, '\n' + WORK_HEADING];
 export function documentRequests(text: string) {
   const found: string[] = [];
   for (const heading of SECTIONS.slice(0, 2)) {
@@ -737,7 +765,7 @@ export function performHandoff(input: {store: Store | null; taskId: string | nul
   const work = workViews(input.root, [tree, ...(input.works ?? [])], input.state);
   writeFileSync(documentPath, handoffDocument({task, archive: archive.path, transcript: input.transcript,
     workspace: input.workspace, tree, prompt: input.pending, finished: input.finished, commit, state: input.state,
-    previous: previous.state, earlier: previous.requests, agents: previous.agents, unseen, work}));
+    previous: previous.state, earlier: previous.requests, agents: previous.agents, lost: lostPart(input.root, session, input.transcript), unseen, work}));
   const record: HandoffRecord = {task: task?.id ?? '', from_session: key, name, archive: archive.path,
     document: documentPath, prompt: '', old_session: 'archived', launch: input.headless ? 'started' : 'manual',
     reason: decision.reason, context: decision.context, at: new Date().toISOString(), device: hostname(), ...(commit ? {commit} : {}), ...(unseen ? {unseen} : {})};
