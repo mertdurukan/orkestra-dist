@@ -816,11 +816,13 @@ function readsStdin(words: Word[]) {
 // text past the nesting limit cannot be split into commands; they come back whole in `code` and the
 // caller reads them conservatively.
 // `programs`: the part of `code` an interpreter runs (`python -c`, `node -e`, `python - <<EOF`).
-export function invoked(command: string, depth = 0): {runs: Word[][]; code: string[]; programs: string[]} {
-  const runs: Word[][] = [], code: string[] = [], programs: string[] = [];
-  if (depth > MAX_DEPTH) return {runs, code: [command], programs};
-  const merge = (inner: {runs: Word[][]; code: string[]; programs: string[]}) => {
-    runs.push(...inner.runs); code.push(...inner.code); programs.push(...inner.programs);
+// `foreign`: the programs no Python runs; only there can `open` start a process (`open(F, "|cmd")`).
+type Invoked = {runs: Word[][]; code: string[]; programs: string[]; foreign: string[]};
+export function invoked(command: string, depth = 0): Invoked {
+  const runs: Word[][] = [], code: string[] = [], programs: string[] = [], foreign: string[] = [];
+  if (depth > MAX_DEPTH) return {runs, code: [command], programs, foreign};
+  const merge = (inner: Invoked) => {
+    runs.push(...inner.runs); code.push(...inner.code); programs.push(...inner.programs); foreign.push(...inner.foreign);
   };
   // A quoted heredoc body is text: a backticked command in a note it writes runs nothing (ADR-0454).
   const bodies: string[] = [], expanding: string[] = [], text = withoutBodies(command, bodies, expanding);
@@ -850,12 +852,13 @@ export function invoked(command: string, depth = 0): {runs: Word[][]; code: stri
     if (SHELLS.test(program) && fromStdin) { for (const body of own) merge(invoked(body, depth + 1)); continue; }
     if (INTERPRETER.test(program)) {
       const inline = words.findIndex((item, index) => index > 0 && CODE_SWITCH.test(item.text));
-      const program = inline > 0 ? [words.slice(inline + 1).map(w => w.text).join(' ')] : fromStdin ? own : [];
-      code.push(...program); programs.push(...program);
+      const source = inline > 0 ? [words.slice(inline + 1).map(w => w.text).join(' ')] : fromStdin ? own : [];
+      code.push(...source); programs.push(...source);
+      if (!/^py/.test(program)) foreign.push(...source);
     }
     runs.push(words);
   }
-  return {runs, code, programs};
+  return {runs, code, programs, foreign};
 }
 // ADR-0473: the files a shell line prints whole: a reader (`cat`, `type`, `Get-Content`, `more`, `bat`) whose
 // output is not piped on to another command and that takes no line count (`-n`, `-TotalCount`, `-Head`, `-Tail`).

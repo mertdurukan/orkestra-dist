@@ -90,25 +90,34 @@ const CLI_NAME = /^(?:cli\.mts|launcher\.mjs|orkestra(?:\.(?:cmd|ps1|exe|mjs))?)
 // so a quote inside one cannot end it early.
 // A name built from strings reaches a runner too (`getattr(os, 'sys'+'tem')`, `process.getBuiltinModule(...)`,
 // `(()=>{}).constructor`), so reflection, module tables and any Python import outside SAFE_MODULES count;
-// so does a pipe open (`open(F, "|cmd")`).
+// so does a pipe open (`open(F, "|cmd")`); Python's `open` starts nothing.
 const RUNNER = /\b(?:subprocess|child_process|execa|pty|commands|system|popen|\w*spawn\w*|\w*exec\w*|eval|compile|Function|require|__import__|importlib|runpy|Deno|Bun|shell_exec|passthru|proc_open|pcntl_\w+|qx|Process|Start-Process|Invoke-Expression|iex|Invoke-Command|startfile|getattr|setattr|__builtins__|builtins|globals|locals|vars|__dict__|__class__|__subclasses__|breakpoint|modules|constructor|globalThis|module|Reflect|Kernel|send|public_send|Open3|ctypes)\b|\bglobal\s*[.[]|\bprocess\s*(?:\[|\.\s*(?!(?:argv|env|stdout|stderr|exit|exitCode|cwd|platform)\b)\w)|%x|\bimport\s*\(|\bimport\b[^\n;]*\bfrom\s*\x01|^\s*import\s*\x01|[`$]/m;
 const SAFE_MODULES = /^(?:re|json|sys|pathlib|textwrap|difflib|collections|itertools|functools|datetime|time|math|string|glob|fnmatch|codecs|io|unicodedata|hashlib|base64|typing|dataclasses|enum|statistics|random|copy|pprint|csv)$/;
-const inert = (code: string) => {
+const inert = (code: string, python: boolean) => {
   const text = literals(code.replace(/("""|''')[\s\S]*?\1/g, "''"), false).text;
-  if (RUNNER.test(text) || /\bopen\b/.test(code) && /["']\s*\||\|\s*["']/.test(code)) return false;
+  if (RUNNER.test(text) || !python && /\bopen\b/.test(code) && /["']\s*\||\|\s*["']/.test(code)) return false;
   for (const match of text.matchAll(/(?:^|[;\n])\s*(?:from\s+([\w.]+)\s+import\b|import\s+([\w.]+(?:\s*,\s*[\w.]+)*))/g))
     if ((match[1] ?? match[2]).split(',').some(name => !SAFE_MODULES.test(name.trim().split('.')[0]))) return false;
   return true;
 };
+// The CLI itself changes nothing here: `--help` anywhere prints the usage, `settings-set` alone is refused.
+const changesNothing = (words: Word[], at: number) => words.some(item => !item.dynamic && /^(?:--help|-h)$/.test(item.text))
+  || at === words.length - 1 && /^settings-(?:set|remove)$/i.test(words[at].text);
+// `orkestra …` or `node cli.mts …`; behind any other program (`xargs orkestra settings-set`) arguments may follow.
+const ownCli = (words: Word[]) => {
+  const cli = words[0].text === 'node' ? 1 : 0;
+  return !!words[cli] && !words[cli].dynamic && CLI_NAME.test(words[cli].text.replace(/^.*[\\/]/, ''));
+};
 function cliCommand(command: string, word: RegExp, text: RegExp, mcp = false) {
-  const {runs, code, programs} = invoked(command);
+  const {runs, code, programs, foreign} = invoked(command);
   return runs.some(words => {
     if (words[0]?.dynamic) return text.test(words.map(w => w.text).join(' '));
     const at = words.findIndex((item, index) => !item.dynamic && (word.test(item.text)
       || mcp && /^mcp$/i.test(item.text) && /^(?:enable|disable)$/i.test(words[index + 1]?.text ?? '')
       || mcp && /^workspace$/i.test(item.text) && /^set$/i.test(words[index + 1]?.text ?? '')));
+    if (at > 0 && ownCli(words) && changesNothing(words, at)) return false;
     return at > 0 && words.slice(0, at).some(item => item.dynamic || CLI_NAME.test(item.text.replace(/^.*[\\/]/, '')));
-  }) || code.some(item => text.test(item) && !(programs.includes(item) && inert(item)));
+  }) || code.some(item => text.test(item) && !(programs.includes(item) && inert(item, !foreign.includes(item))));
 }
 // A run of the CLI whose subcommand is a variable may be any command (`orkestra $x`); with `family`, also one
 // whose action after that subcommand is (`orkestra credential $y`). Both passed every gate (ADR-0461).
