@@ -26,6 +26,7 @@ import { turkish } from './config-messages.mts';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { CATALOG_SQL, compareSchemas } from './environments.mts';
 import { unsavedCommand } from './session-save.mts';
+import { deliver } from './deliver.mts';
 import { measure, measurementFile } from './ceiling-measure.mts';
 import { usage } from './usage.mts';
 
@@ -33,7 +34,7 @@ import { usage } from './usage.mts';
 // usage and the actual model are recorded by the platform hooks; diagnosis is `summary --field teshis`.
 const commands = ['init', 'doctor', 'measure','settings-path', 'settings-export', 'settings-import', 'settings-set', 'settings-remove', 'settings-location', 'settings-ui', 'workspace', 'profile',
   'start', 'status', 'checkpoint', 'close', 'handoff', 'archive',
-  'pause', 'resume', 'cancel', 'replan', 'approve', 'summary', 'continuation', 'metrics', 'migrate', 'finding', 'gate-verdict', 'mcp', 'lean', 'connectors', 'env-check', 'credential', 'decision', 'sync', 'setup', 'work', 'delegate', 'tools', 'knowledge', 'unsaved', 'usage'];
+  'pause', 'resume', 'cancel', 'replan', 'approve', 'summary', 'continuation', 'metrics', 'migrate', 'finding', 'gate-verdict', 'mcp', 'lean', 'connectors', 'env-check', 'credential', 'decision', 'sync', 'setup', 'work', 'delegate', 'tools', 'knowledge', 'unsaved', 'deliver', 'usage'];
 
 // One syntax line per command: `--help` returns them and a malformed call names its own line, so a
 // model never has to guess the form (25.11.2026: 42 of 58 launcher failures were guessed forms).
@@ -65,6 +66,7 @@ export const USAGE: Record<string, string> = {
   tools: 'tools [status] | tools on|off NAME... | tools default (aç|kapat|varsayılan) | tools project [PROJECT] | tools allow|disallow SERVER [--project P] | tools sync [--project P]',
   delegate: 'delegate status [gpt|gemini|cursor|claude] [--refresh] | delegate on|off [gpt|gemini|cursor|claude] | delegate order PROVIDER,PROVIDER,...|default | delegate model --level LEVEL --provider PROVIDER --model MODEL|default [--effort EFFORT] | delegate run --level simple|standard|moderate|complex|very-complex|critical --task TEXT [--check COMMAND] [--paths A,B] [--allow PATH] [--review | --no-review] [--provider gpt|gemini|cursor|claude] [--continue | --thread gpt:ID|gemini:ID|cursor:ID|claude:ID] [--read-only] | delegate apply RUN_ID | delegate report [--days N]',
   unsaved: 'unsaved [--json]',
+  deliver: 'deliver',
   usage: 'usage [--days N] [--session ID]',
 };
 export const HELP = {
@@ -240,6 +242,11 @@ async function command(argv: string[], root: string) {
     // Unsaved work across all work trees known to the write-locks DB (ADR-0487).
     if (subject) throw new Error('excess arguments');
     return unsavedCommand(root, {json: !!values.json});
+  }
+  if (command === 'deliver') {
+    // The one push of the work waiting on the project's delivery branch (ADR-0592).
+    if (subject) throw new Error('excess arguments');
+    return deliver(root, process.cwd());
   }
   // Environment contract (ADR-0396): the catalog query both databases answer read-only.
   if (command === 'env-check' && values.sql) {

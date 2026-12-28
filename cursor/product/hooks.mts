@@ -838,10 +838,10 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
     if (state.entry === 'claude-desktop' && raw.reason !== 'clear')
       for (const record of saved) {
         if (record.state !== 'clean' && record.state !== 'committed') continue;
-        let merge = false;
-        try { merge = loadProfile(root, findProject(root, realPlace(record.tree), env)?.project ?? 'default').policy?.archive?.merge !== false; }
+        let archive: Bag | undefined;
+        try { archive = loadProfile(root, findProject(root, realPlace(record.tree), env)?.project ?? 'default').policy?.archive ?? {}; }
         catch (error) { console.error('orkestra delivery: ' + (error instanceof Error ? error.message : String(error))); }
-        if (merge) deliverToMain(record.tree, {label, session: event.session, root, push: pushAllowedFor(root, record.tree, env)});
+        if (archive && archive.merge !== false) deliverToMain(record.tree, {label, session: event.session, root, queue: archive.branch, push: pushAllowedFor(root, record.tree, env)});
       }
     save();
     return {};

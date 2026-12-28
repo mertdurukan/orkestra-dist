@@ -242,11 +242,11 @@ export function pushCommittedTree(
 // branch back where it was; the failure waits in delivery-failed.jsonl for the repository's next SessionStart.
 const failedPath = (root: string) => join(root, 'state', 'delivery-failed.jsonl');
 const repoOf = (tree: string) => { const dir = git(tree, ['rev-parse', '--git-common-dir']); return dir.ok && dir.out ? foldKey(resolve(tree, dir.out)) : ''; };
-export function deliverToMain(tree: string, options: {label: string; session: string; root?: string; push?: (branch: string) => boolean}): SaveRecord | null {
+export function deliverToMain(tree: string, options: {label: string; session: string; root?: string; queue?: string; push?: (branch: string) => boolean}): SaveRecord | null {
   const branch = git(tree, ['branch', '--show-current']).out;
   if (!sessionBranch(branch) || !hasOrigin(tree)) return null;
-  const main = [...defaultBranches(tree)][0];
-  if (!options.push?.(main)) return null;
+  const main = options.queue ?? [...defaultBranches(tree)][0];
+  if (!options.queue && !options.push?.(main)) return null;
   const at = new Date().toISOString(), start = git(tree, ['rev-parse', 'HEAD']).out;
   const record = (state: SaveState, pushed: PushState, error?: string) => {
     if (error && options.root) try {
@@ -259,12 +259,14 @@ export function deliverToMain(tree: string, options: {label: string; session: st
   if (git(tree, ['status', '--porcelain']).out) return record('failed', false, 'uncommitted files left in the session tree');
   const fetched = git(tree, ['fetch', '-q', 'origin', main]);
   if (!fetched.ok) return record('failed', false, fetched.err || 'git fetch');
-  const remote = `refs/remotes/origin/${main}`;
+  // ADR-0592: with a delivery branch the work joins the local queue, unpushed; `orkestra deliver` sends it.
+  const waiting = `refs/heads/${main}`;
+  const remote = options.queue && git(tree, ['rev-parse', '--verify', '-q', waiting]).ok ? waiting : `refs/remotes/origin/${main}`;
   if (git(tree, ['rev-list', '--count', `${remote}..HEAD`]).out === '0') return null;
   const rebased = git(tree, ['rebase', '-q', remote]);
   if (!rebased.ok) { git(tree, ['rebase', '--abort']); return record('failed', false, rebased.err || 'git rebase'); }
-  const pushed = git(tree, ['push', 'origin', `HEAD:refs/heads/${main}`]);
-  if (pushed.ok) return record('merged', true);
+  const pushed = git(tree, options.queue ? ['fetch', '-q', '.', `HEAD:${waiting}`] : ['push', 'origin', `HEAD:${waiting}`]);
+  if (pushed.ok) return record('merged', !options.queue);
   git(tree, ['reset', '-q', '--hard', start]);
   return record('failed', false, pushed.err || 'git push');
 }

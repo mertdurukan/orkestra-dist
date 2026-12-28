@@ -60,7 +60,7 @@ export function within(parent: string, child: string): boolean {
 export type Candidate = {targets: string[]; unresolved: boolean; open: {text: string | null; directory: string | null}[]};
 export type Word = {text: string; dynamic: boolean};
 // `piped`: the command's stdin is a pipe or an input redirection, not a heredoc.
-type Segment = {words: Word[]; redirects: (Word | null)[]; group?: '(' | ')'; piped?: boolean};
+type Segment = {words: Word[]; redirects: (Word | null)[]; group?: '(' | ')'; piped?: boolean; heredocs?: number};
 const NULL_DEVICE = /^(?:\/dev\/null|nul|\$null)$/i;
 // Heredoc bodies and PowerShell here-strings are data for the command, not commands.
 // `bodies` collects them for a program that reads its code from stdin (`python - <<EOF`); `expanding`
@@ -194,12 +194,22 @@ export function segments(text: string): Segment[] {
       while (text[index + 1] === '<') { index++; count++; }
       // `< file` and a here-string `<<< "$code"` feed stdin; `<<` is a heredoc, `<(...)` an argument.
       if (count === 3 || count === 1 && text[index + 1] !== '(') segment.piped = true;
+      if (count === 2) segment.heredocs = (segment.heredocs ?? 0) + 1;
       input = true; continue;
     }
     append(char);
   }
   split();
   return result;
+}
+// The bodies a program reads from stdin: its own heredocs. A text another command of the line writes
+// (`cat > a.mts <<'E' ... E` before `python - <<'E'`) was read as that program's code and asked for approval.
+// With none of its own (a pipe, a group, a here-string), or bodies that cannot be paired, it is every body.
+function stdinBodies(list: Segment[], at: Segment, bodies: string[]): string[] {
+  const counts = list.map(item => item.heredocs ?? 0), before = list.indexOf(at);
+  if (!at.heredocs || counts.reduce((sum, count) => sum + count, 0) !== bodies.length) return bodies;
+  const start = counts.slice(0, before).reduce((sum, count) => sum + count, 0);
+  return bodies.slice(start, start + at.heredocs);
 }
 const SWITCH = /^--?[A-Za-z]/;
 const PS_VALUES = new Set(['value','itemtype','encoding','destination','path','literalpath','filepath','name','include',
@@ -736,7 +746,8 @@ export function shellTargets(command: string, cwd: string, start: string | null 
   // .NET and object calls outside string literals (`[IO.File]::WriteAllText('a', ...)`, `$xml.Save('a')`).
   const bodies: string[] = [], text = withoutBodies(command, bodies);
   if (text.includes('(')) codeWrites(text, false, place, nest);
-  for (const segment of segments(text)) {
+  const list = segments(text);
+  for (const segment of list) {
     if (segment.group === '(') { frames.push({directory, stack: [...stack]}); continue; }
     if (segment.group === ')') { const frame = frames.pop(); if (frame) ({directory, stack} = frame); continue; }
     // xargs keeps its own words: writerTargets reads its input as unknown targets.
@@ -769,7 +780,7 @@ export function shellTargets(command: string, cwd: string, start: string | null 
         // Python's `sys.argv[1]` is the first word after `-`; Node's stdin argv is left unread.
         const dash = words.findIndex((item, index) => index > 0 && !item.dynamic && item.text === '-');
         const argv = templates ? undefined : dash > 0 ? words.slice(dash + 1) : [];
-        for (const body of bodies) codeWrites(body, templates, own, nest, argv);
+        for (const body of stdinBodies(list, segment, bodies)) codeWrites(body, templates, own, nest, argv);
       }
       for (const item of writerTargets(words) ?? []) (author(words) ? own : place)(item);
     } else {
@@ -783,7 +794,7 @@ export function shellTargets(command: string, cwd: string, start: string | null 
         if (file && file !== words[0]) script(file);
         else if (fromStdin()) {
           if (segment.piped && !bodies.length) place(null);
-          for (const body of bodies) nest(body);
+          for (const body of stdinBodies(list, segment, bodies)) nest(body);
         }
       }
       else if (head === 'git' && /^(?:apply|am)$/i.test(words[1]?.text ?? '')) applied(words.slice(2));
@@ -814,8 +825,10 @@ export function invoked(command: string, depth = 0): {runs: Word[][]; code: stri
   // A quoted heredoc body is text: a backticked command in a note it writes runs nothing (ADR-0454).
   const bodies: string[] = [], expanding: string[] = [], text = withoutBodies(command, bodies, expanding);
   for (const inner of substitutions([text, ...expanding].join('\n'))) merge(invoked(inner, depth + 1));
-  for (const segment of segments(text)) {
+  const list = segments(text);
+  for (const segment of list) {
     if (segment.group) continue;
+    const own = stdinBodies(list, segment, bodies);
     const start = commandStart(segment.words), words = start.fed ? segment.words : start.words;
     if (!words.length) continue;
     const nested = nestedCommand(words);
@@ -834,10 +847,10 @@ export function invoked(command: string, depth = 0): {runs: Word[][]; code: stri
     // A program fed through a pipe or a file with no body on the line is unknown: the line is its code.
     const unread = fromStdin && segment.piped && !bodies.length && (SHELLS.test(program) || INTERPRETER.test(program));
     if (unread) code.push(text);
-    if (SHELLS.test(program) && fromStdin) { for (const body of bodies) merge(invoked(body, depth + 1)); continue; }
+    if (SHELLS.test(program) && fromStdin) { for (const body of own) merge(invoked(body, depth + 1)); continue; }
     if (INTERPRETER.test(program)) {
       const inline = words.findIndex((item, index) => index > 0 && CODE_SWITCH.test(item.text));
-      const program = inline > 0 ? [words.slice(inline + 1).map(w => w.text).join(' ')] : fromStdin ? bodies : [];
+      const program = inline > 0 ? [words.slice(inline + 1).map(w => w.text).join(' ')] : fromStdin ? own : [];
       code.push(...program); programs.push(...program);
     }
     runs.push(words);

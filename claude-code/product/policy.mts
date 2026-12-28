@@ -169,8 +169,9 @@ export function validateConfig(data: unknown) {
     if (p.knowledge!==undefined) for (const [key,item] of Object.entries(object(p.knowledge,['enforce'])))
       if (key!=='enforce' || !['warn','block','off'].includes(item as string)) throw new Error('invalid setting: knowledge.' + key);
     // ADR-0528: a Claude Desktop session branch goes into the default branch and is pushed at session end (default on).
-    if (p.archive!==undefined) for (const [key,item] of Object.entries(object(p.archive,['merge'])))
-      if (typeof item!=='boolean') throw new Error('invalid setting: archive.' + key);
+    // ADR-0592: `branch` is the local branch finished work waits on until `orkestra deliver`; `prepare` readies its tree for the tests.
+    if (p.archive!==undefined) for (const [key,item] of Object.entries(object(p.archive,['merge','branch','prepare'])))
+      if (key==='merge' ? typeof item!=='boolean' : typeof item!=='string' || !item.trim() || (key==='branch' && !/^\w[\w./-]*$/.test(item))) throw new Error('invalid setting: archive.' + key);
     // ADR-0540: Claude Code features Orkestra turns off (ADR-0539) come back with `on`; only the defaults section counts.
     if (p.claude!==undefined) for (const [key,item] of Object.entries(object(p.claude,['prompt_suggestion','computer_use'])))
       if (!['on','off'].includes(item as string)) throw new Error('invalid setting: claude.' + key);
