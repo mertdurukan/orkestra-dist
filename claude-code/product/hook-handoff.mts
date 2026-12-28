@@ -96,10 +96,17 @@ export function pushAllowedFor(root: string, tree: string, env: Bag = process.en
     github,
   );
 }
+// What an automatic save (session end, handoff; ADR-0487) may push. In a project with a delivery branch `orkestra
+// deliver` alone sends that branch and the default one (ADR-0598); an unreadable profile already refused above.
+export const savePushFor = (root: string, env: Bag = process.env) => (tree: string, branch: string) => {
+  if (!pushAllowedFor(root, tree, env)(branch)) return false;
+  const {archive, github} = loadProfile(root, findProject(root, realPlace(tree), env)?.project ?? 'default').policy;
+  return !archive?.branch || ![archive.branch, github?.default_branch ?? 'main'].includes(branch);
+};
 // The successor opener (ADR-0374) with what the platform tells about the surface.
 const opener = (root: string, options: Options, state: HookState, env: Bag, cwd?: string) =>
   ({open: options.open, entry: state.entry, model: state.answering ?? state.model, env, cwd, works: state.works,
-    watched: state.watched, push: (tree: string, branch: string) => pushAllowedFor(root, tree, env)(branch)});
+    watched: state.watched, push: savePushFor(root, env)});
 // Turn end (and compaction): decide with the measured context.
 // Cache write price of the answering model in cache-read tokens; an unpriced model is noted for doctor.
 function priced(root: string, platform: string, state: HookState) {

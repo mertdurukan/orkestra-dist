@@ -53,7 +53,7 @@ import {aiTrace, externalAction, forcePush, git, pushPlaces, pushRefusal, realPl
 import {LOCK_INFLIGHT_MS, LOCK_TTL_MS, changedTrees, lockTargets, releaseLock, renewLocks, workTree,
   writeLock} from './write-locks.mts';
 import {inScope, scopeViolation, scratch, shellCode} from './write-scope.mts';
-import {GRACE, MANUAL, RESUME, headless, lastContext, notePoint, promptHandoff, pushAllowedFor, recordDirectories,
+import {GRACE, MANUAL, RESUME, headless, lastContext, notePoint, promptHandoff, pushAllowedFor, recordDirectories, savePushFor,
   rereadOf, stopHandoff, successorCall, windUp, worked} from './hook-handoff.mts';
 export {findProject};
 export {render, type Phase, type Outcome};
@@ -828,7 +828,7 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
     const cwdTree = event.cwd ? workTree(event.cwd) : null;
     const trees = [...(state.watched ?? []), ...(cwdTree ? [cwdTree] : [])];
     const label = chatTitle(event, state) ?? (PLATFORMS[platform] ?? platform) + ' ' + event.session.slice(0, 8);
-    const saved = saveTrees(root, trees, {label, session: event.session, push: (tree, branch) => pushAllowedFor(root, tree, env)(branch)});
+    const saved = saveTrees(root, trees, {label, session: event.session, push: savePushFor(root, env)});
     // ADR-0528: a Claude Desktop chat that ends (archive) delivers its session branch to the default branch; /clear keeps the chat.
     if (state.entry === 'claude-desktop' && raw.reason !== 'clear')
       for (const record of saved) {
