@@ -88,8 +88,10 @@ export function portFrom(env: NodeJS.ProcessEnv = process.env) {
 // shortcut: a slower rewriting hook still wins, raise this when one appears.
 const REWRITE_DELAY_MS = 250;
 
+// ADR-0595: no kept-alive connection. While one session's call kept the loop busy, the idle limit of another's
+// connection passed and Node reset it with a request already on it: the client blocked that tool call.
 function reply(res: ServerResponse, status: number, body: string) {
-  res.writeHead(status, {'content-type': 'application/json', 'cache-control': 'no-store'});
+  res.writeHead(status, {'content-type': 'application/json', 'cache-control': 'no-store', connection: 'close'});
   res.end(body);
 }
 

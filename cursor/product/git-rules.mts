@@ -16,13 +16,13 @@ const FORCE_TEXT = /\bgit\b.*\bpush\b.*(?:\s--force(?:-with-lease)?\b|\s-[a-z]*f
 const FORCE_WORD = /^(?:--force(?:-with-lease(?:=.*)?|-if-includes)?|-[a-zA-Z]*f[a-zA-Z]*|\+.+)$/;
 export function forcePush(command: string | undefined) {
   if (!command) return false;
-  const {runs, code} = invoked(command);
+  const {runs, live} = invoked(command);
   // Global options before the subcommand (`git -C $r push`) are no push options (ADR-0454; 6 refused).
   return runs.some(words => gitSubcommand(words) === 'push'
       ? words.slice(gitIndex(words)! + 1).some(word => word.dynamic || FORCE_WORD.test(word.text))
       : !!words[0]?.dynamic && FORCE_TEXT.test(words.map(w => w.text).join(' ')))
     || runs.some(words => { const api = ghRefWrite(words); return typeof api === 'object' && api.force; })
-    || code.some(text => FORCE_TEXT.test(text));
+    || live.some(text => FORCE_TEXT.test(text));
 }
 function sqlAction(sql: string): string | null {
   if (/\b(?:grant|revoke)\b|\b(?:create|alter|drop)\s+(?:role|user)\b/i.test(sql)) return 'manage_roles';
@@ -41,13 +41,14 @@ export function externalAction(event: HookEvent): {service: string; action: stri
   if (event.tool === 'shell' && event.command) {
     const command = event.command;
     // Only a command the line runs counts; `grep "git push"` or `echo gh pr merge` is data (27.11.2026).
-    const {runs, code} = invoked(command);
+    const {runs, live} = invoked(command);
     const named = (pattern: RegExp) => runs.some(words => words[0]?.dynamic && pattern.test(words.map(w => w.text).join(' ')))
-      || code.some(text => pattern.test(text));
+      || live.some(text => pattern.test(text));
     if (runs.some(words => gitSubcommand(words) === 'push' || ghRefWrite(words)) || named(/\bgit\b.*\bpush\b/i)) return {service:'github', action:'push'};
-    const listed = runs.map(ghPr).find(Boolean) ?? /\bgh\b.*\bpr\s+(create|edit|comment|close|merge)\b/i.exec(code.join('\n'))?.[1]?.toLowerCase();
+    const listed = runs.map(ghPr).find(Boolean) ?? /\bgh\b.*\bpr\s+(create|edit|comment|close|merge)\b/i.exec(live.join('\n'))?.[1]?.toLowerCase();
     if (listed) return {service:'github', action:'pr_' + listed};
-    if (/\bpsql\b/i.test(command)) { const action = sqlAction(command); if (action) return {service:'postgresql', action}; }
+    // `psql` in text the line only writes or searches is data (ADR-0595).
+    if ([...live, ...runs.map(words => words.map(w => w.text).join(' '))].some(text => /\bpsql\b/i.test(text))) { const action = sqlAction(command); if (action) return {service:'postgresql', action}; }
     return null;
   }
   if (event.tool !== 'mcp') return null;
@@ -112,8 +113,8 @@ const PUSH_MANY = /^(?:--all|--branches|--mirror|--tags|--follow-tags|--prune)$/
 const PUSH_DELETE = /^(?:--delete|-[a-zA-Z]*d[a-zA-Z]*)$/;
 const BRANCH = /^[a-zA-Z0-9][a-zA-Z0-9._/-]*$/;
 export function pushBranches(command: string, cwd: string, deleted = new Set<string>()): string[] | null {
-  const {runs, code} = invoked(command);
-  if (code.some(text => /\bgit\b.*\bpush\b/i.test(text))) return null;
+  const {runs, live} = invoked(command);
+  if (live.some(text => /\bgit\b.*\bpush\b/i.test(text))) return null;
   // The current branch is the one of the folder the push runs in (after the line's own `cd`).
   const places = pushPlaces(command, cwd);
   let nth = 0;

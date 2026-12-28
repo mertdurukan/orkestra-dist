@@ -810,19 +810,36 @@ function readsStdin(words: Word[]) {
   const first = words.slice(1).find(item => item.dynamic || !item.text.startsWith('-') || item.text === '-');
   return !first || !first.dynamic && first.text === '-';
 }
+// Interpreter code that starts no process, loads no module at run time and evaluates no text cannot run the
+// CLI: `credential show` or `settings-set` in its string literals is data it writes (`python - <<'EOF'`
+// editing cli.mts was refused twice as a credential read, ADR-0461). Triple-quoted strings are cut first,
+// so a quote inside one cannot end it early.
+// A name built from strings reaches a runner too (`getattr(os, 'sys'+'tem')`, `process.getBuiltinModule(...)`,
+// `(()=>{}).constructor`), so reflection, module tables and any Python import outside SAFE_MODULES count;
+// so does a pipe open (`open(F, "|cmd")`); Python's `open` starts nothing. `os` is safe by itself: each of its
+// functions that starts a process is named in RUNNER.
+const RUNNER = /\b(?:subprocess|child_process|execa|pty|commands|system|popen|\w*spawn\w*|\w*exec\w*|eval|compile|Function|require|__import__|importlib|runpy|Deno|Bun|shell_exec|passthru|proc_open|pcntl_\w+|qx|Process|Start-Process|Invoke-Expression|iex|Invoke-Command|startfile|getattr|setattr|__builtins__|builtins|globals|locals|vars|__dict__|__getattribute__|__class__|__subclasses__|breakpoint|modules|constructor|globalThis|module|Reflect|Kernel|send|public_send|Open3|ctypes)\b|\bglobal\s*[.[]|\bprocess\s*(?:\[|\.\s*(?!(?:argv|env|stdout|stderr|exit|exitCode|cwd|platform)\b)\w)|%x|\bimport\s*\(|\bimport\b[^\n;]*\bfrom\s*\x01|^\s*import\s*\x01|[`$]/m;
+const SAFE_MODULES = /^(?:re|json|os|sys|pathlib|textwrap|difflib|collections|itertools|functools|datetime|time|math|string|glob|fnmatch|codecs|io|unicodedata|hashlib|base64|typing|dataclasses|enum|statistics|random|copy|pprint|csv)$/;
+const inert = (code: string, python: boolean) => {
+  const text = literals(code.replace(/("""|''')[\s\S]*?\1/g, "''"), false).text;
+  if (RUNNER.test(text) || !python && /\bopen\b/.test(code) && /["']\s*\||\|\s*["']/.test(code)) return false;
+  for (const match of text.matchAll(/(?:^|[;\n])\s*(?:from\s+([\w.]+)\s+import\b|import\s+([\w.]+(?:\s*,\s*[\w.]+)*))/g))
+    if ((match[1] ?? match[2]).split(',').some(name => !SAFE_MODULES.test(name.trim().split('.')[0]))) return false;
+  return true;
+};
 // Commands a shell line runs, as word lists: separators, wrappers (`sudo`, `env`, `VAR=x`), nested
 // shells (`bash -c`, `pwsh -Command`, `cmd /c`), substitutions and heredoc bodies a shell reads. The
 // arguments of any other program are data. Inline interpreter code, an encoded PowerShell command and
 // text past the nesting limit cannot be split into commands; they come back whole in `code` and the
 // caller reads them conservatively.
-// `programs`: the part of `code` an interpreter runs (`python -c`, `node -e`, `python - <<EOF`).
-// `foreign`: the programs no Python runs; only there can `open` start a process (`open(F, "|cmd")`).
-type Invoked = {runs: Word[][]; code: string[]; programs: string[]; foreign: string[]};
+// `live`: `code` without the interpreter programs that can start no process; a gate that looks for a command
+// reads this one, a gate that looks for a file the code opens reads `code` (ADR-0595).
+type Invoked = {runs: Word[][]; code: string[]; live: string[]};
 export function invoked(command: string, depth = 0): Invoked {
-  const runs: Word[][] = [], code: string[] = [], programs: string[] = [], foreign: string[] = [];
-  if (depth > MAX_DEPTH) return {runs, code: [command], programs, foreign};
+  const runs: Word[][] = [], code: string[] = [], live: string[] = [];
+  if (depth > MAX_DEPTH) return {runs, code: [command], live: [command]};
   const merge = (inner: Invoked) => {
-    runs.push(...inner.runs); code.push(...inner.code); programs.push(...inner.programs); foreign.push(...inner.foreign);
+    runs.push(...inner.runs); code.push(...inner.code); live.push(...inner.live);
   };
   // A quoted heredoc body is text: a backticked command in a note it writes runs nothing (ADR-0454).
   const bodies: string[] = [], expanding: string[] = [], text = withoutBodies(command, bodies, expanding);
@@ -840,7 +857,7 @@ export function invoked(command: string, depth = 0): Invoked {
       const encoded = words[at + 1];
       if (encoded && !encoded.dynamic && /^[A-Za-z0-9+/=]+$/.test(encoded.text))
         merge(invoked(Buffer.from(encoded.text, 'base64').toString('utf16le'), depth + 1));
-      else code.push(words.map(w => w.text).join(' '));
+      else for (const list of [code, live]) list.push(words.map(w => w.text).join(' '));
       continue;
     }
     if (nested !== undefined) { merge(invoked(nested, depth + 1)); continue; }
@@ -848,17 +865,16 @@ export function invoked(command: string, depth = 0): Invoked {
     const fromStdin = readsStdin(words);
     // A program fed through a pipe or a file with no body on the line is unknown: the line is its code.
     const unread = fromStdin && segment.piped && !bodies.length && (SHELLS.test(program) || INTERPRETER.test(program));
-    if (unread) code.push(text);
+    if (unread) { code.push(text); live.push(text); }
     if (SHELLS.test(program) && fromStdin) { for (const body of own) merge(invoked(body, depth + 1)); continue; }
     if (INTERPRETER.test(program)) {
       const inline = words.findIndex((item, index) => index > 0 && CODE_SWITCH.test(item.text));
       const source = inline > 0 ? [words.slice(inline + 1).map(w => w.text).join(' ')] : fromStdin ? own : [];
-      code.push(...source); programs.push(...source);
-      if (!/^py/.test(program)) foreign.push(...source);
+      code.push(...source); live.push(...source.filter(item => !inert(item, /^py/.test(program))));
     }
     runs.push(words);
   }
-  return {runs, code, programs, foreign};
+  return {runs, code, live};
 }
 // ADR-0473: the files a shell line prints whole: a reader (`cat`, `type`, `Get-Content`, `more`, `bat`) whose
 // output is not piped on to another command and that takes no line count (`-n`, `-TotalCount`, `-Head`, `-Tail`).

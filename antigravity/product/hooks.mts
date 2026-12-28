@@ -47,7 +47,7 @@ import {type Bag, type HookEvent, antigravityExit, antigravityUsage, clip, curso
   transcriptUsage} from './hook-event.mts';
 import {automated} from './prompt-words.mts';
 import {type HookState, MAX_FAILURES, MAX_TREES, type Options, chatTitle, readState, stateFile, turn} from './hook-state.mts';
-import {type Word, bindings, dialect, drivePath, expand, invoked, literals, shellReads, shellTargets, within,
+import {type Word, bindings, dialect, drivePath, expand, invoked, shellReads, shellTargets, within,
   withoutBodies} from './shell-lines.mts';
 import {aiTrace, externalAction, forcePush, git, pushPlaces, pushRefusal, realPlace} from './git-rules.mts';
 import {LOCK_INFLIGHT_MS, LOCK_TTL_MS, changedTrees, lockTargets, releaseLock, renewLocks, workTree,
@@ -84,22 +84,6 @@ const VERDICT_WORD = /^gate-verdict$/i;
 const VERDICT_TEXT = /\bgate-verdict\b(?![.\w-])/i;
 // `orkestra` is the product's bin (ADR-0382).
 const CLI_NAME = /^(?:cli\.mts|launcher\.mjs|orkestra(?:\.(?:cmd|ps1|exe|mjs))?)$/i;
-// Interpreter code that starts no process, loads no module at run time and evaluates no text cannot run the
-// CLI: `credential show` or `settings-set` in its string literals is data it writes (`python - <<'EOF'`
-// editing cli.mts was refused twice as a credential read, ADR-0461). Triple-quoted strings are cut first,
-// so a quote inside one cannot end it early.
-// A name built from strings reaches a runner too (`getattr(os, 'sys'+'tem')`, `process.getBuiltinModule(...)`,
-// `(()=>{}).constructor`), so reflection, module tables and any Python import outside SAFE_MODULES count;
-// so does a pipe open (`open(F, "|cmd")`); Python's `open` starts nothing.
-const RUNNER = /\b(?:subprocess|child_process|execa|pty|commands|system|popen|\w*spawn\w*|\w*exec\w*|eval|compile|Function|require|__import__|importlib|runpy|Deno|Bun|shell_exec|passthru|proc_open|pcntl_\w+|qx|Process|Start-Process|Invoke-Expression|iex|Invoke-Command|startfile|getattr|setattr|__builtins__|builtins|globals|locals|vars|__dict__|__class__|__subclasses__|breakpoint|modules|constructor|globalThis|module|Reflect|Kernel|send|public_send|Open3|ctypes)\b|\bglobal\s*[.[]|\bprocess\s*(?:\[|\.\s*(?!(?:argv|env|stdout|stderr|exit|exitCode|cwd|platform)\b)\w)|%x|\bimport\s*\(|\bimport\b[^\n;]*\bfrom\s*\x01|^\s*import\s*\x01|[`$]/m;
-const SAFE_MODULES = /^(?:re|json|sys|pathlib|textwrap|difflib|collections|itertools|functools|datetime|time|math|string|glob|fnmatch|codecs|io|unicodedata|hashlib|base64|typing|dataclasses|enum|statistics|random|copy|pprint|csv)$/;
-const inert = (code: string, python: boolean) => {
-  const text = literals(code.replace(/("""|''')[\s\S]*?\1/g, "''"), false).text;
-  if (RUNNER.test(text) || !python && /\bopen\b/.test(code) && /["']\s*\||\|\s*["']/.test(code)) return false;
-  for (const match of text.matchAll(/(?:^|[;\n])\s*(?:from\s+([\w.]+)\s+import\b|import\s+([\w.]+(?:\s*,\s*[\w.]+)*))/g))
-    if ((match[1] ?? match[2]).split(',').some(name => !SAFE_MODULES.test(name.trim().split('.')[0]))) return false;
-  return true;
-};
 // The CLI itself changes nothing here: `--help` anywhere prints the usage, `settings-set` alone is refused.
 const changesNothing = (words: Word[], at: number) => words.some(item => !item.dynamic && /^(?:--help|-h)$/.test(item.text))
   || at === words.length - 1 && /^settings-(?:set|remove)$/i.test(words[at].text);
@@ -109,7 +93,7 @@ const ownCli = (words: Word[]) => {
   return !!words[cli] && !words[cli].dynamic && CLI_NAME.test(words[cli].text.replace(/^.*[\\/]/, ''));
 };
 function cliCommand(command: string, word: RegExp, text: RegExp, mcp = false) {
-  const {runs, code, programs, foreign} = invoked(command);
+  const {runs, live} = invoked(command);
   return runs.some(words => {
     if (words[0]?.dynamic) return text.test(words.map(w => w.text).join(' '));
     const at = words.findIndex((item, index) => !item.dynamic && (word.test(item.text)
@@ -117,7 +101,7 @@ function cliCommand(command: string, word: RegExp, text: RegExp, mcp = false) {
       || mcp && /^workspace$/i.test(item.text) && /^set$/i.test(words[index + 1]?.text ?? '')));
     if (at > 0 && ownCli(words) && changesNothing(words, at)) return false;
     return at > 0 && words.slice(0, at).some(item => item.dynamic || CLI_NAME.test(item.text.replace(/^.*[\\/]/, '')));
-  }) || code.some(item => text.test(item) && !(programs.includes(item) && inert(item, !foreign.includes(item))));
+  }) || live.some(item => text.test(item));
 }
 // A run of the CLI whose subcommand is a variable may be any command (`orkestra $x`); with `family`, also one
 // whose action after that subcommand is (`orkestra credential $y`). Both passed every gate (ADR-0461).
