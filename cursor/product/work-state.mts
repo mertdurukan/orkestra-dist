@@ -6,6 +6,8 @@
 //   subagent returned for a `Document: <path>` line of its prompt (C2);
 // - the hook at handoff: the open work of the model's handoff state block (ADR-0434);
 // - the model: `orkestra work add result|open TEXT [--where PATH]` and `orkestra work done N`.
+// ADR-0599: open work and results belong to one chat and its successors (`chain`, the first chat's key); only the
+// documents read are shared by the whole work folder. Without a chain (no session id) all stay in the shared file.
 // Decisions stay in the decision ledger; the view shows its live entries, so nothing is kept twice.
 // The handoff document shows the view and names the file; it never rewrites it from the chat.
 import {existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync} from 'node:fs';
@@ -51,8 +53,8 @@ export function workFolder(root: string, path: string): {folder: string; ledger:
 // Worktrees of one repository share one document: the key is the ledger (shared git folder), the folder is shown.
 // The name comes from the ledger too (live 05.12.2026: three worktrees of one repository kept three files of one key);
 // the newest file under an older, folder-named name is taken over.
-export function workFile(root: string, work: {folder: string; ledger: string}) {
-  const dir = join(root, 'state', 'memory', 'work'), tail = '-' + digest(['work', key(work.ledger)]).slice(0, 8) + '.md';
+export function workFile(root: string, work: {folder: string; ledger: string}, chain?: string) {
+  const dir = join(root, 'state', 'memory', 'work'), tail = '-' + digest(['work', key(work.ledger), ...(chain ? [chain] : [])]).slice(0, 8) + '.md';
   const file = join(dir, slug(basename(work.ledger, '.md').replace(/-[0-9a-f]{8}$/, '')) + tail);
   if (existsSync(file)) return file;
   let names: string[] = [];
@@ -86,8 +88,8 @@ function write(file: string, work: Work, ledger: string, at: number) {
   writeFileSync(temp, body, 'utf8');
   renameWithRetry(temp, file);
 }
-function update(root: string, path: string, change: (work: Work) => void, at: number) {
-  const target = workFolder(root, path), file = workFile(root, target);
+function update(root: string, path: string, change: (work: Work) => void, at: number, chain?: string) {
+  const target = workFolder(root, path), file = workFile(root, target, chain);
   const work = readWork(file, target.folder);
   change(work);
   write(file, work, target.ledger, at);
@@ -127,15 +129,15 @@ export function knownSummary(root: string, path: string, note: Pick<DocumentNote
   return line && sameVersion(line, note) ? /· summary: (.*)$/.exec(line)?.[1] ?? null : null;
 }
 // The open work of a handoff state block replaces the section: it is the chat's newest list, next step first.
-export function noteOpenWork(root: string, folder: string, items: string[], at = Date.now()) {
+export function noteOpenWork(root: string, folder: string, items: string[], at = Date.now(), chain?: string) {
   if (!items.length) return null;
   return update(root, folder, work => {
     work.sections['Open work'] = items.map(item => '- ' + day(at) + ' · ' + redact(clip(flat(undated(item)), ENTRY_CHARS)));
-  }, at);
+  }, at, chain);
 }
 
 // The results of a handoff state block join the section; a line already there is not added again.
-export function noteResults(root: string, folder: string, items: string[], at = Date.now()) {
+export function noteResults(root: string, folder: string, items: string[], at = Date.now(), chain?: string) {
   if (!items.length) return null;
   const bare = (line: string) => flat(line.replace(/^- (?:\d{4}-\d{2}-\d{2} · )?/, '')).toLowerCase();
   return update(root, folder, work => {
@@ -144,14 +146,14 @@ export function noteResults(root: string, folder: string, items: string[], at = 
       const text = redact(clip(flat(undated(item)), ENTRY_CHARS));
       if (!seen.has(text.toLowerCase())) { work.sections.Results.push('- ' + day(at) + ' · ' + text); seen.add(text.toLowerCase()); }
     }
-  }, at);
+  }, at, chain);
 }
 // `orkestra work show | add result|open TEXT [--where PATH] | done N [--topic FOLDER]`.
-export function workCommand(root: string, cwd: string, action: string | undefined, args: {kind?: string; text?: string; where?: string; topic?: string}, at = Date.now()) {
+export function workCommand(root: string, cwd: string, action: string | undefined, args: {kind?: string; text?: string; where?: string; topic?: string}, at = Date.now(), chain?: string) {
   const place = args.topic ? resolve(cwd, args.topic) : resolve(cwd);
   if (args.topic && !(existsSync(place) && statSync(place).isDirectory())) throw new Error('no folder ' + place);
   const target = args.topic ? {folder: place, ledger: topicFile(root, place)} : workFolder(root, place);
-  const file = workFile(root, target);
+  const file = workFile(root, target, chain);
   if (action === 'show') return {file, text: existsSync(file) ? readFileSync(file, 'utf8') : null};
   const work = readWork(file, target.folder);
   if (action === 'add') {
@@ -171,10 +173,11 @@ export function workCommand(root: string, cwd: string, action: string | undefine
 }
 
 // The view a handoff shows: the file with its open items numbered and the ledger's live decisions.
-export function workView(root: string, folder: string) {
-  const target = workFolder(root, folder), file = workFile(root, target);
-  if (!existsSync(file)) return null;
+export function workView(root: string, folder: string, chain?: string) {
+  const target = workFolder(root, folder), file = workFile(root, target, chain), shared = workFile(root, target);
+  if (!existsSync(file) && !existsSync(shared)) return null;
   const work = readWork(file, target.folder);
+  if (chain) work.sections['Documents read'] = readWork(shared).sections['Documents read'];
   const ledger = existsSync(target.ledger) ? readFileSync(target.ledger, 'utf8') : '';
   const decisions = ledger.split(/\n(?=## |K-\d+ · )/).slice(1).filter(entry => !/ · geçersiz \(K-\d+\)/.test(entry.split('\n')[0]))
     .slice(-VIEW_DECISIONS).map(entry => '- ' + clip(flat(entry.replace(/^## /, '')), ENTRY_CHARS));

@@ -11,7 +11,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {isMain} from './fsutil.mts';
 import {computerName, deviceSlug} from './ceiling-measure.mts';
-import {liveDocument, sessionKey} from './handoff.mts';
+import {handoffChain, liveDocument, sessionKey} from './handoff.mts';
 import {ownerAuth} from './config-sync.mts';
 import {SECRETS} from './portable.mts';
 import {snapshotCommit} from './session-save.mts';
@@ -64,7 +64,7 @@ export function saveLive(root: string, input: LiveInput, now = Date.now()): Live
   const snapshot = input.push ? pushSnapshot(input.cwd, key, previous) : undefined;
   if (same && input.push && !snapshot) return null;
   const chat = same ? before : {name: input.name || 'sohbet', document: documentPath, at: new Date(now).toISOString(), from_session: key, device: host(),
-    live: true, platform: input.platform, ...(input.from ? {taken: input.from} : {}), transcript_mtime: changed};
+    live: true, platform: input.platform, ...(input.from ? {taken: input.from} : {}), chain: handoffChain(root, input.platform, input.session, input.from), transcript_mtime: changed};
   // Older readers also only see a snapshot when it matches this turn.
   const record = {...chat, snapshot, previous_snapshot: snapshot ? undefined : previous,
     snapshot_status: snapshot ? 'current' : input.push ? 'pending' : 'disabled'};

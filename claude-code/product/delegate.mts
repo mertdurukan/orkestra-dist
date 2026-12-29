@@ -12,6 +12,7 @@ import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {atomicWrite} from './lean.mts';
 import {noteResults, workView} from './work-state.mts';
+import {chatChain} from './hook-state.mts';
 import {findProject, loadProfile} from './policy.mts';
 import {cursorInstall} from './cursor-bin.mts';
 export {cursorInstall};
@@ -362,7 +363,7 @@ export function quotaView(root: string, now = Date.now()) {
 // stays short: Orkestra reads the diff and runs the done check itself (ADR-0477).
 export function brief(root: string, cwd: string, task: string, level: Level, readOnly: boolean, check?: string) {
   let state: string | null = null;
-  try { state = workView(root, cwd); } catch { state = null; }
+  try { state = workView(root, cwd, chatChain(root, process.env.CLAUDE_CODE_SESSION_ID)); } catch { state = null; }
   return [
     'You are a subagent of an orchestrating agent. Workspace: ' + cwd + '. Level: ' + level + '.',
     '## Task', task,
@@ -652,7 +653,7 @@ async function finish(root: string, workspace: string, workdir: string, iso: Iso
   // The work state keeps a line of what the run did, so a handoff carries it.
   try {
     noteResults(root, workspace, ['delegate ' + LABEL[provider] + ' (' + model + ', ' + seconds + ' s, ' + status + '): ' + options.task.split('\n')[0].slice(0, 120)
-      + (files.length ? '; ' + diff.files.slice(0, 5).map(f => f.path).join(', ') + (files.length > 5 ? ' +' + (files.length - 5) : '') : '')], now());
+      + (files.length ? '; ' + diff.files.slice(0, 5).map(f => f.path).join(', ') + (files.length > 5 ? ' +' + (files.length - 5) : '') : '')], now(), chatChain(root, process.env.CLAUDE_CODE_SESSION_ID));
   } catch { /* the work state is a convenience; the result still goes back */ }
   const out = {
     status, verified, provider, model, level, seconds, ...(result.thread ? {thread: provider + ':' + result.thread} : {}),

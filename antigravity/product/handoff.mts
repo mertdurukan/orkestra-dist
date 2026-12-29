@@ -460,22 +460,22 @@ function carry(previous: string, state: string) {
 // the last answers and git only. finished: the task this chat completed, named for reference.
 // ADR-0473: the work state documents a handoff shows. The block's open work is the chat's newest list.
 export const WORK_HEADING = '## Work state (kept in a file while the work ran; it replaces re-reading what it lists)';
-function workViews(root: string, folders: string[], block: string | null | undefined) {
+function workViews(root: string, folders: string[], block: string | null | undefined, chain?: string) {
   const open = block ? items(block, /^Open work/).map(line => line.replace(/^- /, '')) : [];
   const files = new Map<string, string>();
   for (const folder of folders) {
     try {
-      const target = workFolder(root, folder), file = workFile(root, target);
+      const target = workFolder(root, folder), file = workFile(root, target, chain);
       if (!files.has(file)) files.set(file, target.folder);
     } catch (error) { console.error('orkestra work state: ' + (error instanceof Error ? error.message : String(error))); }
   }
   const results = block ? items(block, /^Results/).map(line => line.replace(/^- /, '')) : [];
   const first = [...files.values()][0];
   try {
-    if (first && open.length) noteOpenWork(root, first, open);
-    if (first && results.length) noteResults(root, first, results);
+    if (first && open.length) noteOpenWork(root, first, open, undefined, chain);
+    if (first && results.length) noteResults(root, first, results, undefined, chain);
   } catch (error) { console.error('orkestra work state: ' + (error instanceof Error ? error.message : String(error))); }
-  return [...files.values()].map(folder => workView(root, folder)).filter((view): view is string => !!view);
+  return [...files.values()].map(folder => workView(root, folder, chain)).filter((view): view is string => !!view);
 }
 // `tree`: the chat's own folder (a worktree of the project, or the project itself); git is read there.
 export function handoffDocument(input: {task: Bag | null; archive: string; transcript?: string; workspace: string; tree?: string;
@@ -605,7 +605,7 @@ export function liveDocument(input: {root: string; platform: string; session: st
   const previous = previousHandoff(input.root, [handoffDirectory(input.root, input.platform, null)], input.transcript, input.from);
   return handoffDocument({task: null, archive: '-', transcript: input.transcript, workspace: input.workspace, tree: input.tree,
     previous: previous.state, earlier: previous.requests, agents: previous.agents, lost: lostPart(input.root, input.session, input.transcript),
-    work: workViews(input.root, [input.tree], null)});
+    work: workViews(input.root, [input.tree], null, handoffChain(input.root, input.platform, input.session, input.from))});
 }
 
 // ADR-0591: a transcript deleted under a running chat starts again in the middle: its first message names a parent
@@ -642,7 +642,9 @@ export type HandoffRecord = {task: string; from_session: string; name: string; a
   // ADR-0505: the machine that wrote it; only that one rewrites it (the record travels through the sync repository).
   device?: string;
   // ADR-0515: prompts the handed-off chat refused before the successor started; its first prompt hook adds them.
-  late?: string[]};
+  late?: string[];
+  // ADR-0599: the first chat of this chain of handoffs (its session key); its work state file is named by it.
+  chain?: string};
 // Records live in the project store (`state/<platform>/<project>/handoffs`); a chat outside every
 // device.yaml project has no store, so its records go to `state/handoffs/<platform>` (revision 3).
 // A record is looked up in both; `directory` is where it was found.
@@ -656,6 +658,12 @@ export function readRecord(directories: string[], key: string): FoundRecord | nu
     try { if (existsSync(path)) return {...JSON.parse(readFileSync(path, 'utf8')), directory}; } catch { /* next directory */ }
   }
   return null;
+}
+// ADR-0599: the chain a chat's work state belongs to. Only Claude Code gives its shell the session id, so only there can
+// `orkestra work` reach the chain's file; the other platforms keep the shared one.
+export function handoffChain(root: string, platform: string, session: string, from?: string, directories: string[] = [handoffDirectory(root, platform, null)]) {
+  if (platform !== 'claude-code') return undefined;
+  return from ? (readRecord(directories, from) ?? findRecord(root, from, directories))?.chain ?? from : sessionKey(session);
 }
 export function writeRecord(record: FoundRecord, key: string) {
   const {directory, ...rest} = record;
@@ -762,13 +770,14 @@ export function performHandoff(input: {store: Store | null; taskId: string | nul
   const unseen = input.unseen?.trim() ? redact(clip(input.unseen.trim(), UNSEEN_CHARS)) : undefined;
   // ADR-0473: the open work of the block the chat wrote goes into the work state document first; the
   // document then shows that file as it stands, never a version rewritten from the chat.
-  const work = workViews(input.root, [tree, ...(input.works ?? [])], input.state);
+  const chain = handoffChain(input.root, input.platform, session, input.from, [directory, handoffDirectory(input.root, input.platform, null)]);
+  const work = workViews(input.root, [tree, ...(input.works ?? [])], input.state, chain);
   writeFileSync(documentPath, handoffDocument({task, archive: archive.path, transcript: input.transcript,
     workspace: input.workspace, tree, prompt: input.pending, finished: input.finished, commit, state: input.state,
     previous: previous.state, earlier: previous.requests, agents: previous.agents, lost: lostPart(input.root, session, input.transcript), unseen, work}));
   const record: HandoffRecord = {task: task?.id ?? '', from_session: key, name, archive: archive.path,
     document: documentPath, prompt: '', old_session: 'archived', launch: input.headless ? 'started' : 'manual',
-    reason: decision.reason, context: decision.context, at: new Date().toISOString(), device: hostname(), ...(commit ? {commit} : {}), ...(unseen ? {unseen} : {})};
+    reason: decision.reason, context: decision.context, at: new Date().toISOString(), device: hostname(), ...(chain ? {chain} : {}), ...(commit ? {commit} : {}), ...(unseen ? {unseen} : {})};
   // ADR-0515: the record travels through the sync repository (ADR-0505), so its prompt is masked like the document;
   // only the process started here gets the prompt as written.
   const launchText = successorPrompt(record, key, input.pending);

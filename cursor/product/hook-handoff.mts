@@ -349,6 +349,7 @@ export function promptHandoff(platform: string, root: string, env: Bag, event: H
           if (!['closed','cancelled'].includes(owned.status)) { owned.session = event.session; store.save(owned); }
         } catch { /* a record from another machine: its task is not in this store */ }
         state.successorOf = key;
+        state.chain = record.chain ?? key;
         state.successorDocument = document.path;
         const others = waiting.slice(1).map(other => `- Devir anahtarı: ${other.key} · ${other.name} · ${other.at.slice(0, 16).replace('T', ' ')}`);
         // ADR-0440: the answer the clear removed reaches the user through the successor's first reply;

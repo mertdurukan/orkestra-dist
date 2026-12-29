@@ -12,6 +12,7 @@ import { credentialCommand } from './credentials.mts';
 import { leanCommand } from './lean.mts';
 import { connectorsCommand } from './connectors.mts';
 import { workCommand } from './work-state.mts';
+import { chatChain } from './hook-state.mts';
 import { delegateCommand } from './delegate.mts';
 import { decisionCommand } from './memory.mts';
 import { claudeDirOf, setup, syncAll, syncInBackground } from './portable.mts';
@@ -225,7 +226,7 @@ async function command(argv: string[], root: string) {
   if (command === 'work') {
     // Work state document (ADR-0473): the work's open items and results, kept in one file.
     return workCommand(root, process.cwd(), subject, {kind: subject === 'add' ? stage : undefined,
-      text: subject === 'done' ? stage : extra[0] ?? undefined, where: values.where, topic: values.topic});
+      text: subject === 'done' ? stage : extra[0] ?? undefined, where: values.where, topic: values.topic}, undefined, chatChain(root, process.env.CLAUDE_CODE_SESSION_ID));
   }
   if (command === 'tools') {
     // Blocked tools (ADR-0481): tool groups left out of every session's prompt, by the user settings' deny list.

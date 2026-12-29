@@ -1,7 +1,7 @@
 // The state a chat keeps between hook calls, and the options an entry point passes to `handle`.
 import {join} from 'node:path';
 import {approvalWord, digest, readText, type Store} from './state.mts';
-import {type Decision, type Launch} from './handoff.mts';
+import {type Decision, type Launch, sessionKey} from './handoff.mts';
 import {type Open} from './successor.mts';
 import {type LiveInput} from './live.mts';
 import {type Bag, type HookEvent, transcriptTitle} from './hook-event.mts';
@@ -25,7 +25,7 @@ export type HookState = {question: boolean; approved: boolean; settings: boolean
   // Handoff (ADR-0367): platform entry point, last measured context, its window, time and cache
   // lifetime; the record key when this chat was handed off; the record this chat succeeded.
   entry?: string; context?: number; window?: number; lastAt?: number; ttl?: number; handoff?: string;
-  successorOf?: string; successorDocument?: string; baseRecorded?: boolean; answering?: string;
+  successorOf?: string; chain?: string; successorDocument?: string; baseRecorded?: boolean; answering?: string;
   // ADR-0471: a successor's context when its first turn ended.
   settled?: number;
   // ADR-0478: how much reading the work back in took: the context before the successor's first write, its
@@ -83,6 +83,9 @@ export function readState(file: string): HookState {
   try { return {...fresh(), ...JSON.parse(readText(file))}; }
   catch { return fresh(); }
 }
+// ADR-0599: the chain of the Claude Code chat a shell command runs in (`CLAUDE_CODE_SESSION_ID`); none outside a chat.
+export const chatChain = (root: string, session: string | undefined) => session
+  ? readState(join(root, 'state', 'hooks', digest(['claude-code', session]).slice(0, 24) + '.json')).chain ?? sessionKey(session) : undefined;
 // A new user turn: recompute what the user's words allow in this turn. An automated message keeps the
 // last user prompt (the turn-end commit message, the scope quote: ADR-0466).
 export function turn(state: HookState, prompt: string, now: number) {
