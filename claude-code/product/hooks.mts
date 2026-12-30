@@ -52,7 +52,7 @@ import {type Word, bindings, dialect, drivePath, expand, invoked, shellReads, sh
   withoutBodies} from './shell-lines.mts';
 import {aiTrace, externalAction, forcePush, git, pushPlaces, pushRefusal, realPlace} from './git-rules.mts';
 import {LOCK_INFLIGHT_MS, LOCK_TTL_MS, changedTrees, lockTargets, releaseLock, renewLocks, workTree,
-  writeLock} from './write-locks.mts';
+  lockedBy, writeLock} from './write-locks.mts';
 import {inScope, scopeViolation, scratch, shellCode} from './write-scope.mts';
 import {GRACE, MANUAL, RESUME, headless, lastContext, notePoint, promptHandoff, pushAllowedFor, recordDirectories, savePushFor,
   rereadOf, stopHandoff, successorCall, windUp, worked} from './hook-handoff.mts';
@@ -827,7 +827,8 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
     if (released.length) state.watched = [...new Set([...(state.watched ?? []), ...released])].slice(-50);
     state.locked = undefined;
     const cwdTree = event.cwd ? workTree(event.cwd) : null;
-    const trees = [...(state.watched ?? []), ...(cwdTree ? [cwdTree] : [])];
+    // ADR-0603: a tree another session is writing right now is not taken with that session's half-done work; its own end saves it.
+    const trees = [...(state.watched ?? []), ...(cwdTree ? [cwdTree] : [])].filter(tree => !lockedBy(root, tree, holder, now));
     const label = chatTitle(event, state) ?? (PLATFORMS[platform] ?? platform) + ' ' + event.session.slice(0, 8);
     const saved = saveTrees(root, trees, {label, session: event.session, push: savePushFor(root, env)});
     // ADR-0528: a Claude Desktop chat that ends (archive) delivers its session branch to the default branch; /clear keeps the chat.

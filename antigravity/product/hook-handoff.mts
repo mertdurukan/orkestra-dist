@@ -106,7 +106,7 @@ export const savePushFor = (root: string, env: Bag = process.env) => (tree: stri
 // The successor opener (ADR-0374) with what the platform tells about the surface.
 const opener = (root: string, options: Options, state: HookState, env: Bag, cwd?: string) =>
   ({open: options.open, entry: state.entry, model: state.answering ?? state.model, env, cwd, works: state.works,
-    watched: state.watched, push: savePushFor(root, env)});
+    watched: state.watched, push: savePushFor(root, env), later: true});
 // Turn end (and compaction): decide with the measured context.
 // Cache write price of the answering model in cache-read tokens; an unpriced model is noted for doctor.
 function priced(root: string, platform: string, state: HookState) {

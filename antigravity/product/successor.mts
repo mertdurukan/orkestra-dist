@@ -27,14 +27,21 @@ export type CommitResult = {state: 'none' | 'clean' | 'committed' | 'failed'; he
 // ADR-0515: `git add -A` took every untracked file, a `.env` or a private key too, into a commit that may be pushed.
 // A new file whose name marks it as a secret is taken back out of the index; it stays in the folder, uncommitted.
 // Only the name decides: a content scan would also hold back test files with fake keys, and their work would be lost.
+// ADR-0603: git names the files from the repository's root, so the removal does too: from a subfolder it found no file and
+// the secret was committed. A scan or removal that fails throws, and the caller commits nothing.
 export const SECRET_FILE = /(?:^|\/)(?:\.env(?:\.(?!example$|sample$|template$|dist$)[^/]+)?|[^/]*\.(?:pem|key|p12|pfx|jks|keystore)|id_(?:rsa|dsa|ecdsa|ed25519)|(?:credentials|secrets?)\.(?:json|env|ya?ml))$/i;
 export function unstageSecrets(workspace: string, env?: Bag): string[] {
   const options = {cwd: workspace, encoding: 'utf8' as const, windowsHide: true, timeout: 30000, ...(env ? {env} : {})};
   const added = spawnSync('git', ['diff', '--cached', '--name-only', '--diff-filter=A', '-z'], options);
-  const secret = added.status === 0 ? added.stdout.split('\0').filter(name => name && SECRET_FILE.test(name)) : [];
-  if (secret.length && spawnSync('git', ['rm', '--cached', '-q', '--', ...secret], options).status !== 0) return [];
+  if (added.status !== 0) throw new Error('secret scan failed: ' + (added.stderr || added.error?.message || 'git diff').trim().slice(0, 200));
+  const secret = added.stdout.split('\0').filter(name => name && SECRET_FILE.test(name));
+  if (!secret.length) return secret;
+  const removed = spawnSync('git', ['rm', '--cached', '-q', '--', ...secret.map(name => ':(top,literal)' + name)], options);
+  if (removed.status !== 0) throw new Error('secret file stays staged: ' + (removed.stderr || removed.error?.message || 'git rm').trim().slice(0, 200));
   return secret;
 }
+// `git add -A` marks a conflict as resolved with its markers in the file (ADR-0603).
+export const unmerged = (workspace: string) => !!git(workspace, ['ls-files', '--unmerged']).stdout?.trim();
 export function commitWorkspace(workspace: string, label: string): CommitResult {
   const inside = git(workspace, ['rev-parse', '--is-inside-work-tree']);
   if (inside.status !== 0 || inside.stdout.trim() !== 'true') return {state: 'none'};
@@ -43,9 +50,11 @@ export function commitWorkspace(workspace: string, label: string): CommitResult 
   const status = git(workspace, ['status', '--porcelain']);
   if (status.status !== 0) return {state: 'failed', error: (status.stderr || 'git status').trim().slice(0, 300)};
   if (!status.stdout.trim()) return {state: 'clean', head: headOf(), branch: branchOf()};
+  if (unmerged(workspace)) return {state: 'failed', branch: branchOf(), error: 'unresolved merge conflict'};
   const add = git(workspace, ['add', '-A']);
   if (add.status !== 0) return {state: 'failed', branch: branchOf(), error: (add.stderr || 'git add').trim().slice(0, 300)};
-  const skipped = unstageSecrets(workspace);
+  let skipped: string[];
+  try { skipped = unstageSecrets(workspace); } catch (error) { return {state: 'failed', branch: branchOf(), error: (error as Error).message}; }
   if (git(workspace, ['diff', '--cached', '--quiet']).status === 0) return {state: 'clean', head: headOf(), branch: branchOf(), ...(skipped.length ? {skipped} : {})};
   const commit = git(workspace, ['commit', '-m', `Devir öncesi otomatik commit (${neutral(label)})`,
     '-m', 'Bağlam devrinde commit edilmemiş değişiklikler yeni sohbete taşınsın diye orkestra tarafından yazıldı (ADR-0374).']);

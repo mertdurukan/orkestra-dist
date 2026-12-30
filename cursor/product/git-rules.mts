@@ -12,7 +12,7 @@ import {type Word, invoked, placePath, powershellArgs, segments, substitutions,
 // A force push rewrites remote history. Only a push the line runs counts, as in `externalAction`:
 // a commit message or a grep pattern that mentions one is data (27.11.2026). Inline code and a
 // dynamic program name cannot be split into words, so their text is read whole (the safe side).
-const FORCE_TEXT = /\bgit\b.*\bpush\b.*(?:\s--force(?:-with-lease)?\b|\s-[a-z]*f[a-z]*\b|\s\+\S)/i;
+const FORCE_TEXT = /\bgit\b.*(?<![\w.\/-])push\b(?!-).*(?:\s--force(?:-with-lease)?\b|\s-[a-z]*f[a-z]*\b|\s\+\S)/i;
 const FORCE_WORD = /^(?:--force(?:-with-lease(?:=.*)?|-if-includes)?|-[a-zA-Z]*f[a-zA-Z]*|\+.+)$/;
 export function forcePush(command: string | undefined) {
   if (!command) return false;
@@ -44,7 +44,7 @@ export function externalAction(event: HookEvent): {service: string; action: stri
     const {runs, live} = invoked(command);
     const named = (pattern: RegExp) => runs.some(words => words[0]?.dynamic && pattern.test(words.map(w => w.text).join(' ')))
       || live.some(text => pattern.test(text));
-    if (runs.some(words => gitSubcommand(words) === 'push' || ghRefWrite(words)) || named(/\bgit\b.*\bpush\b/i)) return {service:'github', action:'push'};
+    if (runs.some(words => gitSubcommand(words) === 'push' || ghRefWrite(words)) || named(/\bgit\b.*(?<![\w.\/-])push\b(?!-)/i)) return {service:'github', action:'push'};
     const listed = runs.map(ghPr).find(Boolean) ?? /\bgh\b.*\bpr\s+(create|edit|comment|close|merge)\b/i.exec(live.join('\n'))?.[1]?.toLowerCase();
     if (listed) return {service:'github', action:'pr_' + listed};
     // `psql` in text the line only writes or searches is data (ADR-0595).
@@ -114,13 +114,13 @@ const PUSH_DELETE = /^(?:--delete|-[a-zA-Z]*d[a-zA-Z]*)$/;
 const BRANCH = /^[a-zA-Z0-9][a-zA-Z0-9._/-]*$/;
 export function pushBranches(command: string, cwd: string, deleted = new Set<string>()): string[] | null {
   const {runs, live} = invoked(command);
-  if (live.some(text => /\bgit\b.*\bpush\b/i.test(text))) return null;
+  if (live.some(text => /\bgit\b.*(?<![\w.\/-])push\b(?!-)/i.test(text))) return null;
   // The current branch is the one of the folder the push runs in (after the line's own `cd`).
   const places = pushPlaces(command, cwd);
   let nth = 0;
   const found: string[] = [];
   for (const words of runs) {
-    if (words[0]?.dynamic && /\bgit\b.*\bpush\b/i.test(words.map(w => w.text).join(' '))) return null;
+    if (words[0]?.dynamic && /\bgit\b.*(?<![\w.\/-])push\b(?!-)/i.test(words.map(w => w.text).join(' '))) return null;
     const api = ghRefWrite(words);
     if (api === 'unknown' || api && (!BRANCH.test(api.branch) || api.branch.includes('..'))) return null;
     if (api) { found.push(api.branch); if (api.deleting) deleted.add(api.branch); continue; }

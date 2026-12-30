@@ -17,7 +17,7 @@ import {findProject, loadProfile} from './policy.mts';
 import {cursorInstall} from './cursor-bin.mts';
 export {cursorInstall};
 import {subagentAllowed} from './model-guard.mts';
-import {apply, childEnv, cleanup, collect, gate, isolate, keep, runCheck, type Check, type Isolation} from './delegate-isolate.mts';
+import {apply, childEnv, cleanup, collect, gate, isolate, keep, reset, runCheck, type Check, type Isolation} from './delegate-isolate.mts';
 
 export const PROVIDERS = ['gpt', 'gemini', 'cursor', 'claude'] as const;
 export type Provider = typeof PROVIDERS[number];
@@ -580,11 +580,12 @@ export async function runDelegate(root: string, cwd: string, options: RunOptions
           log(root, {event: 'paused', provider, until}, now());
           tried.push({provider, reason: 'quota, paused until ' + until});
         } else tried.push({provider, reason: result.error.split('\n').find(Boolean)?.slice(0, 300) ?? 'failed'});
+        if (iso) reset(iso);
         continue;
       }
       changeState(root, s => { (s.threads[workspace] ??= {})[provider] = {id: result.thread ?? '', at: new Date(now()).toISOString()}; });
       if (!options.attempt) refreshInBackground(root, [provider]);
-      return await finish(root, workspace, workdir, iso, id, provider, model, level, result, call, options, tried, now, elapsed);
+      return await finish(root, workspace, workdir, iso, id, provider, model, level, result, call, {...options, allowed}, tried, now, elapsed);
     }
   } finally {
     if (iso) cleanup(iso);
@@ -609,7 +610,7 @@ async function finish(root: string, workspace: string, workdir: string, iso: Iso
     check = await runCheck(options.check, workdir);
     if (!check.ok && result.thread) {
       const again = await call(provider, level, 'The orchestrator ran `' + options.check + '` and it failed:\n' + check.tail
-        + '\nFix the cause in the workspace, then end with at most 5 short lines as before.', workdir, false, result.thread, options.timeout ?? LEVEL_TIMEOUT_MS[level], root);
+        + '\nFix the cause in the workspace, then end with at most 5 short lines as before.', workdir, false, result.thread, options.timeout ?? LEVEL_TIMEOUT_MS[level], root, options.allowed);
       log(root, {event: 'repair', id, provider, ok: again.ok, seconds: again.seconds, usage: again.usage}, now());
       if (again.ok) { result = {...again, thread: again.thread ?? result.thread}; repaired = true; check = await runCheck(options.check, workdir); }
     }
@@ -621,12 +622,12 @@ async function finish(root: string, workspace: string, workdir: string, iso: Iso
   const wantReview = options.review ?? LEVELS.indexOf(level) >= LEVELS.indexOf('complex');
   if (wantReview && diff.patch && !violations.length && (!check || check.ok)) {
     const state = readState(root);
-    const other = choose(state).find(p => p !== provider);
+    const other = choose(state).find(p => p !== provider && pickTier(state, level, p, options.allowed));
     if (!other) review = {skipped: 'no second provider'};
     else {
       const ask = 'Review this change, made for the task below. Reply `OK` if you find no defect; else list at most 5 defects, one line each: `file:line: problem`. No praise, no style remarks.\n## Task\n'
         + options.task + '\n## Diff\n' + clip(diff.patch, REVIEW_DIFF_CHARS);
-      const read = await call(other, level, ask, workdir, true, null, options.timeout ?? LEVEL_TIMEOUT_MS[level], root);
+      const read = await call(other, level, ask, workdir, true, null, options.timeout ?? LEVEL_TIMEOUT_MS[level], root, options.allowed);
       log(root, {event: 'review', id, provider: other, ok: read.ok, seconds: read.seconds, usage: read.usage}, now());
       const findings = read.answer.split('\n').map(line => line.trim()).filter(line => line && !/^`?OK`?\.?$/i.test(line)).slice(0, 5).map(line => line.slice(0, 240));
       review = read.ok && read.answer.trim() ? {by: LABEL[other], findings} : {skipped: LABEL[other] + ' failed'};

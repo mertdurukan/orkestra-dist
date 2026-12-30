@@ -35,8 +35,8 @@ const liveBase = (root: string) => join(root, 'state', 'live');
 const ownDirectory = (root: string) => join(liveBase(root), deviceName());
 
 type Run = {ok: boolean; out: string; err: string};
-function git(cwd: string, args: string[], env: Record<string, string> = {}): Run {
-  const result = spawnSync('git', args, {cwd, encoding: 'utf8', windowsHide: true, timeout: 120_000, env: {...process.env, GIT_TERMINAL_PROMPT: '0', ...env}});
+function git(cwd: string, args: string[], env: Record<string, string> = {}, timeout = 120_000): Run {
+  const result = spawnSync('git', args, {cwd, encoding: 'utf8', windowsHide: true, timeout, env: {...process.env, GIT_TERMINAL_PROMPT: '0', ...env}});
   return {ok: result.status === 0, out: (result.stdout ?? '').trim(), err: (result.stderr ?? result.error?.message ?? '').trim().slice(0, 300)};
 }
 const readJson = (path: string) => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return null; } };
@@ -143,7 +143,8 @@ export function pushLive(root: string): 'off' | 'same' | 'pushed' {
 export function fetchLive(root: string): string[] {
   const repo = repoOf(root);
   if (!existsSync(join(repo, '.git'))) return [];
-  const fetched = git(repo, ['fetch', '-q', '--prune', 'origin', `+${REF}*:${REF}*`], authOf(repo));
+  // The shared hook server waits here with every session behind it (ADR-0603): a slow network counts as offline.
+  const fetched = git(repo, ['fetch', '-q', '--prune', 'origin', `+${REF}*:${REF}*`], authOf(repo), 10_000);
   if (!fetched.ok) throw new Error('git fetch: ' + fetched.err);
   const refs = git(repo, ['for-each-ref', '--format=%(refname)', REF]).out.split('\n').filter(Boolean);
   const own = deviceName(), devices = refs.map(ref => ref.slice(REF.length)).filter(device => device !== own && !device.includes('/'));

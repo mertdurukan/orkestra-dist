@@ -98,7 +98,7 @@ export function detachedLaunch(argv: string[]) {
   const child = spawn(command, argv.slice(1), {detached: true, stdio: 'ignore', windowsHide: true});
   child.on('error', () => {});
   child.unref();
-  return true;
+  return child.pid !== undefined;   // no pid: the program is missing or cannot be run
 }
 
 // The successor's first call, measured on every successor, with or without a task (ADR-0420): its context
@@ -738,6 +738,8 @@ export function performHandoff(input: {store: Store | null; taskId: string | nul
   works?: string[];
   // ADR-0487: other work trees this session wrote to, and the per-tree GitHub push policy check.
   watched?: string[]; push?: (tree: string, branch: string) => boolean;
+  // ADR-0603: the pushes run in a process of their own.
+  later?: boolean;
   // ADR-0505: the handoff this chat took over.
   from?: string}) {
   const {store, taskId, session, decision} = input;
@@ -755,7 +757,7 @@ export function performHandoff(input: {store: Store | null; taskId: string | nul
   if (!input.headless && input.commit !== false) {
     if (commit && (commit.state === 'committed' || commit.state === 'clean') && commit.branch && input.push) {
       pushCommittedTree(input.root, tree, commit.branch, commit.state,
-        {label: name, session, push: branch => input.push!(tree, branch)});
+        {label: name, session, later: input.later, push: branch => input.push!(tree, branch)});
     }
     const norm = (path: string) => process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path);
     let ownTree = norm(tree);
@@ -764,7 +766,7 @@ export function performHandoff(input: {store: Store | null; taskId: string | nul
       if (dirname(dir) === dir) break;
     }
     const others = (input.watched ?? []).filter(other => norm(other) !== ownTree && norm(other) !== norm(tree));
-    if (others.length) saveTrees(input.root, others, {label: name, session, push: input.push});
+    if (others.length) saveTrees(input.root, others, {label: name, session, later: input.later, push: input.push});
   }
   const previous = previousHandoff(input.root, [directory, handoffDirectory(input.root, input.platform, null)], input.transcript, input.from);
   const unseen = input.unseen?.trim() ? redact(clip(input.unseen.trim(), UNSEEN_CHARS)) : undefined;

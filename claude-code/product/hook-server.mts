@@ -95,6 +95,27 @@ function reply(res: ServerResponse, status: number, body: string) {
   res.end(body);
 }
 
+// ADR-0603: the save at a session's end commits, pushes and rebases for up to minutes (a repository's own pre-push hook
+// included). In this process every other session's tool call waited for it and was blocked at its 30 s limit
+// (30.12.2026 14:17 UTC); the command hook does the same work in a process of its own, which outlives this server.
+function endSession(root: string, input: Buffer) {
+  return new Promise<void>(done => {
+    const failed = (error: unknown) => { logLine(root, 'session end failed: ' + (error instanceof Error ? error.message : String(error))); done(); };
+    let log: number | undefined;
+    try {
+      mkdirSync(join(root, 'state'), {recursive: true});
+      log = openSync(join(root, 'state', 'hook-server.log'), 'a');
+      const child = spawn(process.execPath, [join(HERE, 'hooks.mts'), 'claude-code', 'SessionEnd'],
+        {detached: true, windowsHide: true, cwd: tmpdir(), stdio: ['pipe', 'ignore', log], env: {...process.env, ORKESTRA_HOME: root}});
+      child.on('error', failed);
+      child.on('exit', code => { if (code) logLine(root, `session end exit code=${code}`); done(); });
+      child.stdin.on('error', failed);
+      child.stdin.end(input);
+    } catch (error) { failed(error); }
+    finally { if (log !== undefined) closeSync(log); }
+  });
+}
+
 export type Served = {port: number; version: string; close: () => Promise<void>};
 // `replace` (the supervised worker): when the port is held by a server this build replaces, ask it
 // to release the port and bind as soon as it lets go; the code is already loaded, so the gap is one retry.
@@ -129,6 +150,7 @@ export async function serve(options: {root?: string; port?: number; idleMs?: num
     });
     req.on('end', () => {
       if (res.writableEnded) return;
+      if (event === 'SessionEnd') return void endSession(root, Buffer.concat(chunks)).then(() => reply(res, 200, '{}'));
       let body: string;
       try {
         const raw = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');

@@ -178,8 +178,11 @@ export async function check(options: CheckOptions = {}): Promise<Status> {
     if (Array.isArray(bad) && bad.includes(stamp)) return finish({result: 'bad', stamp, published});
     const current = readJson(join(runtime, 'current.json'));
     const bundled = options.root ? String(readJson(join(options.root, 'orkestra-platform.json'))?.published ?? '') : '';
-    const sync = async () => options.root ? syncPackage(fetcher, source, manifest, options.root) : 0;
-    if (current?.stamp === stamp || String(current?.published ?? '') >= published || bundled > published)
+    // A package built later than the release keeps its files; its product is newer than what would be written.
+    const sync = async () => options.root && bundled <= published ? syncPackage(fetcher, source, manifest, options.root) : 0;
+    // ADR-0603: a version whose folder is gone is not current; it is downloaded again.
+    const present = !!current && existsSync(join(runtime, 'versions', String(current.stamp), 'hooks.mts'));
+    if (present && (current.stamp === stamp || String(current.published ?? '') >= published) || bundled > published)
       return finish({result: 'current', stamp: current?.stamp ?? stamp, published: current?.published ?? published, synced: await sync()});
     const dir = join(runtime, 'versions', stamp);
     if (!existsSync(join(dir, 'hooks.mts'))) {
@@ -199,7 +202,7 @@ export async function check(options: CheckOptions = {}): Promise<Status> {
       writeJsonAtomic(join(runtime, 'bad.json'), [...(Array.isArray(bad) ? bad : []), stamp]);
       throw new Error(`release ${stamp} does not load: ${failed}`);
     }
-    const previous = current && STAMP.test(String(current.stamp)) ? {stamp: current.stamp, published: current.published, commit: current.commit} : null;
+    const previous = present && STAMP.test(String(current.stamp)) ? {stamp: current.stamp, published: current.published, commit: current.commit} : null;
     writeJsonAtomic(join(runtime, 'current.json'), {stamp, published, commit: manifest.commit, activated: now().toISOString(), previous});
     prune(runtime, [stamp, previous?.stamp].filter(Boolean) as string[]);
     return finish({result: 'updated', stamp, published, synced: await sync()});

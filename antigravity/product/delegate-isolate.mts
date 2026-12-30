@@ -4,7 +4,7 @@
 // applied to the workspace. The worktree starts from the workspace as it is: HEAD, its uncommitted changes and
 // its untracked files that git does not ignore (an ignored `.env` never enters it).
 import {spawn, spawnSync} from 'node:child_process';
-import {copyFileSync, existsSync, lstatSync, mkdirSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
+import {cpSync, existsSync, lstatSync, mkdirSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {dirname, join, resolve} from 'node:path';
 
 const git = (cwd: string, args: string[], input?: string) =>
@@ -35,7 +35,9 @@ export function isolate(workspace: string, dir: string): Isolation | null {
     for (const path of untracked) {
       const target = join(dir, path);
       mkdirSync(dirname(target), {recursive: true});
-      try { copyFileSync(join(repo, path), target); } catch { /* a file gone meanwhile */ }
+      // A link stays a link: followed, it would bring an ignored file's content (a `.env`) into the agent's tree.
+      try { cpSync(join(repo, path), target, {verbatimSymlinks: true}); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; /* a file gone meanwhile */ }
     }
     for (const name of LINKED) {
       const source = join(repo, name), link = join(dir, name);
@@ -52,6 +54,12 @@ export function isolate(workspace: string, dir: string): Isolation | null {
 function snapshotTree(dir: string) {
   ok(git(dir, ['add', '-A']), 'git add');
   return ok(git(dir, ['write-tree']), 'git write-tree').trim();
+}
+
+// The next provider starts from the files the run was given, not from a failed provider's half-done edits.
+export function reset(iso: Isolation) {
+  ok(git(iso.dir, ['read-tree', '--reset', '-u', iso.base]), 'git read-tree');
+  ok(git(iso.dir, ['clean', '-fdq']), 'git clean');
 }
 
 export type FileChange = {path: string; added: number | null; removed: number | null};
@@ -106,7 +114,7 @@ export function gate(patch: string, files: FileChange[], options: {paths?: strin
 
 // ---- the environment of what the run executes ----
 
-const SECRET_NAME = /TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|SESSION_?KEY|AUTH/i;
+const SECRET_NAME = /TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|PRIVATE_?KEY|SIGNING_?KEY|ACCESS_?KEY|SESSION_?KEY|AUTH/i;
 // Each CLI keeps its own sign-in variables; every other secret-named variable stays with the user.
 const OWN: Record<string, RegExp> = {gpt: /^(?:CODEX_|OPENAI_)/i, gemini: /^(?:GEMINI_|GOOGLE_|ANTIGRAVITY_|AGY_)/i, cursor: /^(?:CURSOR_|GROK_BUILD_)/i, claude: /^(?:ANTHROPIC_|CLAUDE_)/i, check: /^$/};
 export function childEnv(who: 'gpt' | 'gemini' | 'cursor' | 'claude' | 'check', env: NodeJS.ProcessEnv = process.env) {

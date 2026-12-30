@@ -87,7 +87,9 @@ export async function deliver(root: string, cwd: string, options: {gh?: Gh; paus
     const sha = git(['rev-parse', 'HEAD'], tree).out, work = git(['log', '--format=%h %s', `${remote}..${sha}`], tree).out;
     if (!work) return {ok: true, report: `Nothing to deliver on ${branch}.`};
     writeFileSync(stamp, '');
-    const held = options.daily && archive.hold?.length ? git(['diff', '--name-only', remote, sha, '--', ...archive.hold], tree).out : '';
+    const compared = options.daily && archive.hold?.length ? git(['diff', '--name-only', remote, sha, '--', ...archive.hold], tree) : null;
+    if (compared && !compared.ok) return fail('archive.hold could not be compared', compared.all);
+    const held = compared?.out;
     if (held) return {...fail(`${branch} waits for the user`, held), held: true};
     if (archive.prepare) {
       const prepared = run(archive.prepare, [], tree, true);
@@ -96,7 +98,8 @@ export async function deliver(root: string, cwd: string, options: {gh?: Gh; paus
     const pushed = git(['push', 'origin', `${sha}:${local}`], tree);
     if (!pushed.ok) return fail('git push (its pre-push tests included)', pushed.all);
     // The queue follows the rebased commits unless a chat added work meanwhile; the next delivery's rebase drops the doubles.
-    if (sha !== start && git(['rev-parse', local]).out === start) git(['branch', '-f', branch, sha]);
+    // One step in git (compare and move): a chat's work that arrives in between stays in the queue (ADR-0603).
+    if (sha !== start) git(['push', '-q', '--no-verify', `--force-with-lease=${local}:${start}`, '.', `${sha}:${local}`]);
     const red = await checks(options.gh ?? ((args, at) => run('gh', args, at)), home, sha, options.pause ?? 10000);
     return red ? {ok: false, report: `Pushed to ${branch}, but GitHub is not green.\n${red}`} : {ok: true, report: `Delivered to ${branch}:\n${work}`};
   } finally { clear(); rmSync(file, {force: true}); }

@@ -5,12 +5,14 @@
 // unsaved` lists every work tree known to the write-locks DB (and its repository's git worktrees)
 // that still has uncommitted files or commits not on any remote.
 import {appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
-import {spawnSync} from 'node:child_process';
+import {spawn, spawnSync} from 'node:child_process';
 import {randomBytes} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
-import {unstageSecrets} from './successor.mts';
+import {isMain} from './fsutil.mts';
+import {unmerged, unstageSecrets} from './successor.mts';
 import {sessionBranch} from './branch-archive.mts';
 import {neutral} from './ai-izi.mts';
 
@@ -32,6 +34,7 @@ export type SaveOptions = {
   session: string;
   push?: (branch: string) => boolean;
   root?: string;
+  later?: boolean;
 };
 export type UnsavedTree = {
   tree: string;
@@ -47,8 +50,10 @@ const foldKey = (path: string) => process.platform === 'win32' ? real(path).toLo
 const lockPath = (root: string) => join(root, 'state', 'write-locks-v1.sqlite3');
 const logPath = (root: string) => join(root, 'state', 'session-save.jsonl');
 
+// A push waits for the repository's own pre-push hook, which may run its tests.
+const PUSH_MS = 10 * 60_000;
 function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv) {
-  const result = spawnSync('git', args, {cwd, encoding: 'utf8', windowsHide: true, timeout: 30000, ...(env ? {env} : {})});
+  const result = spawnSync('git', args, {cwd, encoding: 'utf8', windowsHide: true, timeout: args[0] === 'push' ? PUSH_MS : 30000, ...(env ? {env} : {})});
   return {
     ok: result.status === 0,
     out: (result.stdout ?? '').trim(),
@@ -103,6 +108,23 @@ function appendRecord(root: string | undefined, record: SaveRecord): SaveRecord 
   return record;
 }
 
+// Pushes and writes the record. `later` (ADR-0603): in a process of its own, which writes the record when the push ends;
+// a hook that answers a session, above all the server all sessions share, never waits for the network.
+function pushRecord(root: string | undefined, record: SaveRecord, args: string[], later?: boolean): SaveRecord {
+  if (later && root) {
+    const failed = (error: unknown) => { appendRecord(root, {...record, error: 'push not started: ' + (error instanceof Error ? error.message : String(error))}); };
+    try {
+      const child = spawn(process.execPath, [fileURLToPath(import.meta.url), 'push', root, JSON.stringify(record), ...args],
+        {cwd: tmpdir(), detached: true, stdio: 'ignore', windowsHide: true});
+      child.on('error', failed);
+      child.unref();
+    } catch (error) { failed(error); }
+    return record;
+  }
+  const sent = git(record.tree, args);
+  return appendRecord(root, {...record, pushed: sent.ok, ...(sent.ok ? {} : {error: sent.err || 'git push'})});
+}
+
 export function saveTree(tree: string, options: SaveOptions): SaveRecord | null {
   if (!tree || !existsSync(tree)) return null;
   const inside = git(tree, ['rev-parse', '--is-inside-work-tree']);
@@ -112,27 +134,29 @@ export function saveTree(tree: string, options: SaveOptions): SaveRecord | null 
   const {label, session, root} = options;
   const headOf = () => git(tree, ['rev-parse', '--short', 'HEAD']).out;
   const branch = git(tree, ['branch', '--show-current']).out;
-  const finish = (state: SaveState, pushed: PushState, extras: {branch?: string; head?: string; error?: string} = {}) =>
-    appendRecord(root, {
-      at, session, label, tree,
-      branch: extras.branch ?? (branch || 'HEAD'),
-      state,
-      head: extras.head ?? headOf(),
-      pushed,
-      ...(extras.error ? {error: extras.error} : {}),
-    });
+  type Extras = {branch?: string; head?: string; error?: string};
+  const entry = (state: SaveState, pushed: PushState, extras: Extras = {}): SaveRecord => ({
+    at, session, label, tree,
+    branch: extras.branch ?? (branch || 'HEAD'),
+    state,
+    head: extras.head ?? headOf(),
+    pushed,
+    ...(extras.error ? {error: extras.error} : {}),
+  });
+  const finish = (state: SaveState, pushed: PushState, extras: Extras = {}) => appendRecord(root, entry(state, pushed, extras));
 
   const status = git(tree, ['status', '--porcelain']);
   if (!status.ok) return finish('failed', false, {error: status.err || 'git status'});
   const dirty = status.out.length > 0;
-  const isDefault = !branch || defaultBranches(tree).has(branch);
+  // A tree with an open merge conflict gets the snapshot too: a commit would close the conflict (ADR-0603).
+  const isDefault = !branch || defaultBranches(tree).has(branch) || unmerged(tree);
 
   if (!isDefault) {
     let state: SaveState = 'clean';
     if (dirty) {
       const add = git(tree, ['add', '-A']);
       if (!add.ok) return finish('failed', false, {error: add.err || 'git add'});
-      unstageSecrets(tree);
+      try { unstageSecrets(tree); } catch (error) { return finish('failed', false, {error: (error as Error).message}); }
       if (!git(tree, ['diff', '--cached', '--quiet']).ok) {
         const commit = git(tree, ['commit', '-m', `Oturum sonu otomatik commit (${neutral(label)})`]);
         if (!commit.ok) return finish('failed', false, {error: commit.err || 'git commit'});
@@ -141,8 +165,7 @@ export function saveTree(tree: string, options: SaveOptions): SaveRecord | null 
     }
     if (!hasUnpushed(tree, branch)) return finish(state, false);
     if (!options.push?.(branch)) return finish(state, 'closed');
-    const pushed = git(tree, ['push', '-u', 'origin', branch]);
-    return pushed.ok ? finish(state, true) : finish(state, false, {error: pushed.err || 'git push'});
+    return pushRecord(root, entry(state, false), ['push', '-u', 'origin', branch], options.later);
   }
 
   // Default branch or detached HEAD: snapshot via a temporary index without touching HEAD or working tree.
@@ -155,10 +178,7 @@ export function saveTree(tree: string, options: SaveOptions): SaveRecord | null 
   const head = created.sha.slice(0, 7);
   if (!hasOrigin(tree)) return finish('snapshot', false, {branch: snapBranch, head});
   if (!options.push?.(snapBranch)) return finish('snapshot', 'closed', {branch: snapBranch, head});
-  const pushed = git(tree, ['push', 'origin', `refs/heads/${snapBranch}:refs/heads/${snapBranch}`]);
-  return pushed.ok
-    ? finish('snapshot', true, {branch: snapBranch, head})
-    : finish('snapshot', false, {branch: snapBranch, head, error: pushed.err || 'git push'});
+  return pushRecord(root, entry('snapshot', false, {branch: snapBranch, head}), ['push', 'origin', `refs/heads/${snapBranch}:refs/heads/${snapBranch}`], options.later);
 }
 
 // A commit of the working tree as it stands (untracked files included, secret-looking new files left out) on
@@ -192,7 +212,7 @@ export function snapshotCommit(tree: string, message: string): {sha: string} | {
 export function saveTrees(
   root: string,
   trees: string[],
-  options: {label: string; session: string; push?: (tree: string, branch: string) => boolean},
+  options: {label: string; session: string; push?: (tree: string, branch: string) => boolean; later?: boolean},
 ): SaveRecord[] {
   const unique = new Map<string, string>();
   for (const tree of trees) {
@@ -206,6 +226,7 @@ export function saveTrees(
       label: options.label,
       session: options.session,
       root,
+      later: options.later,
       push: options.push ? (branch: string) => options.push!(tree, branch) : undefined,
     });
     if (rec) results.push(rec);
@@ -219,7 +240,7 @@ export function pushCommittedTree(
   tree: string,
   branch: string,
   state: 'clean' | 'committed',
-  options: {label: string; session: string; push?: (branch: string) => boolean},
+  options: {label: string; session: string; push?: (branch: string) => boolean; later?: boolean},
 ): SaveRecord | null {
   if (!tree || !branch || !existsSync(tree)) return null;
   if (!hasUnpushed(tree, branch)) return null;
@@ -228,12 +249,7 @@ export function pushCommittedTree(
   if (!options.push?.(branch)) {
     return appendRecord(root, {at, session: options.session, label: options.label, tree, branch, state, head, pushed: 'closed'});
   }
-  const pushed = git(tree, ['push', '-u', 'origin', branch]);
-  return appendRecord(root, {
-    at, session: options.session, label: options.label, tree, branch, state, head,
-    pushed: pushed.ok ? true : false,
-    ...(pushed.ok ? {} : {error: pushed.err || 'git push'}),
-  });
+  return pushRecord(root, {at, session: options.session, label: options.label, tree, branch, state, head, pushed: false}, ['push', '-u', 'origin', branch], options.later);
 }
 
 // Archive delivery (ADR-0528): a Claude Desktop session branch (claude/…, ADR-0544: or `<prefix>/<name>-<6 hex>`) is rebased onto origin's default
@@ -352,4 +368,9 @@ export function unsavedCommand(root: string, options: {json?: boolean} = {}) {
   const items = unsavedTrees(root);
   if (options.json) return {items};
   return {ok: true, report: formatUnsaved(items), items};
+}
+
+if (isMain(import.meta.url) && process.argv[2] === 'push') {
+  const [root, record, ...args] = process.argv.slice(3);
+  pushRecord(root, JSON.parse(record), args);
 }

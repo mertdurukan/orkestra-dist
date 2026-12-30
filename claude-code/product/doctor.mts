@@ -121,6 +121,8 @@ export function updateStatus(runtime: string, env: NodeJS.ProcessEnv = process.e
   const current = readJson(join(runtime, 'current.json'));
   const last = readJson(join(runtime, 'status.json'));
   const stamp: string | undefined = current?.stamp;
+  if (stamp && !existsSync(join(runtime, 'versions', stamp, 'hooks.mts')))
+    return {stamp: undefined, status: 'warn' as const, detail: `indirilen ${stamp} sürümünün dosyaları yok, paketin kendi kopyası çalışıyor; sonraki denetim yeniden indirir`};
   const running = current?.stamp ? `çalışan sürüm ${current.stamp} (${current.published})` : 'indirilmiş sürüm yok, paketin kendi kopyası çalışıyor';
   if (!last?.checked) return {stamp, status: 'warn' as const, detail: `${running}; henüz denetlenmedi (ilk hook çalışmasında arka planda denetlenir)`};
   const hours = Math.floor((now - Date.parse(last.checked)) / 3600_000);
