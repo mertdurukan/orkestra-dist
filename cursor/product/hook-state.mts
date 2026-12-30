@@ -111,4 +111,6 @@ export type Options = {root?: string; env?: Bag; launch?: Launch; window?: numbe
   // ADR-0488: starts the turn-end branch sweep; by default a detached process, so the hook never waits on git.
   sweep?: (root: string, tree: string, target: string) => void;
   // ADR-0535: writes and sends the live record at a turn end; by default a detached process.
-  live?: (root: string, input: LiveInput, env: Bag) => void};
+  live?: (root: string, input: LiveInput, env: Bag) => void;
+  // ADR-0600: starts the day's delivery at a turn end; by default a detached process.
+  daily?: (root: string, cwd: string, env: Bag) => void};

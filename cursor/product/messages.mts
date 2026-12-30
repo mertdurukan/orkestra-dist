@@ -151,6 +151,8 @@ export const MESSAGES: Record<string, Record<string, Text>> = {
     approval_ask: arg => 'Orkestra: ' + arg + ' needs approval in the project profile.',
     // ADR-0528: the archive delivery of an earlier chat of this repository failed; the branch stayed as it was.
     delivery_failed: arg => 'Archive delivery failed, branch left as it was: ' + arg + '. Tell the user in one line; rebase it onto origin main and push only if they ask.',
+    delivery_daily: arg => 'The daily delivery did not finish: ' + arg + '\nTell the user in one line; fix it here only if they ask. `orkestra deliver` sends the work again.',
+    delivery_held: arg => 'The daily delivery holds work that goes public with the push: ' + arg + '\nAsk the user once whether it goes out; on yes run `orkestra deliver`.',
   },
 };
 // Prompt refusals and notices the user reads; the model never sees them (ADR-0367, ADR-0377).

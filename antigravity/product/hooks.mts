@@ -33,6 +33,7 @@ import {describeEnvironments, needsEnvironments} from './environments.mts';
 import {projectRules} from './config-sync.mts';
 import {syncInBackground} from './portable.mts';
 import {liveInBackground} from './live.mts';
+import {deliverDaily} from './deliver.mts';
 import {MIN_STEMS, TOUCH_MS, repositoryFile, repositoryOf, stems, topicConfig, topicKeys,
   withTopics} from './topics.mts';
 import {windowFor} from './models.mts';
@@ -679,7 +680,7 @@ function handleCall(platform: string, eventName: string, raw: Bag, options: Opti
   // ADR-0528: an archived chat whose branch did not reach the default branch is named in the repository's next session.
   if (PHASES[eventName] === 'start' && raw.source !== 'compact') {
     const failed = takeDeliveryFailures(options.root ?? rootPath(), normalize(platform, eventName, raw).cwd ?? '');
-    const note = failed.map(item => message('en', 'delivery_failed', `${item.branch} («${item.label}»): ${item.error}`)).join('\n');
+    const note = failed.map(item => item.kind ? message('en', 'delivery_' + item.kind, item.error) : message('en', 'delivery_failed', `${item.branch} («${item.label}»): ${item.error}`)).join('\n');
     if (note) outcome = {...outcome, context: outcome.context ? outcome.context + '\n\n' + note : note};
   }
   // A compaction summary drops what the first prompt put in: the rules (ADR-0383), the chat scope
@@ -848,6 +849,7 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       (options.live ?? liveInBackground)(root, {platform, session: event.session, transcript: event.transcript, cwd: event.cwd,
         workspace: found?.workspace ?? event.cwd, name: chatTitle(event, state), from: state.successorOf,
         push: pushAllowedFor(root, event.cwd, env)('orkestra/live')}, env);
+      (options.daily ?? deliverDaily)(root, event.cwd, env);
     }
     const released = releaseLock(root, holder);
     if (released.length) state.watched = [...new Set([...(state.watched ?? []), ...released])].slice(-50);

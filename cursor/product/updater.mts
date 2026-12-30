@@ -13,9 +13,11 @@ import {runtimeRoot} from './state.mts';
 import {isMain} from './fsutil.mts';
 
 export const SOURCE = 'https://raw.githubusercontent.com/mertdurukan/orkestra-dist';
-// More than one key lets a new signing key ship before the old one is retired.
+// More than one key lets a new signing key ship before the old one is retired. The first is the one every
+// installed version knows (GitHub Actions); the second signs on the user's Mac (ADR-0602).
 export const PUBLIC_KEYS = [
   '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAHlIaAcr+kzjkUzRQpq5coHmn7TS88ZBtxGiQlm8BogM=\n-----END PUBLIC KEY-----\n',
+  '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAq+ty+2buMm6BD/ASJwGogSFJbvm0/f1wVNOUMJRDTdI=\n-----END PUBLIC KEY-----\n',
 ];
 export const PLATFORMS = ['claude-code', 'cursor', 'antigravity'];
 // Cursor and Antigravity run the plugin folder they were given, so its own files (hooks.json, rules) are

@@ -1,15 +1,20 @@
 // The delivery queue (ADR-0592): chats put finished work on the local `archive.branch` and push nothing. `orkestra
 // deliver` alone sends it: one rebase onto origin, one push (the repository's own pre-push hook runs its tests), one
 // wait for GitHub's checks. It works in a tree of its own; no chat's tree and no checkout is touched.
-import {closeSync, existsSync, openSync, readFileSync, rmSync, writeSync} from 'node:fs';
-import {spawnSync} from 'node:child_process';
+// ADR-0600: with `archive.daily` a turn end starts it once a day, in a detached process.
+import {closeSync, existsSync, openSync, readFileSync, rmSync, statSync, writeFileSync, writeSync} from 'node:fs';
+import {spawn, spawnSync} from 'node:child_process';
+import {tmpdir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {isMain} from './fsutil.mts';
+import {noteDelivery} from './session-save.mts';
 import {findProject, loadProfile} from './policy.mts';
 import {pushAllowedFor} from './hook-handoff.mts';
 
 type Result = {ok: boolean; out: string; all: string};
 type Gh = (args: string[], cwd: string) => Result;
-const HOUR = 3600000;
+const HOUR = 3600000, DAY = 24 * HOUR;
 const tail = (text: string) => text.trimEnd().split('\n').slice(-60).join('\n');
 
 function run(command: string, args: string[], cwd: string, shell = false): Result {
@@ -32,6 +37,9 @@ function lock(file: string): boolean {
   return false;
 }
 
+const stampOf = (store: string) => join(store, 'orkestra-deliver.last');
+const fresh = (stamp: string) => { try { return Date.now() - statSync(stamp).mtimeMs < DAY; } catch { return false; } };
+
 // Waits until every GitHub run of the commit is over; null: all passed, or GitHub started none.
 async function checks(gh: Gh, cwd: string, sha: string, pause: number): Promise<string | null> {
   const start = Date.now();
@@ -50,7 +58,7 @@ async function checks(gh: Gh, cwd: string, sha: string, pause: number): Promise<
   }
 }
 
-export async function deliver(root: string, cwd: string, options: {gh?: Gh; pause?: number} = {}): Promise<{ok: boolean; report: string}> {
+export async function deliver(root: string, cwd: string, options: {gh?: Gh; pause?: number; daily?: boolean} = {}): Promise<{ok: boolean; report: string; held?: boolean}> {
   const project = findProject(root, cwd)?.project;
   const archive = project ? loadProfile(root, project).policy?.archive : undefined;
   const branch = archive?.branch as string | undefined;
@@ -63,8 +71,10 @@ export async function deliver(root: string, cwd: string, options: {gh?: Gh; paus
   if (!lock(file)) return {ok: true, report: 'Another delivery of this repository is running; it takes the work already on ' + branch + '.'};
   const git = (args: string[], at = home) => run('git', args, at);
   const tree = join(home, '.claude', 'worktrees', 'orkestra-deliver'), remote = `refs/remotes/origin/${branch}`, local = `refs/heads/${branch}`;
+  const stamp = stampOf(store);
   const clear = () => { if (existsSync(tree)) git(['worktree', 'remove', '--force', tree]); };
   try {
+    if (options.daily && fresh(stamp)) return {ok: true, report: 'Already delivered today.'};
     const fetched = git(['fetch', '-q', 'origin', `+${local}:${remote}`]);
     if (!fetched.ok) return fail('git fetch', fetched.all);
     const start = git(['rev-parse', '--verify', '-q', local]).out;
@@ -76,6 +86,9 @@ export async function deliver(root: string, cwd: string, options: {gh?: Gh; paus
     if (!rebased.ok) return fail(`conflict with origin/${branch}`, git(['diff', '--name-only', '--diff-filter=U'], tree).out + '\n' + rebased.all);
     const sha = git(['rev-parse', 'HEAD'], tree).out, work = git(['log', '--format=%h %s', `${remote}..${sha}`], tree).out;
     if (!work) return {ok: true, report: `Nothing to deliver on ${branch}.`};
+    writeFileSync(stamp, '');
+    const held = options.daily && archive.hold?.length ? git(['diff', '--name-only', remote, sha, '--', ...archive.hold], tree).out : '';
+    if (held) return {...fail(`${branch} waits for the user`, held), held: true};
     if (archive.prepare) {
       const prepared = run(archive.prepare, [], tree, true);
       if (!prepared.ok) return fail(archive.prepare, prepared.all);
@@ -88,3 +101,27 @@ export async function deliver(root: string, cwd: string, options: {gh?: Gh; paus
     return red ? {ok: false, report: `Pushed to ${branch}, but GitHub is not green.\n${red}`} : {ok: true, report: `Delivered to ${branch}:\n${work}`};
   } finally { clear(); rmSync(file, {force: true}); }
 }
+
+// The turn end's call: returns at once. The clock starts at the last delivery that had work, by hand or not.
+export function deliverDaily(root: string, cwd: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.ORKESTRA_LIVE === 'off' || process.env.ORKESTRA_LIVE === 'off') return false;
+  try {
+    const project = findProject(root, cwd, env)?.project, archive = project ? loadProfile(root, project).policy?.archive : undefined;
+    if (!archive?.daily || !archive.branch) return false;
+    const common = run('git', ['rev-parse', '--git-common-dir'], cwd);
+    if (!common.ok || fresh(stampOf(resolve(cwd, common.out)))) return false;
+    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), 'daily', root, cwd], {cwd: tmpdir(), detached: true, stdio: 'ignore', windowsHide: true, env});
+    child.on('error', error => console.error('orkestra delivery: ' + error.message));
+    child.unref();
+    return true;
+  } catch (error) { console.error('orkestra delivery: ' + (error instanceof Error ? error.message : String(error))); return false; }
+}
+// A delivery that did not go out waits as a note for the repository's next chat.
+export async function runDaily(root: string, cwd: string, options: {gh?: Gh; pause?: number} = {}) {
+  let done: Awaited<ReturnType<typeof deliver>>;
+  try { done = await deliver(root, cwd, {...options, daily: true}); }
+  catch (error) { done = {ok: false, report: error instanceof Error ? error.message : String(error)}; }
+  if (!done.ok) noteDelivery(root, cwd, done.held ? 'held' : 'daily', done.report);
+  return done;
+}
+if (isMain(import.meta.url) && process.argv[2] === 'daily') await runDaily(process.argv[3], process.argv[4]);
