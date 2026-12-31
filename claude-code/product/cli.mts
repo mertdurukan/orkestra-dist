@@ -62,7 +62,7 @@ export const USAGE: Record<string, string> = {
   setup: 'setup [--from URL] [--map FROM=TO ...] [--workspace PROJECT=FOLDER ...]',
   decision: 'decision add TEXT [--pin] [--reason TEXT] [--supersedes K-N[,K-M...]] [--topic FOLDER | --user]',
   work: 'work show | work add result|open TEXT [--where PATH] | work done N [--topic FOLDER]',
-  tools: 'tools [status] | tools on|off NAME... | tools default (aç|kapat|varsayılan) | tools project [PROJECT] | tools allow|disallow SERVER [--project P] | tools sync [--project P]',
+  tools: 'tools [status] | tools on|off NAME... | tools default (aç|kapat|varsayılan) | tools project [PROJECT] | tools allow|disallow SERVER [--project P] | tools deny-tool|allow-tool SERVER__PATTERN [--project P] | tools sync [--project P]',
   delegate: 'delegate status [gpt|gemini|cursor|claude] [--refresh] | delegate on|off [gpt|gemini|cursor|claude] | delegate order PROVIDER,PROVIDER,...|default | delegate model --level LEVEL --provider PROVIDER --model MODEL|default [--effort EFFORT] | delegate run --level simple|standard|moderate|complex|very-complex|critical --task TEXT [--check COMMAND] [--paths A,B] [--allow PATH] [--review | --no-review] [--provider gpt|gemini|cursor|claude] [--continue | --thread gpt:ID|gemini:ID|cursor:ID|claude:ID] [--read-only] | delegate apply RUN_ID | delegate report [--days N]',
   unsaved: 'unsaved [--json]',
   deliver: 'deliver',
@@ -226,7 +226,7 @@ async function command(argv: string[], root: string) {
   if (command === 'tools') {
     // Blocked tools (ADR-0481): tool groups left out of every session's prompt, by the user settings' deny list.
     // Project tools (ADR-0524): the MCP servers each project's chats may load.
-    if (['project', 'allow', 'disallow', 'sync'].includes(subject ?? ''))
+    if (['project', 'allow', 'disallow', 'deny-tool', 'allow-tool', 'sync'].includes(subject ?? ''))
       return projectToolsCommand(root, process.cwd(), subject, {server: stage, project: values.project});
     const claudeDir = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
     return toolsCommand(root, claudeDir, subject, [stage, ...extra].filter((name): name is string => !!name));

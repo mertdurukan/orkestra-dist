@@ -22,11 +22,25 @@ import {contains, findProject, parse} from './policy.mts';
 type Known = {servers: string[]; aliases: Record<string, string>};
 const unique = (items: string[]) => [...new Set(items)].sort();
 const stateFile = (root: string) => join(root, 'state', 'project-tools.json');
-const readState = (root: string): Record<string, any> => {
-  try { const data = JSON.parse(readFileSync(stateFile(root), 'utf8')); return data && typeof data === 'object' ? data : {}; } catch { return {}; }
+// ADR-0612: the project lists, connector aliases and tool rules travel to every device in the synced
+// `config/project-tools.json`; the servers seen on this computer stay in `state`. A device's older lists in
+// `state` move there on its next write.
+const SHARED = ['projects', 'aliases', 'tools'];
+export const sharedFile = (root: string) => join(root, 'config', 'project-tools.json');
+const readJson = (file: string): Record<string, any> => {
+  try { const data = JSON.parse(readFileSync(file, 'utf8')); return data && typeof data === 'object' && !Array.isArray(data) ? data : {}; } catch { return {}; }
 };
-const writeState = (root: string, patch: Record<string, unknown>) =>
-  atomicWrite(stateFile(root), JSON.stringify({...readState(root), ...patch}, null, 2) + '\n');
+const readState = (root: string): Record<string, any> => {
+  const local = readJson(stateFile(root)), shared = readJson(sharedFile(root));
+  return {...local, ...shared, projects: shared.projects ?? local.projects, aliases: {...local.aliases, ...shared.aliases}};
+};
+const writeState = (root: string, patch: Record<string, unknown>) => {
+  const next: Record<string, any> = {...readState(root), ...patch};
+  for (const [file, keep] of [[sharedFile(root), true], [stateFile(root), false]] as const) {
+    const text = JSON.stringify(Object.fromEntries(Object.entries(next).filter(([key, value]) => SHARED.includes(key) === keep && value !== undefined)), null, 2) + '\n';
+    if (!existsSync(file) || readFileSync(file, 'utf8') !== text) atomicWrite(file, text);
+  }
+};
 const NAME = /^[A-Za-z0-9:_.-]{1,128}$/;
 const server = (tool: string) => /^mcp__(.+?)__/.exec(tool)?.[1] ?? null;
 const jsonl = (folder: string) => {
@@ -77,7 +91,7 @@ export function knownServers(root: string, options: {projects?: string; claudeJs
     user = [...Object.keys(data.mcpServers ?? {}), ...Object.values(data.projects ?? {}).flatMap((item: any) => Object.keys(item?.mcpServers ?? {}))];
   } catch {}
   const known: Known = {servers: unique([...kept.servers, ...seen.servers, ...user]), aliases: {...kept.aliases, ...seen.aliases}};
-  if (options.apply && JSON.stringify(known) !== JSON.stringify(kept)) writeState(root, known);
+  if (options.apply && (JSON.stringify(known) !== JSON.stringify(kept) || !existsSync(sharedFile(root)))) writeState(root, known);
   return known;
 }
 
@@ -191,11 +205,23 @@ export function sessionFolders(workspace: string, projects = projectsDir()) {
 
 // The deny list for one folder: a rule for a known server follows the project list (the list wins over an
 // earlier hand-written rule), every other rule stays; the order of the kept rules does not change.
-export function denyPlan(deny: string[], known: Known, list: string[]) {
+// With the project's tool rules (`tools`, null: not managed) a tool rule of a known server follows them too.
+export function denyPlan(deny: string[], known: Known, list: string[], tools: string[] | null = null) {
   const all = unique([...known.servers, ...Object.values(known.aliases), ...Object.keys(known.aliases)]);
-  const want = new Set(all.filter(id => !allowedBy(list, id, known.aliases)).map(id => 'mcp__' + id));
+  const want = new Set([...all.filter(id => !allowedBy(list, id, known.aliases)).map(id => 'mcp__' + id), ...(tools ?? [])]);
   const managed = new Set(all.map(id => 'mcp__' + id));
-  return [...deny.filter(rule => !managed.has(rule) || want.has(rule)), ...[...want].filter(rule => !deny.includes(rule)).sort()];
+  const toolRule = (rule: string) => !!tools && all.some(id => rule.startsWith('mcp__' + id + '__'));
+  return [...deny.filter(rule => !(managed.has(rule) || toolRule(rule)) || want.has(rule)), ...[...want].filter(rule => !deny.includes(rule)).sort()];
+}
+// A tool rule `SERVER__PATTERN` under each name of its server: a connector's desktop UUID and its terminal
+// `claude_ai_<Name>` (30.12.2026: ElevenLabs rules written only under the UUID let 292 tools into a chat).
+export function toolRules(root: string, project: string, known: Known) {
+  const rules = readState(root).tools?.[project];
+  if (!Array.isArray(rules)) return null;
+  return unique(rules.filter((rule: unknown): rule is string => typeof rule === 'string' && rule.includes('__')).flatMap(rule => {
+    const [id, ...rest] = rule.split('__');
+    return names(id, known.aliases).map(name => 'mcp__' + name + '__' + rest.join('__'));
+  }));
 }
 
 // The servers the project's last chats called, by their readable name (a connector by its alias).
@@ -217,13 +243,13 @@ export function syncProject(root: string, project: string, workspace: string, op
   const list = projectList(root, project);
   if (!list) return {project, managed: false};
   const known = options.known ?? knownServers(root, {projects: options.projects, apply: options.apply});
-  const enabled = userPlugins();
+  const enabled = userPlugins(), tools = toolRules(root, project, known);
   const folders = sessionFolders(workspace, options.projects).map(folder => {
     const file = join(folder, SETTINGS), include = join(folder, INCLUDE);
     const settings = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
     if (!settings || typeof settings !== 'object' || Array.isArray(settings)) throw new Error('settings file is not a JSON object: ' + file);
     const deny: string[] = Array.isArray(settings.permissions?.deny) ? settings.permissions.deny : [];
-    const next = denyPlan(deny, known, list);
+    const next = denyPlan(deny, known, list, tools);
     const current = settings.enabledPlugins && typeof settings.enabledPlugins === 'object' ? settings.enabledPlugins : {};
     const plugins = pluginPlan(current, enabled, known, list);
     const overrides = settings.skillOverrides && typeof settings.skillOverrides === 'object' ? settings.skillOverrides : {};
@@ -270,7 +296,7 @@ const deviceProjects = (root: string): [string, string][] => {
   const projects = existsSync(file) ? (parse(file) as any)?.projects ?? {} : {};
   return Object.entries(projects as Record<string, any>).filter(([, value]) => typeof value?.workspace === 'string').map(([name, value]) => [name, value.workspace]);
 };
-// `tools project [PROJECT] | tools allow|disallow SERVER [--project P] | tools sync [--project P]`.
+// `tools project [PROJECT] | tools allow|disallow SERVER [--project P] | tools deny-tool|allow-tool SERVER__PATTERN [--project P] | tools sync [--project P]`.
 export function projectToolsCommand(root: string, cwd: string, action: string, options: {server?: string; project?: string; projects?: string} = {}) {
   const here = findProject(root, cwd);
   const pick = options.project ?? (action === 'project' ? options.server : undefined) ?? here?.project;
@@ -302,7 +328,18 @@ export function projectToolsCommand(root: string, cwd: string, action: string, o
     setList(root, project, next);
     return {...syncProject(root, project, workspace, {apply: true, projects: options.projects, known}), note: 'Yeni sohbette geçerli; açık sohbetler değişmez.'};
   }
-  if (action !== 'sync') throw new Error('tools project [PROJECT] | tools allow|disallow SERVER [--project P] | tools sync [--project P]');
+  if (action === 'deny-tool' || action === 'allow-tool') {
+    const match = /^([A-Za-z0-9:_.-]{1,128}?)__([A-Za-z0-9_*.-]{1,128})$/.exec(options.server ?? '');
+    if (!match) throw new Error('tools ' + action + ' SERVER__PATTERN [--project P] (example: claude_ai_Elevenlabs_MCP__agents_*)');
+    const [project, workspace] = targets[0], [, id, pattern] = match;
+    // Kept under the device-neutral name: a connector's `claude_ai_<Name>`, not this computer's UUID.
+    const rule = (known.aliases[id] ?? id) + '__' + pattern, all = readState(root).tools ?? {};
+    const current: string[] = Array.isArray(all[project]) ? all[project] : [];
+    const kept = current.filter(item => !names(id, known.aliases).some(name => item === name + '__' + pattern));
+    writeState(root, {tools: {...all, [project]: unique(action === 'deny-tool' ? [...kept, rule] : kept)}});
+    return {...syncProject(root, project, workspace, {apply: true, projects: options.projects, known}), note: 'Yeni sohbette geçerli; açık sohbetler değişmez.'};
+  }
+  if (action !== 'sync') throw new Error('tools project [PROJECT] | tools allow|disallow SERVER [--project P] | tools deny-tool|allow-tool SERVER__PATTERN [--project P] | tools sync [--project P]');
   return targets.map(([project, workspace]) => ({seeded: seed(project, workspace),
     ...syncProject(root, project, workspace, {apply: true, projects: options.projects, known})}));
 }
