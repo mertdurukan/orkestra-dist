@@ -12,6 +12,10 @@ Ayar klasörü kaybolduysa ya da eşitlenen dosyaların en az yarısı birden si
 geri getirir, `--deletions send` silmeyi öbür cihazlara gönderir. Başka cihazdan gelen silme önce
 `sync-backup/` altına kopyalanır.
 
+Aynı satır iki cihazda da değiştiyse eşitleme çakışmayla durur (ADR-0604). `orkestra sync --conflicts local`
+bu cihazdakini, `--conflicts repository` depodakini tutar; ikincisinde yerel dosya önce `sync-backup/` altına
+kopyalanır.
+
 ## Tek satır (ADR-0504)
 
 İlk cihazda da yeni cihazda da aynı satır. Eksik araçları (`node` 24+, `git`,

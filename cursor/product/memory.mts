@@ -14,7 +14,8 @@
 // off (ADR-0501): its files move into these ledgers, so a decision has one writable home.
 import {appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, writeFileSync} from 'node:fs';
 import {basename, dirname, join, relative, resolve, isAbsolute} from 'node:path';
-import {digest, redact} from './state.mts';
+import {DatabaseSync} from 'node:sqlite';
+import {digest, redact, transaction, writeText} from './state.mts';
 import {ASKED_CHARS} from './handoff.mts';
 import {renameWithRetry} from './fsutil.mts';
 import {originUrl, slugOf} from './config-sync.mts';
@@ -154,6 +155,15 @@ export function decisionBlock(answer: string | undefined) {
   const last = answer!.slice(at).split(/\n(?=.*\*\*(?:Senden|Your part):\*\*)/).at(-1)!.trim();
   return OPTION.test(last) ? clip(last, ASKED_CHARS) : null;
 }
+// ADR-0604: one ledger write at a time on this machine. Two sessions adding at once took the same K-n, and marking a
+// replaced entry wrote back a text read before the other's entry. The lock ends with its process.
+export function ledgerLock<T>(root: string, write: () => T): T {
+  mkdirSync(join(root, 'state'), {recursive: true});
+  const db = new DatabaseSync(join(root, 'state', 'ledger-lock.sqlite3'), {timeout: 10_000});
+  try { return transaction(db, write); } finally { db.close(); }
+}
+// Every ledger is `<root>/state/memory/<name>.md`.
+const rootOf = (file: string) => dirname(dirname(dirname(file)));
 function append(file: string, folder: string | undefined, body: (id: string) => string) {
   mkdirSync(dirname(file), {recursive: true});
   if (!existsSync(file)) appendFileSync(file, '# Karar defteri\n\n' + (folder ? 'Klasör: ' + resolve(folder) + '\n\n' : heads.has(file) ? heads.get(file) + '\n\n' : '')
@@ -170,8 +180,8 @@ export function recordDecision(file: string, entry: {asked: string; answer: stri
   const answer = entry.answer.replace(/<([a-z][\w-]*)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ').trim();
   if (!answer) return null;
   const quoted = redact(entry.asked).split('\n').map(line => '> ' + line).join('\n');
-  return append(file, entry.folder, id => '\n## ' + id + ' · ' + day(entry.at) + ' · ' + source(entry.title) + ', birebir\n\n'
-    + quoted + '\n\n**Cevap:** ' + redact(clip(answer.replace(/\s+/g, ' '), ANSWER_CHARS)) + '\n');
+  return ledgerLock(rootOf(file), () => append(file, entry.folder, id => '\n## ' + id + ' · ' + day(entry.at) + ' · ' + source(entry.title) + ', birebir\n\n'
+    + quoted + '\n\n**Cevap:** ' + redact(clip(answer.replace(/\s+/g, ' '), ANSWER_CHARS)) + '\n'));
 }
 // A ledger's entry line with this id, if any.
 function entryLine(file: string, id: string) {
@@ -180,7 +190,9 @@ function entryLine(file: string, id: string) {
 }
 const supersededIds = (value?: string) => [...new Set((value ?? '').split(',').map(part => part.trim()).filter(Boolean))];
 // The model's entry, one line: a decision in its words with its reason; the entries it replaces are marked.
-export function addDecision(file: string, entry: {text: string; reason?: string; supersedes?: string; pin?: boolean; at: number; folder?: string}) {
+type Entry = {text: string; reason?: string; supersedes?: string; pin?: boolean; at: number; folder?: string};
+export const addDecision = (file: string, entry: Entry) => ledgerLock(rootOf(file), () => writeDecision(file, entry));
+function writeDecision(file: string, entry: Entry) {
   const text = entry.text.replace(/\s+/g, ' ').trim();
   if (!text) throw new Error('decision text required');
   // `K-2,K-4`: one entry replaces several (a review retiring a shelved design); all are checked before any write.
@@ -195,7 +207,7 @@ export function addDecision(file: string, entry: {text: string; reason?: string;
   const id = append(file, entry.folder, id => '\n' + id + ' · ' + day(entry.at) + ' · ' + (entry.pin ? '[!] ' : '') + redact(clip(text, DECISION_CHARS))
     + (entry.reason?.trim() ? ' · Gerekçe: ' + redact(clip(entry.reason.replace(/\s+/g, ' ').trim(), DECISION_CHARS)) : '')
     + (ids.length ? ' · Yerine geçer: ' + ids.join(', ') : '') + '\n');
-  if (lines.length) writeFileSync(file, lines.reduce((now, line) =>
+  if (lines.length) writeText(file, lines.reduce((now, line) =>
     now.replace(line, line.replace(/^((?:## )?K-\d+ · \d{4}-\d{2}-\d{2})/, '$1 · geçersiz (' + id + ')')), readFileSync(file, 'utf8')));
   return id;
 }

@@ -118,11 +118,12 @@ export function writeLock(root: string, target: string | LockTarget[], holder: s
 }
 
 // Heartbeat: the holder's live locks run `ttl` from now. Written only when less than half is left, or
-// to shorten a shell command's longer hold once it finished (one commit per minute at most).
-export function renewLocks(root: string, holder: string, now = Date.now(), ttl = LOCK_TTL_MS) {
+// to `shorten` a shell command's longer hold once it finished (one commit per minute at most); a call
+// that runs beside the command leaves its hold.
+export function renewLocks(root: string, holder: string, now = Date.now(), ttl = LOCK_TTL_MS, shorten = true) {
   const target = now + ttl;
   withLocks(root, db => { db.prepare('UPDATE locks SET until=? WHERE holder=? AND until>? AND (until<? OR until>?)')
-    .run(target, holder, now, target - ttl / 2, target); }, undefined, now);
+    .run(target, holder, now, target - ttl / 2, shorten ? target : Number.MAX_SAFE_INTEGER); }, undefined, now);
 }
 
 // Trees another session wrote to after this session's turn ended, as "tree (writer)".

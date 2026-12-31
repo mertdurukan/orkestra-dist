@@ -1,9 +1,9 @@
 // Where the data root lives, chosen by the user (`settings-location`), and the desktop shortcut that
 // opens the settings page (`settings-ui`). The home root keeps `location.json` naming the chosen folder.
 import { DatabaseSync, backup } from 'node:sqlite';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, copyFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, copyFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
-import { realPath } from './fsutil.mts';
+import { realPath, renameWithRetry } from './fsutil.mts';
 import { homedir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -28,7 +28,11 @@ function repository(target: string) {
   }
 }
 // The root's own entries; anything else in a non-empty folder means the folder belongs to something else.
-const OWN = /^(?:config|state|migration-conflicts|migrated-v\d+\.json|location\.json)$/;
+const OWN = /^(?:config|state|migration-conflicts|migrated-v\d+\.json|location\.json|\.orkestra-tasima)$/;
+// ADR-0604: the copy is made here and only then renamed into place, so a move cut short never looks finished.
+const STAGING = '.orkestra-tasima';
+// This machine's own: read from the home folder wherever the data root is.
+const HOME_ONLY = new Set(['credentials', 'runtime']);
 
 export type Move = {from: string; to: string; applied: boolean; copied: number; existing: boolean; note: string};
 // Dry run unless `apply`: checks the target, then copies config and state (SQLite through the online
@@ -47,9 +51,10 @@ export async function moveRoot(target: string, apply = false, env: NodeJS.Proces
       throw new Error(`ayar klasörü çalışma klasöründen ayrı olmalı: ${workspace}`);
   const repo = repository(to);
   if (repo) throw new Error(`ayar klasörü bir git deposunun içinde olamaz: ${repo}`);
-  const names = existsSync(to) ? readdirSync(to) : [];
   if (existsSync(to) && !statSync(to).isDirectory()) throw new Error('hedef bir klasör değil');
-  const existing = names.includes('config') || names.includes('state');
+  const names = existsSync(to) ? readdirSync(to) : [];
+  // A staging folder is an interrupted move: what stands beside it is not a finished settings folder.
+  const existing = !names.includes(STAGING) && (names.includes('config') || names.includes('state'));
   if (!existing && names.some(name => !OWN.test(name))) throw new Error('hedef klasör boş değil ve bir ayar klasörü değil');
   const back = same(to, info.home);
   const note = existing ? 'hedefteki mevcut ayarlar kullanılacak; kopyalama yapılmaz'
@@ -57,8 +62,17 @@ export async function moveRoot(target: string, apply = false, env: NodeJS.Proces
   if (!apply) return {...base, existing, note};
   let copied = 0;
   if (!existing) {
-    mkdirSync(to, {recursive: true});
-    copied = await copyTree(from, to);
+    const staging = join(to, STAGING);
+    rmSync(staging, {recursive: true, force: true});
+    mkdirSync(staging, {recursive: true});
+    copied = await copyTree(from, staging, HOME_ONLY);
+    for (const name of readdirSync(staging)) {
+      const target = join(to, name);
+      if (name === 'config' || name === 'state') rmSync(target, {recursive: true, force: true});
+      else if (existsSync(target)) continue;
+      renameWithRetry(join(staging, name), target);
+    }
+    rmSync(staging, {recursive: true, force: true});
   }
   if (back) { if (existsSync(info.pointer)) unlinkSync(info.pointer); }
   else {
@@ -68,15 +82,15 @@ export async function moveRoot(target: string, apply = false, env: NodeJS.Proces
   return {from, to, applied: true, copied, existing, note: existing ? 'mevcut ayarlar etkin' :
     'kopyalandı; açık oturumlar bir sonraki çağrıda yeni klasörü kullanır, eski klasörü kontrol edip kendin silebilirsin'};
 }
-async function copyTree(from: string, to: string): Promise<number> {
+async function copyTree(from: string, to: string, skip: Set<string> = new Set()): Promise<number> {
   let count = 0;
   for (const name of readdirSync(from)) {
-    if (name === LOCATION_FILE || /\.sqlite3-(?:wal|shm|journal)$/.test(name)) continue;
+    if (skip.has(name) || name === LOCATION_FILE || /\.sqlite3-(?:wal|shm|journal)$/.test(name)) continue;
     const source = join(from, name), target = join(to, name);
     const info = statSync(source);
     if (info.isDirectory()) { mkdirSync(target, {recursive: true}); count += await copyTree(source, target); }
     else if (name.endsWith('.sqlite3')) {
-      const db = new DatabaseSync(source, {readOnly: true});
+      const db = new DatabaseSync(source, {readOnly: true, timeout: 5000});
       try { await backup(db, target); } finally { db.close(); }
       count++;
     } else if (info.isFile()) { copyFileSync(source, target); count++; }

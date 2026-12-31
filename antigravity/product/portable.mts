@@ -10,7 +10,8 @@ import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { connect, originUrl, slugOf, sync, syncStatus } from './config-sync.mts';
 import yaml from './vendor/yaml/dist/index.js';
-import { mapped } from './memory.mts';
+import { ledgerLock, mapped } from './memory.mts';
+import { atomic } from './policy.mts';
 import { commandFolder, ensureCommand } from './location.mts';
 import { handoffDirectories } from './travel.mts';
 import { fetchLive } from './live.mts';
@@ -147,13 +148,18 @@ function mirrorIn(root: string, claudeDir: string, exported: Map<string, Buffer>
     for (const rel of inRepo) {
       files.push(rel);
       const local = join(group.local, rel.slice(group.name.length + 1)), data = readFileSync(join(repo, rel));
-      const mine = existsSync(local) ? readFileSync(local) : null, sent = exported.get(rel);
-      if (mine && (group.keep || same(mine, data))) continue;
-      if (mine && sent && !same(mine, sent)) {
-        if (group.name === 'memory' && mine.subarray(0, sent.length).equals(sent)) put(local, Buffer.concat([data, mine.subarray(sent.length)]));
-        continue;
-      }
-      put(local, data);
+      const take = () => {
+        const mine = existsSync(local) ? readFileSync(local) : null, sent = exported.get(rel);
+        if (mine && (group.keep || same(mine, data))) return;
+        if (mine && sent && !same(mine, sent)) {
+          if (group.name === 'memory' && mine.subarray(0, sent.length).equals(sent)) put(local, Buffer.concat([data, mine.subarray(sent.length)]));
+          // Changed here during the sync: the local file stays and the next sync sends it; another machine's version is kept aside (ADR-0604).
+          else if (!same(data, sent)) put(join(backup, rel), data);
+          return;
+        }
+        put(local, data);
+      };
+      if (group.name === 'memory') ledgerLock(root, take); else take();
     }
     if (!group.keep) for (const file of group.files()) {
       const rel = group.name + '/' + file;
@@ -167,7 +173,7 @@ function mirrorIn(root: string, claudeDir: string, exported: Map<string, Buffer>
 
 // One sync: one at a time (a lock in the repository's .git), its error kept for doctor. `deletions` answers a refused
 // mass deletion: `send` passes it on, `restore` syncs as a new machine does, so the repository's files come back.
-export function syncAll(root: string, claudeDir: string, now = Date.now(), deletions?: 'send' | 'restore') {
+export function syncAll(root: string, claudeDir: string, now = Date.now(), deletions?: 'send' | 'restore', conflicts?: 'local' | 'repository') {
   if (!syncStatus(root).connected) throw new Error('eşitleme deposu bağlı değil: orkestra setup --from URL');
   const lock = join(root, 'config', '.git', 'orkestra-sync.lock'), error = join(root, 'state', 'sync-error.txt');
   try { if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) unlinkSync(lock); } catch { /* no lock */ }
@@ -177,7 +183,7 @@ export function syncAll(root: string, claudeDir: string, now = Date.now(), delet
     noteCeilingMeasurement(root, claudeDir, now);
     if (deletions === 'restore') rmSync(manifestFile(root), {force: true});
     const {exported, skipped} = mirrorOut(root, claudeDir, now, deletions === 'send');
-    const result = sync(root, now);
+    const result = sync(root, now, conflicts);
     mirrorIn(root, claudeDir, exported, now);
     // ADR-0535: the other machines' live records; their own ref, never a failed sync.
     let live: string[] = [];
@@ -335,8 +341,10 @@ export function findWorkspaces(root: string, claudeDir: string, write = false) {
 function setWorkspace(root: string, name: string, folder: string) {
   const deviceFile = join(root, 'config', 'device.yaml');
   const document = existsSync(deviceFile) ? yaml.parseDocument(readFileSync(deviceFile, 'utf8')) : new yaml.Document({schema_version: 1, projects: {}});
-  document.setIn(['projects', name, 'workspace'], folder);
-  put(deviceFile, document.toString());
+  if (!yaml.isMap(document.get('projects'))) document.set('projects', document.createNode({}));
+  document.setIn(['projects', name, 'workspace'], resolve(folder));
+  mkdirSync(dirname(deviceFile), {recursive: true});
+  atomic(deviceFile, document.toString());
 }
 // Local ledgers and Claude settings whose repository copy differs or is missing.
 export function unsynced(root: string, claudeDir: string) {

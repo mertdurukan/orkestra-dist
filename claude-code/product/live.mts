@@ -10,6 +10,7 @@ import {constants, setPriority, tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {isMain} from './fsutil.mts';
+import {atomicWrite} from './lean.mts';
 import {computerName, deviceSlug} from './ceiling-measure.mts';
 import {handoffChain, liveDocument, sessionKey} from './handoff.mts';
 import {ownerAuth} from './config-sync.mts';
@@ -68,8 +69,9 @@ export function saveLive(root: string, input: LiveInput, now = Date.now()): Live
   // Older readers also only see a snapshot when it matches this turn.
   const record = {...chat, snapshot, previous_snapshot: snapshot ? undefined : previous,
     snapshot_status: snapshot ? 'current' : input.push ? 'pending' : 'disabled'};
-  if (document !== null) writeFileSync(documentPath, document);
-  writeFileSync(recordPath, JSON.stringify(record, null, 2));
+  // Whole or not at all: the push reads this folder while another chat writes.
+  if (document !== null) atomicWrite(documentPath, document);
+  atomicWrite(recordPath, JSON.stringify(record, null, 2));
   prune(root, now);
   return {...record, directory, key};
 }
@@ -167,25 +169,27 @@ export function fetchLive(root: string): string[] {
 
 // One push at a time: a turn end during a running push marks `again`, the running one pushes once more, at most
 // one per LIVE_EVERY_MS. The waiting is in this detached process, never in the hook.
-export function pushCoalesced(root: string, wait: (ms: number) => void = sleep) {
+export function pushCoalesced(root: string, wait: (ms: number) => void = sleep): 'queued' | 'off' | 'same' | 'pushed' {
   const base = liveBase(root), lock = join(base, 'push.lock'), again = join(base, 'push.again'), stamp = join(base, 'push.last');
   mkdirSync(base, {recursive: true});
   try { if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) unlinkSync(lock); } catch { /* no lock */ }
   try { closeSync(openSync(lock, 'wx')); } catch { writeFileSync(again, ''); return 'queued'; }
+  let result: 'off' | 'same' | 'pushed' = 'pushed';
   try {
     for (let pass = 0; pass < 10; pass++) {
       rmSync(again, {force: true});
       const since = Date.now() - mtime(stamp);
       if (since < LIVE_EVERY_MS) wait(LIVE_EVERY_MS - since);
-      const result = pushLive(root);
+      result = pushLive(root);
       writeFileSync(stamp, '');
-      if (result === 'off' || !existsSync(again)) return result;
+      if (result === 'off' || !existsSync(again)) break;
     }
-    return 'pushed';
   } catch (error) {
     writeFileSync(again, ''); // Let the next turn retry even if its transcript did not change.
     throw error;
   } finally { rmSync(lock, {force: true}); }
+  // A turn end between the last look at `again` and the release found the lock taken and left its push to this one.
+  return existsSync(again) ? pushCoalesced(root, wait) : result;
 }
 const sleep = (ms: number) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
 

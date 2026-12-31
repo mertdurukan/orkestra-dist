@@ -12,7 +12,8 @@ import { atomic, parseText, setSetting, setWorkspace, validateConfig, validateDe
 import { doctor } from './doctor.mts';
 import { moveRoot } from './location.mts';
 import { turkish } from './config-messages.mts';
-import { connect, listRules, RULES_CHARS, saveRules, sync, syncStatus } from './config-sync.mts';
+import { listRules, RULES_CHARS, saveRules, syncStatus } from './config-sync.mts';
+import { claudeDirOf, setup, syncAll } from './portable.mts';
 
 export const FILES: Record<string, {title: string; help: string; empty: string; check: (value: unknown, root: string) => unknown}> = {
   'orchestrator.yaml': {title: 'Kurallar', help: 'Projelerin modu, GitHub/Jira/PostgreSQL izinleri, push dalları, limitler.',
@@ -148,7 +149,8 @@ export async function serveSettings(options: Options = {}): Promise<Running> {
       }
       if (url.pathname === '/api/sync') {
         const root = rootInfo(env).root;
-        const result = input.url !== undefined ? connect(root, String(input.url)) : sync(root);
+        // The whole sync, as `orkestra sync`: ledgers and Claude settings too, one at a time (ADR-0604).
+        const result = input.url !== undefined ? setup(root, claudeDirOf(env), String(input.url)) : syncAll(root, claudeDirOf(env));
         return send(res, 200, {result, ...snapshot(env, cwd)});
       }
       return send(res, 404, {error: 'not found'});

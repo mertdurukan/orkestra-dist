@@ -6,7 +6,7 @@ import {spawnSync} from 'node:child_process';
 import {branchMatches} from './policy.mts';
 import {aiBranch, attribution} from './ai-izi.mts';
 import {type Bag, type HookEvent, pick, reader} from './hook-event.mts';
-import {type Word, invoked, placePath, powershellArgs, segments, substitutions,
+import {type Word, commandStart, invoked, placePath, powershellArgs, segments, substitutions,
   withoutBodies} from './shell-lines.mts';
 
 // A force push rewrites remote history. Only a push the line runs counts, as in `externalAction`:
@@ -26,11 +26,11 @@ export function forcePush(command: string | undefined) {
 }
 function sqlAction(sql: string): string | null {
   if (/\b(?:grant|revoke)\b|\b(?:create|alter|drop)\s+(?:role|user)\b/i.test(sql)) return 'manage_roles';
-  if (/\b(?:create|alter|drop|truncate)\s+(?:table|schema|index|view|database|function|sequence)\b/i.test(sql)) return 'ddl';
+  if (/\b(?:create|alter|drop|truncate)\s+(?:or\s+replace\s+)?(?:(?:global|local|temp|temporary|unlogged|unique|materialized|recursive)\s+)*(?:table|schema|index|view|database|function|procedure|trigger|sequence)\b/i.test(sql)) return 'ddl';
   // TRUNCATE without TABLE and LOCK take ACCESS EXCLUSIVE-class locks that stall every reader (ADR-0389).
   if (/\btruncate\s+(?:only\s+)?[\w."]+|\block\s+(?:table\b|[\w."]+\s+in\s+[a-z ]+\bmode\b)/i.test(sql)) return 'ddl';
   if (/\binsert\s+into\b/i.test(sql)) return 'create';
-  if (/\bupdate\s+[\w."]+\s+set\b/i.test(sql)) return 'update';
+  if (/\bupdate\s+(?:only\s+)?[\w."]+(?:\s+(?:as\s+)?\w+)?\s+set\b/i.test(sql)) return 'update';
   if (/\bdelete\s+from\b/i.test(sql)) return 'delete';
   return null;
 }
@@ -191,13 +191,14 @@ export function gitPlaces(command: string, cwd: string, match: (words: Word[], a
   for (const segment of segments(withoutBodies(command))) {
     if (segment.group === '(') { frames.push({directory, stack: [...stack]}); continue; }
     if (segment.group === ')') { const frame = frames.pop(); if (frame) ({directory} = frame), stack.splice(0, stack.length, ...frame.stack); continue; }
-    const words = segment.words, head = words[0]?.dynamic ? '' : words[0]?.text.toLowerCase();
+    // `GIT_SSH_COMMAND=x git -C ...` is the git run the reader found too.
+    const words = commandStart(segment.words).words, head = words[0]?.dynamic ? '' : words[0]?.text.toLowerCase();
     if (head === 'cd' || head === 'chdir' || head === 'set-location' || head === 'sl') directory = words.length > 1 ? moved(words.slice(1)) : null;
     else if (head === 'pushd' || head === 'push-location') { stack.push(directory); directory = moved(words.slice(1)); }
     else if (head === 'popd' || head === 'pop-location') directory = stack.length ? stack.pop()! : null;
     const at = gitIndex(words);
     if (at === undefined || !match(words, at)) continue;
-    if (directory === null) return null;
+    if (directory === null || segment.words.some(word => /^GIT_(?:DIR|WORK_TREE)=/.test(word.text))) return null;
     let repo = directory;
     for (let index = 1; index < at; index++) {
       const word = words[index];
@@ -237,25 +238,41 @@ export function pushRefusal(event: HookEvent, github: Bag): {key: string; arg: s
 // remove X; PATCH …/git/refs/heads/X moves it, a rewrite with `force=true` or a body from a file (`--input`).
 // 'unknown' when a dynamic word may hide such a write; undefined for anything else (reads, tags, other paths).
 const GH_REF = /^\/?repos\/[^/]+\/[^/]+\/(?:git\/refs\/heads\/(.+)|branches\/(.+)\/rename)$/;
+// POST …/git/refs opens the branch of `ref`, POST …/merges writes to `base`, PUT and DELETE …/contents/… to `branch`.
+const GH_FIELD: [RegExp, RegExp, string][] = [[/^\/?repos\/[^/]+\/[^/]+\/git\/refs$/, /^POST$/, 'ref'],
+  [/^\/?repos\/[^/]+\/[^/]+\/merges$/, /^POST$/, 'base'], [/^\/?repos\/[^/]+\/[^/]+\/contents\//, /^(?:PUT|DELETE)$/, 'branch']];
 const GH_VALUE = /^(?:-H|--header|-q|--jq|-t|--template|--hostname|--cache|-p|--preview)$/;
 function ghRefWrite(words: Word[]): {branch: string; deleting: boolean; force: boolean} | 'unknown' | undefined {
   if (words[0]?.dynamic || words[0]?.text.toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '') !== 'gh' || words[1]?.text !== 'api') return undefined;
-  let method: string | undefined, endpoint: string | undefined, fields = false, force = false, input = false, hidden = false;
+  let method: string | undefined, endpoint: Word | undefined;
+  const named: Record<string, Word> = {};
+  let fields = false, force = false, input = false, hidden = false;
   for (let at = 2; at < words.length; at++) {
     const text = words[at].text, eq = text.indexOf('=');
     hidden ||= words[at].dynamic;
     const [flag, inline] = text.startsWith('--') && eq > 0 ? [text.slice(0, eq), text.slice(eq + 1)] : /^-X./.test(text) ? ['-X', text.slice(2)] : [text, undefined];
     const value = () => { hidden ||= inline === undefined && !!words[at + 1]?.dynamic; return inline ?? words[++at]?.text ?? ''; };
     if (flag === '-X' || flag === '--method') method = value().toUpperCase();
-    else if (/^(?:-f|-F|--field|--raw-field)$/.test(flag)) { fields = true; force ||= /^force=(?:true|1)?$/i.test(value()); }
+    else if (/^(?:-f|-F|--field|--raw-field)$/.test(flag)) {
+      fields = true;
+      const from = words[inline === undefined ? at + 1 : at], pair = value(), cut = pair.indexOf('=');
+      force ||= /^force=(?:true|1)?$/i.test(pair);
+      if (cut > 0) named[pair.slice(0, cut)] = {text: pair.slice(cut + 1), dynamic: !!from?.dynamic};
+    }
     else if (flag === '--input') { input = true; value(); }
     else if (GH_VALUE.test(flag)) value();
-    else if (!flag.startsWith('-')) endpoint ??= flag;
+    else if (!flag.startsWith('-')) endpoint ??= words[at];
   }
   const verb = method ?? (fields || input ? 'POST' : 'GET');
   if (verb === 'GET') return undefined;
-  if (hidden) return /refs|branches/.test(words.map(w => w.text).join(' ')) ? 'unknown' : undefined;
-  const match = endpoint ? GH_REF.exec(endpoint.split('?')[0]) : null;
+  const path = endpoint?.text.split('?')[0] ?? '', wanted = GH_FIELD.find(([place, verbs]) => place.test(path) && verbs.test(verb))?.[2];
+  if (wanted) {
+    const field = named[wanted], branch = field?.text.replace(/^refs\/heads\//, '') ?? '';
+    if (!field || field.dynamic) return 'unknown';   // a body from a file, or the default branch
+    return /^refs\/(?!heads\/)/.test(branch) ? undefined : {branch, deleting: false, force: false};
+  }
+  if (hidden) return /refs|branches/.test(words.map(w => w.text).join(' ')) || /\/(?:merges$|contents\/)/.test(path) ? 'unknown' : undefined;
+  const match = GH_REF.exec(path);
   if (!match) return undefined;
   // An encoded name (`feature%2Fx`) fails the branch test later and stays closed.
   const branch = match[1] ?? match[2];
@@ -265,6 +282,9 @@ function ghRefWrite(words: Word[]): {branch: string; deleting: boolean; force: b
 // `gh [-R repo] pr create|edit|comment|close|merge` → the action.
 function ghPr(words: Word[]) {
   if (words[0]?.dynamic || words[0]?.text.toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '') !== 'gh') return undefined;
+  // `gh api -X PUT repos/o/r/pulls/5/merge` merges too; without PUT it only asks.
+  if (words[1]?.text === 'api') return words.some(word => /^\/?repos\/[^/]+\/[^/]+\/pulls\/[^/]+\/merge$/.test(word.text))
+    && words.some(word => /^(?:-X|--method=)?PUT$/i.test(word.text)) ? 'merge' : undefined;
   let index = 1;
   while (words[index] && words[index].text.startsWith('-')) index += /^(?:-R|--repo)$/.test(words[index].text) ? 2 : 1;
   const action = words[index]?.text === 'pr' ? words[index + 1]?.text.toLowerCase() : undefined;

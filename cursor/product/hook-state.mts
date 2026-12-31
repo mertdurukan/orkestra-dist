@@ -98,6 +98,7 @@ export function turn(state: HookState, prompt: string, now: number) {
   // A fault report brings the root-cause note (ADR-0381, no lock: ADR-0422); an automated message keeps the turn's state.
   if (!automated(prompt)) {
     state.failures = {};
+    state.pending = [];   // each one reads the whole transcript at every event until its exit code shows
     state.diagnose = diagnosisTurn(prompt) || undefined;
   }
 }

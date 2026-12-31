@@ -3,7 +3,7 @@
 // the run's diff is read, checked (protected paths, secrets, the task's paths, the done check) and only then
 // applied to the workspace. The worktree starts from the workspace as it is: HEAD, its uncommitted changes and
 // its untracked files that git does not ignore (an ignored `.env` never enters it).
-import {spawn, spawnSync} from 'node:child_process';
+import {type ChildProcess, spawn, spawnSync} from 'node:child_process';
 import {cpSync, existsSync, lstatSync, mkdirSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {dirname, join, resolve} from 'node:path';
 
@@ -132,6 +132,23 @@ export function childEnv(who: 'gpt' | 'gemini' | 'cursor' | 'claude' | 'check', 
 
 // ---- the done check, run by Orkestra, never taken from the agent's word ----
 
+// ADR-0604: at the time limit everything the command started ends too, and its pipes are closed: a program it had
+// started kept them open, `close` never came and the run hung. Not a process group of its own: an interrupt of the
+// caller must keep reaching the command.
+export function stopTree(child: ChildProcess) {
+  const children = new Map<number, number[]>(), all = [child.pid!];
+  if (process.platform !== 'win32') for (const line of (spawnSync('ps', ['-Ao', 'pid=,ppid='], {encoding: 'utf8', timeout: 10_000}).stdout ?? '').split('\n')) {
+    const [pid, parent] = line.trim().split(/\s+/).map(Number);
+    if (pid) children.set(parent, [...(children.get(parent) ?? []), pid]);
+  }
+  for (let at = 0; at < all.length; at++) all.push(...(children.get(all[at]) ?? []));
+  for (const signal of ['SIGTERM', 'SIGKILL'] as const) setTimeout(() => {
+    for (const pid of all.slice(1)) try { process.kill(pid, signal); } catch { /* gone */ }
+    child.kill(signal);
+    if (signal === 'SIGKILL') { child.stdout?.destroy(); child.stderr?.destroy(); }
+  }, signal === 'SIGTERM' ? 0 : STOP_GRACE_MS);
+}
+const STOP_GRACE_MS = 2000;
 export const CHECK_TIMEOUT_MS = 15 * 60_000, CHECK_TAIL = 2000;
 export type Check = {command: string; ok: boolean; exit: number | null; seconds: number; tail: string};
 export function runCheck(command: string, cwd: string, timeout = CHECK_TIMEOUT_MS): Promise<Check> {
@@ -140,7 +157,7 @@ export function runCheck(command: string, cwd: string, timeout = CHECK_TIMEOUT_M
     let output = '';
     const child = spawn(command, {cwd, shell: true, windowsHide: true, env: childEnv('check'), stdio: ['ignore', 'pipe', 'pipe']});
     const keep = (chunk: Buffer) => { output = (output + chunk.toString()).slice(-64 * 1024); };
-    const timer = setTimeout(() => { child.kill(); output += '\ntimed out after ' + Math.round(timeout / 1000) + ' s'; }, timeout);
+    const timer = setTimeout(() => { stopTree(child); output += '\ntimed out after ' + Math.round(timeout / 1000) + ' s'; }, timeout);
     child.stdout.on('data', keep); child.stderr.on('data', keep);
     const finish = (exit: number | null) => { clearTimeout(timer); done({command, ok: exit === 0, exit, seconds: Math.round((Date.now() - t0) / 100) / 10, tail: output.trim().slice(-CHECK_TAIL)}); };
     child.on('error', error => { output += '\n' + error.message; finish(null); });

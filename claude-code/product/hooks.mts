@@ -408,9 +408,8 @@ function decide(event: HookEvent, context: Context): Outcome {
   if (credentialRead(event)) return deny('credential');
   const trace = aiTrace(event);
   if (trace) return deny('ai_trace', trace);
-  if (event.tool === 'shell' && event.command && settingsCommand(event.command)) {
-    if (context.settings) return {decision:'allow'};
-    // The rest of the line still meets the gates below.
+  // Asked for in this turn or approved, the rest of the line still meets the gates below.
+  if (event.tool === 'shell' && event.command && settingsCommand(event.command) && !context.settings) {
     const asked = consent('orkestra.settings', 'settings');
     if (asked.decision !== 'allow') return asked;
   }
@@ -856,7 +855,8 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
     if (released.length) state.watched = [...new Set([...(state.watched ?? []), ...released])].slice(-50);
     state.locked = undefined;
   } else if (state.locked) {
-    renewLocks(root, holder, now, event.phase === 'pre' && event.tool === 'shell' ? LOCK_INFLIGHT_MS : LOCK_TTL_MS);
+    renewLocks(root, holder, now, event.phase === 'pre' && event.tool === 'shell' ? LOCK_INFLIGHT_MS : LOCK_TTL_MS,
+      event.tool === 'shell' || !['pre', 'post', 'failed'].includes(event.phase));
   }
   // Read comes for the viewable copy (ADR-0409, `handle`) and the work state document (ADR-0473); it moves no counter.
   if (event.phase === 'post' && isReadTool(event.name)) { noteRead(root, env, event, state); save(); return {}; }
@@ -1103,7 +1103,7 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
       }
       if (event.tool === 'shell' && event.command) {
         const command = event.command.trim();
-        if (Object.values(state.failures).some(failure => failure.command === command)) {
+        if (Object.values(state.failures).some(failure => failure.command === redact(command))) {
           const tree = treeFingerprint(workspace);
           context.loop = !!tree && !!state.failures[digest([command, tree])];
           if (context.loop && store && task) store.event(task.id, 'loop', {command});

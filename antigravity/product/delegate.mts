@@ -17,7 +17,7 @@ import {findProject, loadProfile} from './policy.mts';
 import {cursorInstall} from './cursor-bin.mts';
 export {cursorInstall};
 import {subagentAllowed} from './model-guard.mts';
-import {apply, childEnv, cleanup, collect, gate, isolate, keep, reset, runCheck, type Check, type Isolation} from './delegate-isolate.mts';
+import {apply, childEnv, cleanup, collect, gate, isolate, keep, reset, runCheck, stopTree, type Check, type Isolation} from './delegate-isolate.mts';
 
 export const PROVIDERS = ['gpt', 'gemini', 'cursor', 'claude'] as const;
 export type Provider = typeof PROVIDERS[number];
@@ -390,7 +390,7 @@ function runProcess(command: string, args: string[], input: string, cwd: string,
   return new Promise(done => {
     let stdout = '', stderr = '';
     const child = spawn(command, args, {cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], ...(env ? {env} : {})});
-    const timer = setTimeout(() => { child.kill(); stderr += '\ntimed out after ' + Math.round(timeout / 1000) + ' s'; }, timeout);
+    const timer = setTimeout(() => { stopTree(child); stderr += '\ntimed out after ' + Math.round(timeout / 1000) + ' s'; }, timeout);
     child.stdout.on('data', chunk => { stdout += chunk; });
     child.stderr.on('data', chunk => { stderr += chunk; });
     child.on('error', error => { clearTimeout(timer); done({code: null, stdout, stderr, error: error.message}); });

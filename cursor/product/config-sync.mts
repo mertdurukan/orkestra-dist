@@ -95,7 +95,8 @@ export function saveRules(root: string, slug: string, text: string) {
 // ---- sync repository ----------------------------------------------------------------------------
 type Run = {ok: boolean; out: string; err: string};
 function git(dir: string, args: string[], timeout = 120_000, env: Record<string, string> = {}): Run {
-  const result = spawnSync('git', args, {cwd: dir, encoding: 'utf8', windowsHide: true, timeout,
+  // Paths as they are: git quotes a name outside ASCII, and the quoted one matches no file.
+  const result = spawnSync('git', ['-c', 'core.quotepath=off', ...args], {cwd: dir, encoding: 'utf8', windowsHide: true, timeout,
     env: {...process.env, GIT_TERMINAL_PROMPT: '0', ...env}});
   return {ok: result.status === 0, out: (result.stdout ?? '').trim(), err: (result.stderr ?? result.error?.message ?? '').trim()};
 }
@@ -191,9 +192,34 @@ export function connect(root: string, url: string, now = Date.now()) {
   }
 }
 
+const names = (dir: string, args: string[]) => git(dir, args).out.split('\n').filter(Boolean);
+// The unsent commits become one, so a conflict is decided once; the local files the repository may win over are kept aside.
+function squash(root: string, dir: string, now: number, conflicts: 'local' | 'repository') {
+  const base = must(dir, ['merge-base', 'HEAD', `origin/${BRANCH}`], 'merge-base');
+  if (conflicts === 'repository') {
+    const theirs = new Set(names(dir, ['diff', '--name-only', base, `origin/${BRANCH}`]));
+    for (const path of names(dir, ['diff', '--name-only', base, 'HEAD'])) {
+      if (!theirs.has(path) || !existsSync(join(dir, path))) continue;
+      const target = join(root, 'sync-backup', new Date(now).toISOString().replace(/[:.]/g, '-'), path);
+      mkdirSync(dirname(target), {recursive: true});
+      copyFileSync(join(dir, path), target);
+    }
+  }
+  if (Number(must(dir, ['rev-list', '--count', `${base}..HEAD`], 'rev-list')) < 2) return;
+  const message = must(dir, ['log', '-1', '--format=%s'], 'log');
+  must(dir, ['reset', '-q', '--soft', base], 'reset');
+  commitAll(dir, message);
+}
+// What `-X` leaves open: a file one side deleted. It is taken whole from the chosen side.
+function decide(dir: string, files: string[], side: string) {
+  for (const file of files) git(dir, git(dir, ['cat-file', '-e', `${side}:${file}`]).ok ? ['checkout', side, '--', file] : ['rm', '-q', '-f', '--', file]);
+  return files.length > 0 && git(dir, ['-c', 'core.editor=true', ...identity(dir), 'rebase', '--continue']).ok;
+}
+
 // Commit local changes, take the repository's (rebase), push. A conflict aborts the rebase: the local
-// change stays in its commit and the reason is returned as an error.
-export function sync(root: string, now = Date.now()) {
+// change stays in its commit and the reason is returned as an error. The user's answer (ADR-0604) decides the
+// conflicting lines: `local` or `repository`, whose local files are first copied to `sync-backup/<time>/`.
+export function sync(root: string, now = Date.now(), conflicts?: 'local' | 'repository') {
   const dir = configDir(root);
   if (!connected(root)) throw new Error('eşitleme deposu bağlı değil');
   const committed = commitAll(dir, `Orkestra ayarları ${new Date(now).toISOString().slice(0, 16).replace('T', ' ')}`);
@@ -202,10 +228,15 @@ export function sync(root: string, now = Date.now()) {
   let pulled = 0;
   if (remoteHas(dir)) {
     pulled = Number(git(dir, ['rev-list', '--count', `HEAD..origin/${BRANCH}`]).out || 0);
-    if (pulled && !git(dir, [...identity(dir), 'rebase', '-q', `origin/${BRANCH}`]).ok) {
-      const files = git(dir, ['diff', '--name-only', '--diff-filter=U']).out.split('\n').filter(Boolean);
-      git(dir, ['rebase', '--abort']);
-      throw new Error(`çakışma (${files.join(', ') || 'bilinmeyen dosya'}): yerel değişiklik commit'te duruyor; dosyayı düzeltip yeniden eşitle`);
+    if (pulled && conflicts) squash(root, dir, now, conflicts);
+    // In a rebase `ours` is the repository and `theirs` the local commit.
+    const side = conflicts ? ['-X', conflicts === 'local' ? 'theirs' : 'ours'] : [];
+    if (pulled && !git(dir, [...identity(dir), 'rebase', '-q', ...side, `origin/${BRANCH}`]).ok) {
+      const files = names(dir, ['diff', '--name-only', '--diff-filter=U']);
+      if (!conflicts || !decide(dir, files, conflicts === 'local' ? 'REBASE_HEAD' : 'HEAD')) {
+        git(dir, ['rebase', '--abort']);
+        throw new Error(`çakışma (${files.join(', ') || 'bilinmeyen dosya'}): yerel değişiklik commit'te duruyor. Bu cihazdakini tutmak için: orkestra sync --conflicts local; depodakini almak için: orkestra sync --conflicts repository`);
+      }
     }
   }
   const ahead = remoteHas(dir) ? Number(git(dir, ['rev-list', '--count', `origin/${BRANCH}..HEAD`]).out || 0)

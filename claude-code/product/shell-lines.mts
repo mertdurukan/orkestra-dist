@@ -93,8 +93,8 @@ export function withoutBodies(command: string, bodies?: string[], expanding?: st
       if (quote) { if (char === quote) quote = ''; else if (char === '\\' && quote === '"') index++; continue; }
       if (char === "'" || char === '"') { quote = char; continue; }
       if (char !== '<' || line[index + 1] !== '<' || line[index - 1] === '<' || line[index + 2] === '<') continue;
-      const match = /^<<(-?)\s*(['"]?)([A-Za-z_][\w-]*)\2/.exec(line.slice(index));
-      if (match) { pending.push({word: match[3], dash: match[1] === '-', quoted: !!match[2]}); index += match[0].length - 1; }
+      const match = /^<<(-?)\s*(?:(['"]?)([A-Za-z_][\w-]*)\2|\\([A-Za-z_][\w-]*))/.exec(line.slice(index));
+      if (match) { pending.push({word: match[3] ?? match[4], dash: match[1] === '-', quoted: !!(match[2] || match[4])}); index += match[0].length - 1; }
     }
   }
   return kept.join('\n');
@@ -183,8 +183,8 @@ export function segments(text: string): Segment[] {
       if (text[index + 1] === '>' || text[index + 1] === '|') index++;
       if (text[index + 1] === '&') {
         index++;
-        while (/[\d-]/.test(text[index + 1] ?? '')) index++;
-        continue;
+        // `>&2` joins a stream; `>& file` writes the file.
+        if (/[\d-]/.test(text[index + 1] ?? '')) { while (/[\d-]/.test(text[index + 1] ?? '')) index++; continue; }
       }
       redirect = true; continue;
     }
@@ -205,7 +205,7 @@ export function segments(text: string): Segment[] {
 // The bodies a program reads from stdin: its own heredocs. A text another command of the line writes
 // (`cat > a.mts <<'E' ... E` before `python - <<'E'`) was read as that program's code and asked for approval.
 // With none of its own (a pipe, a group, a here-string), or bodies that cannot be paired, it is every body.
-function stdinBodies(list: Segment[], at: Segment, bodies: string[]): string[] {
+export function stdinBodies(list: Segment[], at: Segment, bodies: string[]): string[] {
   const counts = list.map(item => item.heredocs ?? 0), before = list.indexOf(at);
   if (!at.heredocs || counts.reduce((sum, count) => sum + count, 0) !== bodies.length) return bodies;
   const start = counts.slice(0, before).reduce((sum, count) => sum + count, 0);
@@ -448,9 +448,9 @@ export function drivePath(text: string) {
   const match = /^\/(?:cygdrive\/)?([a-z])(\/.*)?$/i.exec(text);
   return match ? match[1].toUpperCase() + ':' + (match[2] ?? '/') : text;
 }
-// A command another shell runs: `cmd /c X`, `bash -c X`, `powershell -Command X`. `undefined`: no
+// A command another shell or `eval` runs: `cmd /c X`, `bash -c X`, `powershell -Command X`. `undefined`: no
 // nested command; `null`: one that cannot be read (`-EncodedCommand`).
-function nestedCommand(words: Word[]): string | null | undefined {
+export function nestedCommand(words: Word[]): string | null | undefined {
   const head = words[0]?.text.toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '');
   const rest = words.slice(1), text = (list: Word[]) => list.map(item => item.text).join(' ');
   if (head === 'cmd') {
@@ -459,8 +459,9 @@ function nestedCommand(words: Word[]): string | null | undefined {
   }
   if (head && /^(?:bash|sh|zsh|dash|ksh|ash)$/.test(head)) {
     const at = rest.findIndex(item => /^-[a-z]*c[a-z]*$/.test(item.text));
-    return at < 0 || !rest[at + 1] ? undefined : rest[at + 1].text;
+    return at < 0 ? undefined : rest.slice(at + 1).find(item => !item.text.startsWith('-'))?.text;
   }
+  if (head === 'eval') return text(rest);
   if (head === 'powershell' || head === 'pwsh') {
     if (rest.some(item => /^-(?:e|ec|enc\w*)$/i.test(item.text))) return null;
     const at = rest.findIndex(item => /^-c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?$/i.test(item.text));
@@ -497,6 +498,11 @@ export function substitutions(command: string) {
   }
   return found;
 }
+// `node --eval=CODE` and `python -cCODE` as the switch and its code, two words.
+const attached = (words: Word[], program: string) => words.flatMap((item, index) => {
+  const match = index ? (/^py/.test(program) ? /^(-c)([\s\S]+)$/ : /^(--(?:eval|print))=([\s\S]*)$/).exec(item.text) : null;
+  return match ? [{text: match[1], dynamic: false}, {text: match[2], dynamic: item.dynamic}] : [item];
+});
 // ---- write calls inside program text (inline `-c`/`-e` code, PowerShell .NET calls) ------------------
 // String literals are cut out first (`\x01N\x01`), so a call spelled inside a string is data, and an
 // argument that is exactly one literal is a placeable path. A literal is dynamic when it interpolates
@@ -650,7 +656,7 @@ function codeWrites(code: string, templates: boolean, place: (item: Word | null)
 // argument reads its program from stdin (a heredoc body here).
 const INTERPRETER = /^(?:python[\d.]*|py|pypy\d*|node|bun|deno|ruby|perl|php)$/;
 const CODE_SWITCH = /^(?:-c|-e|-E|-p|-r|--eval|--print|eval)$/;
-const SHELLS = /^(?:bash|sh|zsh|dash|ksh|ash|pwsh|powershell)$/;
+export const SHELLS = /^(?:bash|sh|zsh|dash|ksh|ash|pwsh|powershell)$/;
 const MAX_SCRIPT = 64 * 1024, MAX_DEPTH = 3;
 // Commands whose output is text the shell itself produced (ADR-0384): `sed -i`, `perl -i`, `tee`,
 // PowerShell content writers. A copy, move or delete keeps the bytes and is no authored write.
@@ -751,8 +757,9 @@ export function shellTargets(command: string, cwd: string, start: string | null 
     if (segment.group === '(') { frames.push({directory, stack: [...stack]}); continue; }
     if (segment.group === ')') { const frame = frames.pop(); if (frame) ({directory, stack} = frame); continue; }
     // xargs keeps its own words: writerTargets reads its input as unknown targets.
-    const start = commandStart(segment.words), words = start.fed ? segment.words : start.words, head = words[0]?.text.toLowerCase();
+    const start = commandStart(segment.words), head = (start.fed ? segment.words : start.words)[0]?.text.toLowerCase();
     const program = head?.replace(/^.*[\\/]/, '').replace(/\.exe$/, '') ?? '';
+    const words = start.fed ? segment.words : INTERPRETER.test(program) ? attached(start.words, program) : start.words;
     // Only switches after the program: it reads its program from stdin.
     const fromStdin = () => readsStdin(words);
     if (head === 'cd' || head === 'chdir' || head === 'set-location' || head === 'sl') directory = moved(words.slice(1));
@@ -806,7 +813,7 @@ export function shellTargets(command: string, cwd: string, start: string | null 
 }
 // A shell or interpreter reads its program from stdin when no program argument follows its switches, or
 // when that argument is `-` (`python - <path> <<EOF` hands the body its arguments; the body went unread).
-function readsStdin(words: Word[]) {
+export function readsStdin(words: Word[]) {
   const first = words.slice(1).find(item => item.dynamic || !item.text.startsWith('-') || item.text === '-');
   return !first || !first.dynamic && first.text === '-';
 }
@@ -821,7 +828,9 @@ function readsStdin(words: Word[]) {
 const RUNNER = /\b(?:subprocess|child_process|execa|pty|commands|system|popen|\w*spawn\w*|\w*exec\w*|eval|compile|Function|require|__import__|importlib|runpy|Deno|Bun|shell_exec|passthru|proc_open|pcntl_\w+|qx|Process|Start-Process|Invoke-Expression|iex|Invoke-Command|startfile|getattr|setattr|__builtins__|builtins|globals|locals|vars|__dict__|__getattribute__|__class__|__subclasses__|breakpoint|modules|constructor|globalThis|module|Reflect|Kernel|send|public_send|Open3|ctypes)\b|\bglobal\s*[.[]|\bprocess\s*(?:\[|\.\s*(?!(?:argv|env|stdout|stderr|exit|exitCode|cwd|platform)\b)\w)|%x|\bimport\s*\(|\bimport\b[^\n;]*\bfrom\s*\x01|^\s*import\s*\x01|[`$]/m;
 const SAFE_MODULES = /^(?:re|json|os|sys|pathlib|textwrap|difflib|collections|itertools|functools|datetime|time|math|string|glob|fnmatch|codecs|io|unicodedata|hashlib|base64|typing|dataclasses|enum|statistics|random|copy|pprint|csv)$/;
 const inert = (code: string, python: boolean) => {
-  const text = literals(code.replace(/("""|''')[\s\S]*?\1/g, "''"), false).text;
+  // One pass from the left, so a triple quote inside a string or a comment opens nothing.
+  const text = literals(python ? code.replace(/("""|''')[\s\S]*?\1|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'|#[^\n]*/g,
+    (all, triple) => triple ? "''" : all.startsWith('#') ? '' : all) : code, false).text;
   if (RUNNER.test(text) || !python && /\bopen\b/.test(code) && /["']\s*\||\|\s*["']/.test(code)) return false;
   for (const match of text.matchAll(/(?:^|[;\n])\s*(?:from\s+([\w.]+)\s+import\b|import\s+([\w.]+(?:\s*,\s*[\w.]+)*))/g))
     if ((match[1] ?? match[2]).split(',').some(name => !SAFE_MODULES.test(name.trim().split('.')[0]))) return false;
@@ -848,8 +857,11 @@ export function invoked(command: string, depth = 0): Invoked {
   for (const segment of list) {
     if (segment.group) continue;
     const own = stdinBodies(list, segment, bodies);
-    const start = commandStart(segment.words), words = start.fed ? segment.words : start.words;
+    const start = commandStart(segment.words);
+    let words = start.fed ? segment.words : start.words;
     if (!words.length) continue;
+    // The words xargs adds are unknown: one dynamic word stands for them.
+    if (start.fed && start.words.length) runs.push([...start.words, {text: '', dynamic: true}]);
     const nested = nestedCommand(words);
     if (nested === null) {
       // `-EncodedCommand` is Base64 of UTF-16LE text: read it as the command it is.
@@ -868,6 +880,7 @@ export function invoked(command: string, depth = 0): Invoked {
     if (unread) { code.push(text); live.push(text); }
     if (SHELLS.test(program) && fromStdin) { for (const body of own) merge(invoked(body, depth + 1)); continue; }
     if (INTERPRETER.test(program)) {
+      words = attached(words, program);
       const inline = words.findIndex((item, index) => index > 0 && CODE_SWITCH.test(item.text));
       const source = inline > 0 ? [words.slice(inline + 1).map(w => w.text).join(' ')] : fromStdin ? own : [];
       code.push(...source); live.push(...source.filter(item => !inert(item, /^py/.test(program))));

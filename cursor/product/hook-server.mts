@@ -64,14 +64,15 @@ export const codeVersion = (dir = HERE) => codeIdentity(dir).version;
 
 // What a caller (code `self` for data root `root`) does about the server that answered `current`:
 // `ours` same build and root; `keep` a newer build (it serves this session too); `replace` an older
-// build, the same build for another root, or the pre-ADR-0382 service; `foreign` another program.
+// build, any build for another root, or the pre-ADR-0382 service; `foreign` another program.
 // Two builds always order the same way, so two callers never take the port from each other in turn.
 export type Verdict = 'down' | 'ours' | 'keep' | 'replace' | 'foreign';
 export function judge(current: Health | null, self: Identity, root: string): Verdict {
   if (!current) return 'down';
   if (LEGACY_SERVICES.includes(current.service ?? '')) return 'replace';
   if (current.service !== SERVICE) return 'foreign';
-  if (current.version === self.version) return current.root === root ? 'ours' : 'replace';
+  if (current.root !== root) return 'replace';   // it would answer from another data folder
+  if (current.version === self.version) return 'ours';
   const built = Number(current.built) || 0;
   const newer = built !== self.built ? built > self.built : String(current.version) > self.version;
   return newer ? 'keep' : 'replace';

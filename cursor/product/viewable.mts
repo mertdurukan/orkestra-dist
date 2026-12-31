@@ -21,6 +21,8 @@ export function viewableCopy(root: string, cwd: string, file: string): string | 
   // A working folder inside the data root would copy the root into itself.
   const fromRoot = relative(root, cwd);
   if (!fromRoot.startsWith('..') && !isAbsolute(fromRoot)) return null;
+  // A document deleted meanwhile, or a name a text only mentions: nothing to copy.
+  if (!existsSync(source)) return null;
   const target = join(cwd, FOLDER, inner);
   try {
     exclude(cwd);

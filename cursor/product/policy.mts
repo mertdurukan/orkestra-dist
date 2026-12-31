@@ -395,7 +395,8 @@ export function setSetting(root: string, key: string, raw: string) {
   next.projects??={};
   let node: Mapping=parts[0]==='defaults' ? (next.defaults??={}) : (next.projects[identifier(parts[0])]??={});
   for (const part of parts.slice(1,-1)) node=(node[part]??={});
-  const value=settingValue(raw);
+  // A limit is a number; every other setting is text, a list or a boolean.
+  const value=parts.at(-2)==='limits' && /^\d+$/.test(String(raw).trim()) ? Number(raw) : settingValue(raw);
   const previous=node[parts.at(-1)!];
   node[parts.at(-1)!]=value;
   validateConfig(next);

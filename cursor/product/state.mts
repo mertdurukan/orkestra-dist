@@ -1,10 +1,11 @@
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { homedir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { writeViews } from './views.mts';
+import { renameWithRetry } from './fsutil.mts';
 
 // Supported platforms. Any model the profile allows may run on any platform (no fixed family).
 export const PLATFORMS: Record<string, string> = {'claude-code':'Claude Code', cursor:'Cursor', antigravity:'Antigravity'};
@@ -78,8 +79,11 @@ export function readText(path: string) {
   TEXTS.set(path, {stamp: now, text});
   return text;
 }
+// Whole or not at all: a hook in another process that read a half-written state began with an empty one and saved it.
 export function writeText(path: string, text: string) {
-  writeFileSync(path, text);
+  const temporary = path + '.' + process.pid + '.tmp';
+  try { writeFileSync(temporary, text); renameWithRetry(temporary, path); }
+  catch (error) { rmSync(temporary, {force: true}); throw error; }
   TEXTS.set(path, {stamp: stamp(path), text});
 }
 

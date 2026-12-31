@@ -15,7 +15,7 @@ import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {basename, dirname, extname, isAbsolute, join, relative, resolve} from 'node:path';
 import {redact} from './state.mts';
-import {checkout} from './memory.mts';
+import {checkout, projectMemory} from './memory.mts';
 import {workFolder} from './work-state.mts';
 import {realPath, renameWithRetry} from './fsutil.mts';
 
@@ -240,7 +240,9 @@ export function scan(folder: string, at = Date.now()) {
 // ---- freshness ----------------------------------------------------------------------------------
 // The ledger entry `K-n` of the folder's work (ADR-0448): its first line, or null.
 export function ledgerEntry(root: string, folder: string, id: string) {
-  const ledger = workFolder(root, folder).ledger;
+  let ledger = workFolder(root, folder).ledger;
+  // A ledger that came from another machine keeps the name its folder had there.
+  if (!existsSync(ledger)) ledger = projectMemory(root, folder);
   if (!existsSync(ledger)) return null;
   return new RegExp('^(?:## )?' + id + ' · .*$', 'm').exec(readFileSync(ledger, 'utf8'))?.[0] ?? null;
 }
