@@ -122,6 +122,7 @@ export function syncClaudeSettings(root: string, claudeDir: string, apply = fals
 // ADR-0539: Claude Code features that spend tokens unasked are off in the user settings: prompt suggestions (a forked
 // call after every turn; the env switch wins over every other source) and computer use (its tools). ADR-0540: the
 // `claude` profile section turns one back on (`on`); then the keys Orkestra wrote are taken back. Returns what differs.
+export const SKILL_CHARS = 200;
 export function quietClaude(claudeDir: string, apply = false, want: Bag = {}) {
   const file = join(claudeDir, 'settings.json');
   const settings = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
@@ -142,6 +143,11 @@ export function quietClaude(claudeDir: string, apply = false, want: Bag = {}) {
   if (want.computer_use === 'on') {
     if (at >= 0) { changes.push('computer use kapalı, ayar açık istiyor'); deny.splice(at, 1); }
   } else if (at < 0) { changes.push('computer use açık'); deny.push('mcp__computer-use'); }
+  // ADR-0613: each skill's listing description is cut to SKILL_CHARS (29.12.2026); `skill_descriptions: on` keeps them whole.
+  const cut = settings.skillListingMaxDescChars;
+  if (want.skill_descriptions === 'on') {
+    if (cut === SKILL_CHARS) { changes.push('skill açıklamaları kısaltılmış, ayar tam istiyor'); delete next.skillListingMaxDescChars; }
+  } else if (typeof cut !== 'number' || cut > SKILL_CHARS) { changes.push('skill açıklamaları ' + SKILL_CHARS + ' karakterle sınırlı değil'); next.skillListingMaxDescChars = SKILL_CHARS; }
   if (apply && changes.length) {
     next.env = env;
     next.permissions = {...settings.permissions, deny};

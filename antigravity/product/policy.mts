@@ -171,7 +171,7 @@ export function validateConfig(data: unknown) {
     if (p.archive!==undefined) for (const [key,item] of Object.entries(object(p.archive,['merge','branch','prepare','daily','hold'])))
       if (key==='hold' ? !Array.isArray(item) || item.some(path=>typeof path!=='string' || !path.trim()) : key==='merge' || key==='daily' ? typeof item!=='boolean' : typeof item!=='string' || !item.trim() || (key==='branch' && !/^\w[\w./-]*$/.test(item))) throw new Error('invalid setting: archive.' + key);
     // ADR-0540: Claude Code features Orkestra turns off (ADR-0539) come back with `on`; only the defaults section counts.
-    if (p.claude!==undefined) for (const [key,item] of Object.entries(object(p.claude,['prompt_suggestion','computer_use'])))
+    if (p.claude!==undefined) for (const [key,item] of Object.entries(object(p.claude,['prompt_suggestion','computer_use','skill_descriptions'])))
       if (!['on','off'].includes(item as string)) throw new Error('invalid setting: claude.' + key);
     if (p.mode!==undefined && !MODES.includes(p.mode)) throw new Error('invalid mode');
     if (p.imported_mode!==undefined && !MODES.includes(p.imported_mode)) throw new Error('invalid mode');

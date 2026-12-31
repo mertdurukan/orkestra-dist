@@ -10,6 +10,7 @@
 import {existsSync, readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {atomicWrite} from './lean.mts';
+import {loadProfile} from './policy.mts';
 
 // Name -> deny rules. The desktop app and the terminal name a claude.ai connector differently, so both
 // names are listed. The Claude Docs connector is named in the app by its claude.ai id (assumption: the
@@ -25,6 +26,9 @@ export const DEFAULT_BLOCKED: Record<string, string[]> = {
   visualize: ['mcp__visualize'],
   'computer-use': ['mcp__computer-use'],
   chrome: ['mcp__claude-in-chrome'],
+  // ADR-0613: tools that only suggest installing plugins or skills, and the self-paced wake-up (29.12.2026, every project).
+  suggestions: ['SuggestPluginInstall', 'SearchPlugins', 'SuggestSkills'],
+  wakeup: ['ScheduleWakeup'],
 };
 // Name -> skills that only serve the group's tools; they leave the listing while the group is blocked. The app's
 // `anthropic-skills:*` ones are not here: `skillOverrides` does not reach them (ADR-0581).
@@ -67,6 +71,10 @@ export function syncBlockedTools(root: string, claudeDir: string, apply = false,
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) throw new Error('invalid Claude settings: ' + file);
   const deny: string[] = Array.isArray(settings.permissions?.deny) ? settings.permissions.deny : [];
   const choices = loadChoices(choicesFile);
+  // ADR-0613: `defaults.claude.computer_use on` (ADR-0540) keeps its group open; before, every session start blocked it again.
+  let open = false;
+  try { open = loadProfile(root, 'default').policy?.claude?.computer_use === 'on'; } catch { /* no profile: the default list */ }
+  if (open && !choices.enabled.includes('computer-use')) choices.enabled.push('computer-use');
   const next = plan(deny, choices, managedBefore);
   const overrides = settings.skillOverrides && typeof settings.skillOverrides === 'object' ? settings.skillOverrides : {};
   const skills = skillPlan(overrides, choices);

@@ -278,7 +278,7 @@ export function syncProject(root: string, project: string, workspace: string, op
     stopped = true;
   }
   if (options.apply && stopped) atomicWrite(claudeJson(), JSON.stringify(config, null, 2));
-  return {project, managed: true, allowed: list, folders, stopped: keys};
+  return {project, managed: true, allowed: list, folders, stopped: keys, servers_changed: stopped};
 }
 
 // PreToolUse: the server of an `mcp__` call that the project's list leaves out, or null.
@@ -291,7 +291,7 @@ export function mcpRefusal(root: string, tool: string, project: string) {
   return allowedBy(list, id, aliases) ? null : aliases[id] ?? id;
 }
 
-const deviceProjects = (root: string): [string, string][] => {
+export const deviceProjects = (root: string): [string, string][] => {
   const file = join(root, 'config', 'device.yaml');
   const projects = existsSync(file) ? (parse(file) as any)?.projects ?? {} : {};
   return Object.entries(projects as Record<string, any>).filter(([, value]) => typeof value?.workspace === 'string').map(([name, value]) => [name, value.workspace]);

@@ -9,7 +9,9 @@ import { configCommand, loadProfile, parse } from './policy.mts';
 import { tableAge, unpricedModels } from './models.mts';
 import { legacyRoot, rootInfo, rootPath, runtimeRoot } from './state.mts';
 import { listRules, RULES_CHARS, slugOf, syncStatus } from './config-sync.mts';
-import { cursorModel, quietClaude, syncClaudeSettings } from './model-guard.mts';
+import { cursorModel, quietClaude, SKILL_CHARS, syncClaudeSettings } from './model-guard.mts';
+import { DEFAULT_BLOCKED, syncBlockedTools } from './tools.mts';
+import { deviceProjects, syncProject } from './project-tools.mts';
 import { commandFolder, commandStatus } from './location.mts';
 import { desktopMod } from './successor.mts';
 import { accountRepositories, brokenMaps, defaultRepository, findPathMap, findWorkspaces, githubAccounts, REPOSITORY, runTool, setup, syncAll, unmappedFolders, unsynced, type Run, runInstall } from './portable.mts';
@@ -463,8 +465,32 @@ export function doctor(root: string, options: Options = {}) {
     add('claude:yan-cagrilar', open.length ? 'warn' : 'ok', open.length
       ? open.join('; ') + (repair ? '' : '; düzeltmek için: orkestra doctor --repair (sonraki oturumdan geçerli)')
       : state('prompt_suggestion', 'prompt suggestion') + ', ' + state('computer_use', 'computer use')
+        + ', skill açıklamaları ' + (want.skill_descriptions === 'on' ? 'tam (ayarla)' : SKILL_CHARS + ' karakter')
         + (repair && quiet.changes.length ? ' (düzeltildi; sonraki oturumdan geçerli)' : ''));
   } catch (error) { add('claude:yan-cagrilar', 'warn', 'Claude Code ayarı okunamadı: ' + (error as Error).message); }
+
+  // ADR-0613: the token rules every session start applies, checked on this device: the blocked tool groups
+  // (ADR-0481) and each project's MCP list and tool rules (ADR-0524, ADR-0612); repair applies them.
+  try {
+    const blocked = syncBlockedTools(root, claudeDir, !!repair);
+    if (repair && blocked.changed && !repaired.includes(blocked.file)) repaired.push(blocked.file);
+    add('token:engelli-araclar', blocked.changed && !repair ? 'warn' : 'ok', blocked.changed
+      ? (repair ? 'düzeltildi (sonraki oturumdan geçerli)' : 'Claude ayarı engel listesinden farklı; düzeltmek için: orkestra doctor --repair')
+      : `${Object.keys(DEFAULT_BLOCKED).length - blocked.choices.enabled.length} grup kapalı` + (blocked.choices.enabled.length ? `; açık bırakılan: ${blocked.choices.enabled.join(', ')}` : ''));
+  } catch (error) { add('token:engelli-araclar', 'warn', 'Claude Code ayarı okunamadı: ' + (error as Error).message); }
+  // A test passing `home` must not read this computer's transcripts or ~/.claude.json.
+  if (options.home === undefined) for (const [project, workspace] of deviceProjects(root)) {
+    if (!existsSync(workspace)) continue;
+    try {
+      const result = syncProject(root, project, workspace, {apply: !!repair});
+      if (!result.managed) continue;
+      const drift = [...result.folders!.filter(item => item.changed).map(item => item.folder), ...(result.servers_changed ? ['~/.claude.json disabledMcpServers'] : [])];
+      if (repair) repaired.push(...drift.map(item => `${project} araç listesi: ${item}`));
+      add('token:proje-araclari:' + project, drift.length && !repair ? 'warn' : 'ok', drift.length
+        ? (repair ? 'düzeltildi (yeni sohbetten geçerli): ' : 'izin listesi uygulanmamış: ') + drift.join(', ') + (repair ? '' : '; düzeltmek için: orkestra doctor --repair')
+        : `${result.allowed!.length} sunucuya izin, ${result.folders!.length} klasörde uygulanmış`);
+    } catch (error) { add('token:proje-araclari:' + project, 'warn', 'denetlenemedi: ' + (error as Error).message); }
+  }
 
   // ADR-0544: the git hook against AI names (dal adı, atıf) and the attribution switches; repair writes them.
   // A test passing `home` keeps git's global configuration in that folder.
