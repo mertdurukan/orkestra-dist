@@ -262,7 +262,8 @@ function askedBlock(answer: string | null) {
   return at < 0 ? null : clip(answer!.slice(at).trim(), ASKED_CHARS);
 }
 // ADR-0434: the handoff state block of a text, from its heading on; null when it has none.
-export const STATE_CHARS = 8000;
+// ADR-0608: at 8000 the cut took the end of the block, its environment and commands (34 of 424 blocks).
+export const STATE_CHARS = 14000;
 export function stateBlock(text: string | undefined | null) {
   const at = text ? text.lastIndexOf(STATE_HEADING) : -1;
   return at < 0 ? null : clip(text!.slice(at + STATE_HEADING.length).trim(), STATE_CHARS) || null;
@@ -392,7 +393,7 @@ const headTail = (text: string, max: number) => text.length <= max ? text
 // ADR-0440: the requests of the chats before this one (from the previous handoff document) keep their own
 // budget, so a standing request ("never forget …") outlives one handoff; the handoff marker is no request.
 const ANSWERS_HEADING = '## Last answers';
-export const EARLIER_CHARS = 6000, UNSEEN_CHARS = 12000, CARRY_CHARS = 3000;
+export const EARLIER_CHARS = 6000, UNSEEN_CHARS = 12000, CARRY_CHARS = 4000;
 export const isMarker = (text: string) => MARKER.test(text) && text.length < 400;
 export function keepRequests(users: string[], budget = REQUEST_CHARS): [number, string][] {
   let numbered = users.map((text, index) => [index + 1, text] as [number, string]);
@@ -425,14 +426,14 @@ function firstMove(prompt: string | undefined, unseen: string | null, state: str
 }
 // ADR-0440: the decisions and open work of the handoff before that the new block does not repeat word for
 // word go on under their own heading (the live chain lost "next ring: …" when the last chat wrote a block).
-// An item is a top-level bullet with its indented lines; the list stops at CARRY_CHARS, newest first, so a
+// An item is a top-level bullet or numbered line (ADR-0608) with its indented lines; the list stops at CARRY_CHARS, newest first, so a
 // chain does not grow.
 function items(block: string, heading: RegExp) {
   const found: string[] = [];
   for (const section of block.split(/^## /m)) {
     if (!heading.test(section.split('\n')[0])) continue;
     for (const line of section.split('\n').slice(1)) {
-      if (/^- /.test(line)) found.push(line);
+      if (/^(?:- |\d+[.)] )/.test(line)) found.push(line.replace(/^\d+[.)] /, '- '));
       else if (/^\s+\S/.test(line) && found.length) found[found.length - 1] += '\n' + line;
     }
   }

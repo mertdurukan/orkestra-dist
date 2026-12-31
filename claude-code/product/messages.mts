@@ -12,7 +12,8 @@ const STATE_BLOCK = STATE_HEADING + '\n## Decisions\n- each decision made or app
   + '\n## Open work\n- each unfinished step, next one first, with its file or command'
   + '\n## Done\n- each open work item of the handoff this chat took over that it finished, word for word'
   + '\n## Results\n- each measured result, with the file or command output it lives in'
-  + '\n## Environment\n- facts learned from tools: systems, servers, databases and schemas, paths, read-only or production limits, errors and their causes (name secrets, never write their values)';
+  + '\n## Environment\n- facts learned from tools: systems, servers, databases and schemas, paths, read-only or production limits, errors and their causes (name secrets, never write their values)'
+  + '\n- commands and scripts the open work will run again, verbatim as they last worked, with their paths';
 export const MESSAGES: Record<string, Record<string, Text>> = {
   tr: {
     // ADR-0471: `devir kapalı` / `devir açık`; shown to the user only (the prompt is refused before any model call).
