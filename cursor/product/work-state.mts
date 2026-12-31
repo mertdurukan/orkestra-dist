@@ -181,11 +181,13 @@ export function workView(root: string, folder: string, chain?: string) {
   const ledger = existsSync(target.ledger) ? readFileSync(target.ledger, 'utf8') : '';
   const decisions = ledger.split(/\n(?=## |K-\d+ · )/).slice(1).filter(entry => !/ · geçersiz \(K-\d+\)/.test(entry.split('\n')[0]))
     .slice(-VIEW_DECISIONS).map(entry => '- ' + clip(flat(entry.replace(/^## /, '')), ENTRY_CHARS));
+  // ADR-0607: the view is cut at its end, so the newest results come first; a document without a summary says nothing.
+  const summaries = work.sections['Documents read'].filter(line => line.includes(' · summary: '));
   const lines = ['Folder: ' + work.folder, 'File: ' + file + ' (the work\'s state; update it with `orkestra work add|done`, do not rewrite it)',
     ...(decisions.length ? ['', '### Decisions (live entries of ' + target.ledger + ')', ...decisions] : []),
     '', '### Open work', ...(work.sections['Open work'].length ? work.sections['Open work'].map((line, index) => line.replace(/^- /, (index + 1) + '. ')) : ['- none recorded']),
-    ...(work.sections.Results.length ? ['', '### Results', ...work.sections.Results] : []),
-    ...(work.sections['Documents read'].length ? ['', '### Documents read (a summary here stands for the document while its size and time match; read again only what it lacks)',
-      ...work.sections['Documents read']] : [])];
+    ...(work.sections.Results.length ? ['', '### Results', ...[...work.sections.Results].reverse()] : []),
+    ...(summaries.length ? ['', '### Documents read (a summary here stands for the document while its size and time match; read again only what it lacks)',
+      ...summaries] : [])];
   return clip(lines.join('\n'), VIEW_CHARS);
 }
