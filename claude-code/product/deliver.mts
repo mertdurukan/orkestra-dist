@@ -40,25 +40,37 @@ function lock(file: string): boolean {
 const stampOf = (store: string) => join(store, 'orkestra-deliver.last');
 const fresh = (stamp: string) => { try { return Date.now() - statSync(stamp).mtimeMs < DAY; } catch { return false; } };
 
-// Waits until every GitHub run of the commit is over; null: all passed, or GitHub started none.
-async function checks(gh: Gh, cwd: string, sha: string, pause: number): Promise<string | null> {
-  const start = Date.now();
+// Tests that failed and then passed name themselves on such a line: in the pre-push output and in a run's annotations.
+const unstable = (text: string) => text.split('\n').filter(line => /\b(KARARSIZ|FLAKY)\b/.test(line)).map(line => line.trim());
+
+// Waits until every GitHub run of the commit is over. The pre-push tests passed on the same commit, so a red run is
+// first run again, once (ADR-0606); `current` is false when a newer push replaced this one: that run stays as it is.
+async function checks(gh: Gh, cwd: string, sha: string, pause: number, current: () => boolean): Promise<{red?: string; unstable: string[]}> {
+  const start = Date.now(), again = new Map<number, string>();   // run id: how to read its first failure
   for (;;) {
-    const listed = gh(['run', 'list', '--commit', sha, '--json', 'databaseId,name,status,conclusion,url'], cwd);
-    if (!listed.ok) return 'GitHub checks could not be read:\n' + tail(listed.all);
-    const runs = JSON.parse(listed.out || '[]') as {databaseId: number; name: string; status: string; conclusion: string; url: string}[];
-    if (runs.length && runs.every(item => item.status === 'completed')) {
+    const listed = gh(['run', 'list', '--commit', sha, '--json', 'databaseId,name,status,conclusion,url,attempt'], cwd);
+    if (!listed.ok) return {red: 'GitHub checks could not be read:\n' + tail(listed.all), unstable: []};
+    const runs = JSON.parse(listed.out || '[]') as {databaseId: number; name: string; status: string; conclusion: string; url: string; attempt: number}[];
+    // Right after the rerun GitHub may still list the first attempt.
+    if (runs.length && runs.every(item => item.status === 'completed' && !(again.has(item.databaseId) && item.attempt === 1))) {
       const bad = runs.filter(item => !['success', 'skipped', 'neutral'].includes(item.conclusion));
-      return bad.length ? bad.map(item => `${item.name}: ${item.conclusion} ${item.url}\n` + tail(gh(['run', 'view', String(item.databaseId), '--log-failed'], cwd).all)).join('\n') : null;
+      const log = (item: typeof runs[number]) => `${item.name}: ${item.conclusion} ${item.url}\n` + tail(gh(['run', 'view', String(item.databaseId), '--log-failed'], cwd).all);
+      const first = bad.filter(item => item.attempt === 1);
+      if (first.length && first.length === bad.length && current()) {
+        if (first.every(item => gh(['run', 'rerun', String(item.databaseId), '--failed'], cwd).ok
+          && again.set(item.databaseId, `${item.name}: first run failed, see gh run view ${item.databaseId} --attempt 1 --log-failed`))) continue;
+      }
+      const named = runs.flatMap(item => unstable(gh(['run', 'view', String(item.databaseId)], cwd).all));
+      return bad.length ? {red: bad.map(log).join('\n'), unstable: named} : {unstable: [...named, ...again.values()]};
     }
     // GitHub lists a run some seconds after the push; a push no workflow listens to never gets one.
-    if (!runs.length && Date.now() - start >= pause * 6) return null;
-    if (Date.now() - start > HOUR) return 'GitHub checks still running after an hour';
+    if (!runs.length && Date.now() - start >= pause * 6) return {unstable: []};
+    if (Date.now() - start > HOUR) return {red: 'GitHub checks still running after an hour', unstable: []};
     await new Promise(done => setTimeout(done, pause));
   }
 }
 
-export async function deliver(root: string, cwd: string, options: {gh?: Gh; pause?: number; daily?: boolean} = {}): Promise<{ok: boolean; report: string; held?: boolean}> {
+export async function deliver(root: string, cwd: string, options: {gh?: Gh; pause?: number; daily?: boolean} = {}): Promise<{ok: boolean; report: string; held?: boolean; unstable?: string}> {
   const project = findProject(root, cwd)?.project;
   const archive = project ? loadProfile(root, project).policy?.archive : undefined;
   const branch = archive?.branch as string | undefined;
@@ -100,8 +112,11 @@ export async function deliver(root: string, cwd: string, options: {gh?: Gh; paus
     // The queue follows the rebased commits unless a chat added work meanwhile; the next delivery's rebase drops the doubles.
     // One step in git (compare and move): a chat's work that arrives in between stays in the queue (ADR-0603).
     if (sha !== start) git(['push', '-q', '--no-verify', `--force-with-lease=${local}:${start}`, '.', `${sha}:${local}`]);
-    const red = await checks(options.gh ?? ((args, at) => run('gh', args, at)), home, sha, options.pause ?? 10000);
-    return red ? {ok: false, report: `Pushed to ${branch}, but GitHub is not green.\n${red}`} : {ok: true, report: `Delivered to ${branch}:\n${work}`};
+    const current = () => git(['ls-remote', 'origin', local]).out.split('\t')[0] === sha;
+    const found = await checks(options.gh ?? ((args, at) => run('gh', args, at)), home, sha, options.pause ?? 10000, current);
+    const shaky = [...new Set([...unstable(pushed.all), ...found.unstable])].join('\n');
+    const more = shaky ? {unstable: shaky} : {}, note = shaky ? `\nUnstable, fix the cause:\n${shaky}` : '';
+    return found.red ? {ok: false, report: `Pushed to ${branch}, but GitHub is not green.\n${found.red}${note}`, ...more} : {ok: true, report: `Delivered to ${branch}:\n${work}${note}`, ...more};
   } finally { clear(); rmSync(file, {force: true}); }
 }
 
@@ -119,12 +134,13 @@ export function deliverDaily(root: string, cwd: string, env: NodeJS.ProcessEnv =
     return true;
   } catch (error) { console.error('orkestra delivery: ' + (error instanceof Error ? error.message : String(error))); return false; }
 }
-// A delivery that did not go out waits as a note for the repository's next chat.
+// A delivery that did not go out, or passed only on a second try, waits as a note for the repository's next chat.
 export async function runDaily(root: string, cwd: string, options: {gh?: Gh; pause?: number} = {}) {
   let done: Awaited<ReturnType<typeof deliver>>;
   try { done = await deliver(root, cwd, {...options, daily: true}); }
   catch (error) { done = {ok: false, report: error instanceof Error ? error.message : String(error)}; }
   if (!done.ok) noteDelivery(root, cwd, done.held ? 'held' : 'daily', done.report);
+  else if (done.unstable) noteDelivery(root, cwd, 'unstable', done.unstable);
   return done;
 }
 if (isMain(import.meta.url) && process.argv[2] === 'daily') await runDaily(process.argv[3], process.argv[4]);

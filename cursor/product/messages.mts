@@ -153,6 +153,7 @@ export const MESSAGES: Record<string, Record<string, Text>> = {
     delivery_failed: arg => 'Archive delivery failed, branch left as it was: ' + arg + '. Tell the user in one line; rebase it onto origin main and push only if they ask.',
     delivery_daily: arg => 'The daily delivery did not finish: ' + arg + '\nTell the user in one line; fix it here only if they ask. `orkestra deliver` sends the work again.',
     delivery_held: arg => 'The daily delivery holds work that goes public with the push: ' + arg + '\nAsk the user once whether it goes out; on yes run `orkestra deliver`.',
+    delivery_unstable: arg => 'The daily delivery went out, but these checks passed only when run again: ' + arg + '\nAfter the user\'s request, fix the cause at its source (a test that trusts elapsed time, or a race in the product) and tell the user in one line.',
   },
 };
 // Prompt refusals and notices the user reads; the model never sees them (ADR-0367, ADR-0377).

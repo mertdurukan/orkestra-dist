@@ -287,12 +287,12 @@ export function deliverToMain(tree: string, options: {label: string; session: st
   return record('failed', false, pushed.err || 'git push');
 }
 // ADR-0600: a daily delivery that failed or waits for the user, read like a failed archive delivery.
-export function noteDelivery(root: string, cwd: string, kind: 'daily' | 'held', error: string) {
+export function noteDelivery(root: string, cwd: string, kind: 'daily' | 'held' | 'unstable', error: string) {
   mkdirSync(join(root, 'state'), {recursive: true});
   appendFileSync(failedPath(root), JSON.stringify({at: new Date().toISOString(), repo: repoOf(cwd), kind, error: error.slice(-1500)}) + '\n', 'utf8');
 }
 // The failures of the repository the session starts in, once: they leave the file when read.
-export function takeDeliveryFailures(root: string, cwd: string): {branch: string; label: string; error: string; kind?: 'daily' | 'held'}[] {
+export function takeDeliveryFailures(root: string, cwd: string): {branch: string; label: string; error: string; kind?: 'daily' | 'held' | 'unstable'}[] {
   const file = failedPath(root);
   if (!cwd || !existsSync(file)) return [];
   const repo = repoOf(cwd);
