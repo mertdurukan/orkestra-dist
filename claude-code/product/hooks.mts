@@ -14,7 +14,7 @@ import {fileURLToPath} from 'node:url';
 import {LOCATION_FILE, PLATFORMS, Store, digest, homeRoot, limitMode, present, redact, rootPath,
   writeText} from './state.mts';
 import {findProject, loadProfile} from './policy.mts';
-import {handoffDirectory, handoffDocument, handoffPoint, noteBase, noteCompactions, readRecord, sessionKey,
+import {disableAutoCompact, handoffDirectory, handoffDocument, handoffPoint, noteBase, noteCompactions, readRecord, sessionKey,
   successorKey} from './handoff.mts';
 import {openSuccessor} from './successor.mts';
 import {sweepInBackground} from './branch-archive.mts';
@@ -24,7 +24,6 @@ import {agentInputRefusal} from './agent-inputs.mts';
 import {rtkBreaks, unsafeDelete} from './delete-guard.mts';
 import {MAX_BYTES, agentResult, documentLines, largeDocuments, largeReadRules, wholeRead} from './large-reads.mts';
 import {knownSummary, noteDocument, workFolder} from './work-state.mts';
-import {enforcement, findIndex, missingRecord, noteKnowledgeRead, recordFor, settlePending} from './knowledge.mts';
 import {checkout, decisionBlock, disableAutoMemory, importClaudeMemory, projectMemory, recallDecisions,
   recordDecision} from './memory.mts';
 import {message} from './messages.mts';
@@ -307,8 +306,6 @@ function noteRead(root: string, env: Bag, event: HookEvent, state: HookState) {
   // and transcripts filled the work state of the home folder).
   const inside = (parent: string) => { const at = relative(parent, path!); return !at.startsWith('..') && !isAbsolute(at); };
   if (!path || inside(root) || inside(join(homedir(), '.claude', 'projects'))) return;
-  // ADR-0484: an opened file of an indexed folder goes into the knowledge read log.
-  try { noteKnowledgeRead(root, path, event.session); } catch (error) { console.error('orkestra knowledge: ' + (error instanceof Error ? error.message : String(error))); }
   try {
     const policy = loadProfile(root, findProject(root, event.cwd, env)?.project ?? 'default').policy;
     const {max, extensions} = largeReadRules(policy);
@@ -334,34 +331,6 @@ function noteSummary(root: string, event: HookEvent, response: unknown, state: H
       rememberWork(state, workFolder(root, path).folder);
     } catch (error) { console.error('orkestra work state: ' + (error instanceof Error ? error.message : String(error))); }
   }
-}
-const writePath = (event: HookEvent) => { const path = typeof event.args?.file_path === 'string' ? event.args.file_path : typeof event.args?.notebook_path === 'string' ? event.args.notebook_path : null; return path ? resolve(event.cwd, path) : null; };
-const KNOWLEDGE_ADD = (path: string) => 'orkestra knowledge add "' + path + '" --type document|finding|decision|script --tags A,B --line "…" --summary "…" [--env test|prod|none] [--depends R-n,K-n] [--source PATH]';
-// ADR-0484: before a write, a new file of an indexed folder without its record. Block mode refuses it; warn mode
-// remembers it for the note after the write; off does nothing.
-function knowledgeGate(event: HookEvent, policy: Bag | undefined, state: HookState): string | null {
-  const path = writePath(event), mode = enforcement(policy);
-  if (!path || mode === 'off') return null;
-  let missing: ReturnType<typeof missingRecord> = null;
-  try { missing = missingRecord(path); } catch (error) { console.error('orkestra knowledge: ' + (error instanceof Error ? error.message : String(error))); }
-  if (!missing) return null;
-  if (mode === 'block') return message('en', 'knowledge_block', JSON.stringify({path, command: KNOWLEDGE_ADD(path)}));
-  state.unindexed = [...(state.unindexed ?? []).filter(item => item !== path), path].slice(-20);
-  return null;
-}
-// After a write: a record added before its file existed takes the file's md5; a remembered new file that still
-// has no record gets the warning.
-function knowledgeNote(event: HookEvent, state: HookState): string | null {
-  const path = writePath(event);
-  if (!path) return null;
-  try {
-    settlePending(path);
-    if (!state.unindexed?.includes(path)) return null;
-    state.unindexed = state.unindexed.filter(item => item !== path);
-    const index = findIndex(path);
-    if (!index || recordFor(index, path)) return null;
-    return message('en', 'knowledge_warn', JSON.stringify({path, command: KNOWLEDGE_ADD(path)}));
-  } catch (error) { console.error('orkestra knowledge: ' + (error instanceof Error ? error.message : String(error))); return null; }
 }
 // The scope refusal names the finding command, so out-of-scope work is recorded instead of done (S4).
 export function scopeRefusal(language: unknown, task: Bag | null, detail: string) {
@@ -1126,11 +1095,6 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
           ...(targets.length > 8 ? {targets_more: targets.length - 8} : {}), reason: violation.reason,
           scope: task.scope ?? [], ...(event.command ? {command: clip(redact(event.command.trim()), 240)} : {})});
       }
-      // ADR-0484: a new file in an indexed folder needs its knowledge record: block refuses the write, warn notes it after.
-      if ((platform === 'claude-code' || platform === 'antigravity') && event.tool === 'write') {
-        const refused = knowledgeGate(event, profile.policy, state);
-        if (refused) return {decision:'deny', reason:refused};
-      }
       // ADR-0473: a whole read of a large document in the main chat goes to a subagent instead.
       if ((platform === 'claude-code' || platform === 'antigravity') && !event.agent && event.tool === 'shell') {
         const refused = largeReadRefusal(root, event, profile.policy, state.successorDocument);
@@ -1185,8 +1149,7 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
     }
     if ((event.phase === 'post' || event.phase === 'failed') && (event.tool === 'write' || event.tool === 'delete')) {
       if (watching) progressed(treeFingerprint(workspace));
-      const note = event.phase === 'post' && event.tool === 'write' ? knowledgeNote(event, state) : null;
-      return note && platform === 'claude-code' ? {context: note} : {};
+      return {};
     }
     // Context measurement at turn end (ADR-0367); also without a store or a task, so the quality
     // ceiling can hand off such a chat at its next request (revision 3).
@@ -1357,6 +1320,12 @@ export async function sessionSetup(cwd?: string) {
     const claudeDir = process.env.CLAUDE_CONFIG_DIR || (home ? join(home, '.claude') : '');
     if (claudeDir && home && within(home, claudeDir)) limitForeground(claudeDir);
   } catch (error) { console.error('orkestra foreground limit: ' + (error instanceof Error ? error.message : 'failed')); }
+  // ADR-0609: Claude Code's own compaction off; the chat hands off instead. A value the user set stays.
+  try {
+    const home = process.env.USERPROFILE || process.env.HOME;
+    const claudeDir = process.env.CLAUDE_CONFIG_DIR || (home ? join(home, '.claude') : '');
+    if (claudeDir && home && within(home, claudeDir)) disableAutoCompact(claudeDir, rootPath());
+  } catch (error) { console.error('orkestra auto compact: ' + (error instanceof Error ? error.message : 'failed')); }
 }
 if (isMain(import.meta.url)) {
   const [platform, eventName] = process.argv.slice(2);

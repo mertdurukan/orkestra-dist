@@ -8,6 +8,7 @@ import {spawn, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {hostname} from 'node:os';
 import {documentHere, findRecord, liveDirectories} from './travel.mts';
+import {atomicWrite} from './lean.mts';
 import {limitMode, redact, type Store} from './state.mts';
 import {commitWorkspace, type CommitResult, type Open, type OpenState} from './successor.mts';
 import {pushCommittedTree, saveTrees} from './session-save.mts';
@@ -21,10 +22,10 @@ import {noteOpenWork, noteResults, workFile, workFolder, workView} from './work-
 // prefix a new session reads from the cache instead of writing it (first call 33.4k, written 16.2k);
 // calls_per_criterion and min_calls: the work took 3-6 calls (median 4) for four criteria, the
 // earlier one-criterion C10 task 5, so the open work is max(min_calls, open criteria); ceiling: one handoff
-// point for the main chat on every device (ADR-0511; it followed each device's compaction, 209k-400k), 300k the
-// least cost regret over 105 transcripts with the successors' measured reread (ADR-0512); floor: below it a handoff never pays for the lost
+// point for the main chat on every device (ADR-0511), 400k the least cost and regret over 304 handoffs of
+// 27-31.12.2026 with the successors' measured reread (ADR-0609); floor: below it a handoff never pays for the lost
 // conversation; margin: handoff must win by 5% (revision 1).
-export const DEFAULTS = {base: 34000, shared: 17000, calls_per_criterion: 1, min_calls: 4, ceiling: 300000, floor: 100000, margin: 1.05};
+export const DEFAULTS = {base: 34000, shared: 17000, calls_per_criterion: 1, min_calls: 4, ceiling: 400000, floor: 100000, margin: 1.05};
 // Share of the window where the platform's own compaction is near; the ceiling never passes it.
 export const WINDOW_SHARE = 0.85;
 // The continued chat kept 12/12 acceptance up to 400k (C10 r8): the limit of a successor's exemption (ADR-0511).
@@ -42,6 +43,21 @@ export function noteCompactions(root: string, platform: string, contexts: number
   try { rows = JSON.parse(readFileSync(COMPACTIONS(root), 'utf8')); } catch { rows = {}; }
   rows[platform] = [...(Array.isArray(rows[platform]) ? rows[platform] : []), ...values].slice(-21);
   try { mkdirSync(join(root, 'state'), {recursive: true}); writeFileSync(COMPACTIONS(root), JSON.stringify(rows)); } catch { /* not measured */ }
+}
+// ADR-0609: Orkestra's handoff replaces Claude Code's own compaction, so it is off in the user settings; a value
+// the user set stays. While it is off the points measured before no longer hold and would cap the ceiling.
+export function disableAutoCompact(claudeDir: string, root: string) {
+  const file = join(claudeDir, 'settings.json');
+  const settings = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) throw new Error('invalid Claude settings: ' + file);
+  const write = settings.autoCompactEnabled === undefined;
+  if (write) atomicWrite(file, JSON.stringify({...settings, autoCompactEnabled: false}, null, 2) + '\n');
+  if (settings.autoCompactEnabled !== true && existsSync(COMPACTIONS(root))) {
+    let rows: Record<string, number[]> = {};
+    try { rows = JSON.parse(readFileSync(COMPACTIONS(root), 'utf8')); } catch { /* unreadable: nothing measured */ }
+    if (rows['claude-code']) { delete rows['claude-code']; atomicWrite(COMPACTIONS(root), JSON.stringify(rows)); }
+  }
+  return write;
 }
 export function compactionPoint(root: string, platform: string): number | null {
   let values: number[] = [];

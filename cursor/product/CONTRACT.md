@@ -40,11 +40,8 @@ truth. After every change the CLI regenerates the read-only views
 `state/PLATFORM/PROJECT/tasks/I-nnn/{mevcut_durum,plan,todo}.md`; they are never edited by hand.
 
 Node boundaries for acceptance: `loadProfile(root, project)` in `policy.mts`,
-`Store(root, platform, project)` in `state.mts`, and `Executor` in `execution.mts`. Connector methods
-`observe(operation)`, `send(operation)` and `reconcile(operation)` return JSON-compatible data.
-Reconciliation uses a durable operation ID, and an unknown result never triggers an automatic
-resend. Credentials stay inside trusted transport objects; operation envelopes are data. Local
-fixture injections are evidence for simulation only.
+and `Store(root, platform, project)` in `state.mts`. Orkestra sends nothing to an external service itself:
+the agent's own tools do, and the hooks hold them to the profile's action rules (ADR-0610).
 
 ## Local setup and verification
 
@@ -62,10 +59,6 @@ fixture injections are evidence for simulation only.
   collisions. `--apply` adds new projects in `control` mode, keeps a different requested mode in
   `imported_mode`, and preserves existing entries. The import lock carries PID and time; a lock whose
   process is gone or that is older than ten minutes is recovered, a live one refuses.
-- External writes: a connector that returns without calling the dispatch fence gets no `applied`
-  result (the operation stays `uncertain`, closure waits for reconciliation) and its service is
-  quarantined for the project; later writes are refused before sending until the trusted host calls
-  `Executor.release(service)`.
 - `settings-set PROJECT.FIELD VALUE` changes one profile field: validated, written atomically.
   `settings-remove PROJECT[.FIELD]` deletes a project entry or a field. In `monitor` an agent runs settings
   commands freely; in `control`, without the user's settings request in that turn, the platform asks the
@@ -77,12 +70,6 @@ fixture injections are evidence for simulation only.
   v11.acceptance.test_release_gate` covers package building and the release gate.
 - `python -m v11.platforms.build PLATFORM DESTINATION` builds the local platform package. In the
   installed package use `node launcher.mjs --surface cli help`.
-- `Executor.approve` is a trusted host operation. It is deliberately absent from the agent-facing task
-  CLI. Bind the GitHub, Jira and PostgreSQL connectors only in a trusted host with clients bound to
-  the selected project and a restricted identity. The included service implementations cover GitHub
-  repository/PR reads, Jira issue reads and narrowly shaped writes (`issue_create`, `issue_comment`,
-  `issue_transition`) and allowlisted PostgreSQL reads. Jira reconciliation finds a comment by the
-  operation-ID property and a transition by the target status name.
 - Notes are user-supplied persisted data. Before every persistent write (task row, event, view,
   archive) the core masks secrets deeply (`redactDeep`). A credential value lives only in the
   user's directory (`~/.orkestra/credentials` folder or Windows Credential Manager); the
@@ -134,7 +121,7 @@ not enforced.
   `approve TASK --note <onay|yap|devam|plan sağlam|approve>` opens stage 2. `monitor` is fully
   authorized (27.11.2026): it starts in stage 2, every action of every service resolves to `allow`
   whatever the profile says, every branch (main, master, dev and the default branch included) takes a
-  push, and the executor opens PostgreSQL production writes. Force push and the other hook guards still hold.
+  push. Force push and the other hook guards still hold.
 - `summary TASK --field istek|teshis|sonuc|kalan --note TEXT [--field F --note TEXT ...]` keeps
   the optional work summary; one call writes several fields, all or none (ADR-0361); the handoff and
   the views read it. `archive` writes `Plan - NN (YYYY-MM-DD).md` with task id, revision and

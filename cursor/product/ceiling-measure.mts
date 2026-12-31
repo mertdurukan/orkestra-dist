@@ -1,6 +1,6 @@
 // ADR-0513: every device measures the handoff ceiling on its own Claude Code transcripts once a day, inside the
 // sync, and the result travels to the other devices through the sync repository
-// (`config/measurements/handoff-ceiling/<device>.json`). The ceiling itself stays the decided 300k (ADR-0512, K-17);
+// (`config/measurements/handoff-ceiling/<device>.json`). The ceiling itself stays the decided 400k (ADR-0609, K-38);
 // the measurement only shows whether that value still holds on each device.
 import {createHash} from 'node:crypto';
 import {existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync} from 'node:fs';

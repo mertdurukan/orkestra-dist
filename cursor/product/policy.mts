@@ -45,8 +45,8 @@ export const ACTIONS: Record<string, string[]> = {
 };
 // The OS sandbox for local processes was removed (ADR-0371); an older configuration may still carry
 // its `local` section. It granted nothing else, so it is dropped on load instead of failing the file.
-// ADR-0371 `local`; ADR-0485 `integration` (turn-end commit and merge; the agent delivers by the project's rules).
-const REMOVED_SECTIONS=['local','integration'];
+// ADR-0371 `local`; ADR-0485 `integration` (turn-end commit and merge; the agent delivers by the project's rules); ADR-0610 `knowledge`.
+const REMOVED_SECTIONS=['local','integration','knowledge'];
 const fields: Record<string,string[]> = {
   github:['repository','default_branch','allowed_push_branches','protected_branches','actions'],
   jira:['site','project_key','actions'],
@@ -158,16 +158,13 @@ export function validateConfig(data: unknown) {
   if (settings.defaults!==undefined) entries.push(['defaults',settings.defaults]);
   for (const [name,v] of entries) within(name, () => {
     identifier(name);
-    const p=object(v,['mode','imported_mode','language','allowed_models','models','limits','environments','agent_inputs','large_reads','knowledge','archive','claude',...Object.keys(fields),
+    const p=object(v,['mode','imported_mode','language','allowed_models','models','limits','environments','agent_inputs','large_reads','archive','claude',...Object.keys(fields),
       ...REMOVED_SECTIONS]);
     for (const section of REMOVED_SECTIONS) delete p[section];
     if (p.limits!==undefined) validateLimits(p.limits);
     if (p.environments!==undefined) validateEnvironments(p.environments);
     if (p.agent_inputs!==undefined) validateAgentInputs(p.agent_inputs);
     if (p.large_reads!==undefined) validateLargeReads(p.large_reads);
-    // ADR-0484: the write gate of an indexed folder: warn (default), block or off.
-    if (p.knowledge!==undefined) for (const [key,item] of Object.entries(object(p.knowledge,['enforce'])))
-      if (key!=='enforce' || !['warn','block','off'].includes(item as string)) throw new Error('invalid setting: knowledge.' + key);
     // ADR-0528: a Claude Desktop session branch goes into the default branch and is pushed at session end (default on).
     // ADR-0592: `branch` is the local branch finished work waits on until `orkestra deliver`; `prepare` readies its tree for the tests.
     // ADR-0600: `daily` sends that branch once a day by itself; `hold` lists the git pathspecs whose change waits for the user.

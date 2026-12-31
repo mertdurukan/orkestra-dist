@@ -38,8 +38,6 @@ export type HookState = {question: boolean; approved: boolean; settings: boolean
   // ADR-0474: the external subagent note went into this session's context.
   delegated?: boolean;
   // ADR-0476: digests of Agent prompts already sent back once for the delegate command.
-  // ADR-0484: new files of indexed folders written without a record, warned after the write.
-  unindexed?: string[];
   // Write lock (ADR-0378): this session holds a lock (its events renew it); trees it held when its
   // turns ended, checked at the next prompt for another session's writes.
   locked?: boolean; watched?: string[];

@@ -7,7 +7,6 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { doctor } from './doctor.mts';
 import { loadProfile, parse, resolveCredential } from './policy.mts';
-import { connectionConfig } from './postgresql.mts';
 
 type Item = {group: string; check: string; status: 'ok'|'warn'|'fail'; detail: string};
 type Suite = {check: string; command: string; args: string[]};
@@ -79,6 +78,13 @@ export function reachable(host: string, port: number, timeout = 5000): Promise<s
   });
 }
 
+// Host and port of a PostgreSQL connection URI; the error never carries the URI.
+export function connectionAddress(uri: string) {
+  const url = URL.canParse(uri) ? new URL(uri) : null;
+  if (!url || !['postgres:', 'postgresql:'].includes(url.protocol) || !url.hostname) throw new Error('invalid PostgreSQL connection credential');
+  return {host: url.hostname.replace(/^\[|\]$/g, ''), port: Number(url.port) || 5432};
+}
+
 // Every database a profile names: a `postgresql.connection` is resolved (the secret is never shown) and
 // its host probed; an environment server is probed on the PostgreSQL port.
 async function databases(root: string, probe: typeof reachable): Promise<Item[]> {
@@ -93,8 +99,7 @@ async function databases(root: string, probe: typeof reachable): Promise<Item[]>
     const pg = profile.policy?.postgresql, targets: {label: string; host?: string; port?: number; error?: string}[] = [];
     if (typeof pg?.connection === 'string' && pg.connection) {
       try {
-        const config = connectionConfig((await resolveCredential(profile, pg.connection)).reveal());
-        targets.push({label: `postgresql (${pg.connection})`, host: config.host, port: config.port});
+        targets.push({label: `postgresql (${pg.connection})`, ...connectionAddress((await resolveCredential(profile, pg.connection)).reveal())});
       } catch (error) { targets.push({label: `postgresql (${pg.connection})`, error: `kimlik çözülemedi: ${(error as Error).message}`}); }
     }
     for (const [role, env] of Object.entries<any>(profile.policy?.environments ?? {}))

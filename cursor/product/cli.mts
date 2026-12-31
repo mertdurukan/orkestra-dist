@@ -20,7 +20,6 @@ import { toolsCommand } from './tools.mts';
 import { projectToolsCommand } from './project-tools.mts';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { knowledgeCommand } from './knowledge.mts';
 import { ensureShortcut, moveRoot } from './location.mts';
 import { serveSettings } from './settings-ui.mts';
 import { turkish } from './config-messages.mts';
@@ -35,7 +34,7 @@ import { usage } from './usage.mts';
 // usage and the actual model are recorded by the platform hooks; diagnosis is `summary --field teshis`.
 const commands = ['init', 'doctor', 'measure','settings-path', 'settings-export', 'settings-import', 'settings-set', 'settings-remove', 'settings-location', 'settings-ui', 'workspace', 'profile',
   'start', 'status', 'checkpoint', 'close', 'handoff', 'archive',
-  'pause', 'resume', 'cancel', 'replan', 'approve', 'summary', 'continuation', 'metrics', 'migrate', 'finding', 'gate-verdict', 'mcp', 'lean', 'connectors', 'env-check', 'credential', 'decision', 'sync', 'setup', 'work', 'delegate', 'tools', 'knowledge', 'unsaved', 'deliver', 'usage'];
+  'pause', 'resume', 'cancel', 'replan', 'approve', 'summary', 'continuation', 'metrics', 'migrate', 'finding', 'gate-verdict', 'mcp', 'lean', 'connectors', 'env-check', 'credential', 'decision', 'sync', 'setup', 'work', 'delegate', 'tools', 'unsaved', 'deliver', 'usage'];
 
 // One syntax line per command: `--help` returns them and a malformed call names its own line, so a
 // model never has to guess the form (25.11.2026: 42 of 58 launcher failures were guessed forms).
@@ -62,7 +61,6 @@ export const USAGE: Record<string, string> = {
   sync: 'sync [--deletions send|restore] [--conflicts local|repository]',
   setup: 'setup [--from URL] [--map FROM=TO ...] [--workspace PROJECT=FOLDER ...]',
   decision: 'decision add TEXT [--pin] [--reason TEXT] [--supersedes K-N[,K-M...]] [--topic FOLDER | --user]',
-  knowledge: 'knowledge scan [FOLDER] | knowledge add PATH --type decision|finding|document|script --tags A,B --line TEXT --summary TEXT [--env test|prod|none] [--depends R-N,K-N] [--source PATH ...] [--db NAME --schema FILE] | knowledge fresh [FOLDER] [--schema FILE] | knowledge find TOPIC[,TOPIC] [--folder FOLDER] [--hops N] | knowledge pairs',
   work: 'work show | work add result|open TEXT [--where PATH] | work done N [--topic FOLDER]',
   tools: 'tools [status] | tools on|off NAME... | tools default (aç|kapat|varsayılan) | tools project [PROJECT] | tools allow|disallow SERVER [--project P] | tools sync [--project P]',
   delegate: 'delegate status [gpt|gemini|cursor|claude] [--refresh] | delegate on|off [gpt|gemini|cursor|claude] | delegate order PROVIDER,PROVIDER,...|default | delegate model --level LEVEL --provider PROVIDER --model MODEL|default [--effort EFFORT] | delegate run --level simple|standard|moderate|complex|very-complex|critical --task TEXT [--check COMMAND] [--paths A,B] [--allow PATH] [--review | --no-review] [--provider gpt|gemini|cursor|claude] [--continue | --thread gpt:ID|gemini:ID|cursor:ID|claude:ID] [--read-only] | delegate apply RUN_ID | delegate report [--days N]',
@@ -107,13 +105,12 @@ async function command(argv: string[], root: string) {
     reason: { type: 'string' }, where: { type: 'string' }, supersedes: { type: 'string' }, topic: { type: 'string' }, user: { type: 'boolean' }, pin: { type: 'boolean' }, brief: { type: 'string' },
     level: { type: 'string' }, task: { type: 'string' }, provider: { type: 'string' }, continue: { type: 'boolean' }, thread: { type: 'string' }, 'read-only': { type: 'boolean' }, refresh: { type: 'boolean' }, effort: { type: 'string' },
     check: { type: 'string' }, paths: { type: 'string' }, allow: { type: 'string', multiple: true }, review: { type: 'boolean' }, 'no-review': { type: 'boolean' }, days: { type: 'string' },
-    type: { type: 'string' }, tags: { type: 'string' }, line: { type: 'string' }, summary: { type: 'string' }, env: { type: 'string' },
-    depends: { type: 'string' }, source: { type: 'string', multiple: true }, db: { type: 'string' }, schema: { type: 'string' }, folder: { type: 'string' }, hops: { type: 'string' }, session: { type: 'string' },
+    session: { type: 'string' },
     json: { type: 'boolean' }, deletions: { type: 'string' }, conflicts: { type: 'string' }, map: { type: 'string', multiple: true }, workspace: { type: 'string', multiple: true },
   } });
   const [command, subject, stage, ...extra] = positionals;
   if (values.help) return HELP;
-  if (!commands.includes(command) || (command !== 'tools' && extra.length > (command === 'work' || command === 'workspace' ? 1 : 0)) || (stage !== undefined && !['settings-set','workspace','finding','mcp','credential','decision','connectors','work','delegate','tools','knowledge'].includes(command)))
+  if (!commands.includes(command) || (command !== 'tools' && extra.length > (command === 'work' || command === 'workspace' ? 1 : 0)) || (stage !== undefined && !['settings-set','workspace','finding','mcp','credential','decision','connectors','work','delegate','tools'].includes(command)))
     throw new Error('unknown command or excess arguments');
   if (command === 'continuation') {
     // Continue, compact or hand off: measured options in, one choice out. Malformed adapter JSON
@@ -220,11 +217,6 @@ async function command(argv: string[], root: string) {
     // Connector profile (ADR-0473): MCP servers the workspace's work never calls are denied; dry run unless --apply.
     if (!subject) throw new Error('connectors needs status, suggest, off or on');
     return connectorsCommand(process.cwd(), {action: subject, server: stage, apply: !!values.apply});
-  }
-  if (command === 'knowledge') {
-    // Knowledge records (ADR-0484): an index of earlier findings with a deterministic freshness check.
-    return knowledgeCommand(root, process.cwd(), subject, stage, {type: values.type, tags: values.tags, line: values.line, summary: values.summary,
-      env: values.env, depends: values.depends, sources: values.source, db: values.db, schema: values.schema, folder: values.folder, hops: values.hops});
   }
   if (command === 'work') {
     // Work state document (ADR-0473): the work's open items and results, kept in one file.
