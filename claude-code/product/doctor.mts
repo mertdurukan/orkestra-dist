@@ -12,6 +12,7 @@ import { listRules, RULES_CHARS, slugOf, syncStatus } from './config-sync.mts';
 import { cursorModel, quietClaude, SKILL_CHARS, syncClaudeSettings } from './model-guard.mts';
 import { DEFAULT_BLOCKED, syncBlockedTools } from './tools.mts';
 import { deviceProjects, syncProject } from './project-tools.mts';
+import { ceilingFor, compactionPoint, DEFAULTS, disableAutoCompact } from './handoff.mts';
 import { commandFolder, commandStatus } from './location.mts';
 import { desktopMod } from './successor.mts';
 import { accountRepositories, brokenMaps, defaultRepository, findPathMap, findWorkspaces, githubAccounts, REPOSITORY, runTool, setup, syncAll, unmappedFolders, unsynced, type Run, runInstall } from './portable.mts';
@@ -478,6 +479,15 @@ export function doctor(root: string, options: Options = {}) {
       ? (repair ? 'düzeltildi (sonraki oturumdan geçerli)' : 'Claude ayarı engel listesinden farklı; düzeltmek için: orkestra doctor --repair')
       : `${Object.keys(DEFAULT_BLOCKED).length - blocked.choices.enabled.length} grup kapalı` + (blocked.choices.enabled.length ? `; açık bırakılan: ${blocked.choices.enabled.join(', ')}` : ''));
   } catch (error) { add('token:engelli-araclar', 'warn', 'Claude Code ayarı okunamadı: ' + (error as Error).message); }
+  // ADR-0614: the handoff ceiling (ADR-0609) holds only while Claude Code's own compaction is off; a `true` the user wrote stays.
+  try {
+    const file = join(claudeDir, 'settings.json'), compact = readJson(file)?.autoCompactEnabled;
+    if (compact === undefined && repair && disableAutoCompact(claudeDir, root) && !repaired.includes(file)) repaired.push(file);
+    const point = compactionPoint(root, 'claude-code'), ceiling = point ? ceilingFor(point) : DEFAULTS.ceiling;
+    add('token:devir-tavani', compact === undefined && !repair ? 'warn' : 'ok', compact === undefined && !repair
+      ? 'Claude Code sıkıştırması kapatılmamış; düzeltmek için: orkestra doctor --repair'
+      : `tavan ${ceiling / 1000}k` + (compact === true ? `; sıkıştırma senin ayarınla açık, tavan ölçülen ${point ? point / 1000 + 'k noktanın altında' : 'noktayla sınırlanır'}` : '; Claude Code sıkıştırması kapalı'));
+  } catch (error) { add('token:devir-tavani', 'warn', 'denetlenemedi: ' + (error as Error).message); }
   // A test passing `home` must not read this computer's transcripts or ~/.claude.json.
   if (options.home === undefined) for (const [project, workspace] of deviceProjects(root)) {
     if (!existsSync(workspace)) continue;
