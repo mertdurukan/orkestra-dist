@@ -237,6 +237,21 @@ export const projectList = (root: string, project: string): string[] | null => {
   const list = readState(root).projects?.[project];
   return Array.isArray(list) ? list.filter((item: unknown): item is string => typeof item === 'string' && NAME.test(item)) : null;
 };
+// ADR-0616: the desktop app ignores `disabledMcpServers` for claude.ai connectors (31.12.2026: Google Docs, Drive and
+// Slides `connected` in a folder whose entry lists them; Canva and Figma, off in the account, `disabled`); a deny takes
+// only their tools out. The connectors whose instructions reached the project's newest chat while its list leaves them out.
+export function instructionLeaks(root: string, project: string, workspace: string, projects = projectsDir()) {
+  const list = projectList(root, project);
+  if (!list) return [];
+  const slug = projectSlug(workspace);
+  let folders: string[] = [];
+  try { folders = readdirSync(projects).filter(name => name === slug || name.startsWith(slug + '-')); } catch {}
+  const file = newest(folders.flatMap(folder => jsonl(join(projects, folder))))[0];
+  if (!file) return [];
+  const seen = offered([file]), aliases = {...readState(root).aliases, ...seen.aliases};
+  const connectors = [...Object.keys(seen.aliases), ...seen.servers.filter(id => id.startsWith('claude_ai_'))];
+  return unique(connectors.filter(id => !allowedBy(list, id, aliases)).map(id => aliases[id] ?? id));
+}
 const setList = (root: string, project: string, list: string[]) => writeState(root, {projects: {...readState(root).projects, [project]: unique(list)}});
 // One project's folders follow its list; files are written only when they change and `apply` is set.
 export function syncProject(root: string, project: string, workspace: string, options: {apply?: boolean; projects?: string; known?: Known} = {}) {

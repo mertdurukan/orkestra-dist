@@ -11,7 +11,7 @@ import { legacyRoot, rootInfo, rootPath, runtimeRoot } from './state.mts';
 import { listRules, RULES_CHARS, slugOf, syncStatus } from './config-sync.mts';
 import { cursorModel, quietClaude, SKILL_CHARS, syncClaudeSettings } from './model-guard.mts';
 import { DEFAULT_BLOCKED, syncBlockedTools } from './tools.mts';
-import { deviceProjects, syncProject } from './project-tools.mts';
+import { deviceProjects, instructionLeaks, syncProject } from './project-tools.mts';
 import { ceilingFor, compactionPoint, DEFAULTS, disableAutoCompact } from './handoff.mts';
 import { commandFolder, commandStatus } from './location.mts';
 import { desktopMod } from './successor.mts';
@@ -499,6 +499,10 @@ export function doctor(root: string, options: Options = {}) {
       add('token:proje-araclari:' + project, drift.length && !repair ? 'warn' : 'ok', drift.length
         ? (repair ? 'düzeltildi (yeni sohbetten geçerli): ' : 'izin listesi uygulanmamış: ') + drift.join(', ') + (repair ? '' : '; düzeltmek için: orkestra doctor --repair')
         : `${result.allowed!.length} sunucuya izin, ${result.folders!.length} klasörde uygulanmış`);
+      // ADR-0616: only the account switch stops a claude.ai connector's instructions in the desktop app.
+      const leaks = instructionLeaks(root, project, workspace);
+      if (leaks.length) add('token:connector-talimati:' + project, 'warn', `${leaks.join(', ')} proje listesinde yok ama talimatı sohbete geliyor; `
+        + 'Claude uygulaması connector\'ı proje bazında kapatamıyor. Hiçbir projede kullanılmıyorsa hesapta kapat: Ayarlar → Connectors');
     } catch (error) { add('token:proje-araclari:' + project, 'warn', 'denetlenemedi: ' + (error as Error).message); }
   }
 

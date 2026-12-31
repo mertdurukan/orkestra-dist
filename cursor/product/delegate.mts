@@ -457,9 +457,27 @@ export function parseCursor(stdout: string) {
 // Only project and local settings: the user's plugins, Orkestra's hooks included, stay out of the subagent.
 // The CLI resolves `opus` and `sonnet` by its own version (2.1.206: Opus 4.8, Sonnet 5), so the run names the model (ADR-0569, ADR-0571).
 const CLAUDE_IDS: Record<string, string> = {opus: 'claude-opus-5-6', sonnet: 'claude-sonnet-5-6'};
-export function claudeArgs(model: string, effort: string | undefined, readOnly: boolean, thread: string | null) {
+export function claudeArgs(model: string, effort: string | undefined, readOnly: boolean, thread: string | null, settings: string | null = null) {
   return ['-p', '--output-format', 'json', '--model', CLAUDE_IDS[model] ?? model, ...(effort ? ['--effort', effort] : []), '--setting-sources', 'project,local',
+    ...(settings ? ['--settings', settings] : []),
     ...(readOnly ? ['--permission-mode', 'plan'] : ['--dangerously-skip-permissions']), ...(thread ? ['--resume', thread] : [])];
+}
+// ADR-0615: leaving the user settings out also left out their token rules (30.12.2026: DesignSync in two subagent
+// chats); the deny list, skill overrides and the skill description cut come back as flag settings, which
+// `--setting-sources` does not filter (measured 31.12.2026: DesignSync and Workflow left the tool list).
+export function tokenSettings(claudeDir: string, root?: string) {
+  const file = join(claudeDir, 'settings.json');
+  if (!existsSync(file)) return null;
+  let user: any;
+  try { user = JSON.parse(readFileSync(file, 'utf8')); } catch (error) {
+    if (root) log(root, {event: 'token_settings_failed', file, error: error instanceof Error ? error.message : String(error)});
+    return null;
+  }
+  const out: Record<string, unknown> = {};
+  if (Array.isArray(user?.permissions?.deny) && user.permissions.deny.length) out.permissions = {deny: user.permissions.deny};
+  if (user?.skillOverrides && typeof user.skillOverrides === 'object' && !Array.isArray(user.skillOverrides)) out.skillOverrides = user.skillOverrides;
+  if (typeof user?.skillListingMaxDescChars === 'number') out.skillListingMaxDescChars = user.skillListingMaxDescChars;
+  return Object.keys(out).length ? JSON.stringify(out) : null;
 }
 // The launcher is a PowerShell script on Windows.
 const cursorCommand = (command: string, args: string[]): [string, string[]] => /\.ps1$/i.test(command)
@@ -486,7 +504,7 @@ async function attempt(provider: Provider, level: Level, prompt: string, cwd: st
   const ran = provider === 'gpt'
     ? await runProcess(command, codexArgs(tier.model, tier.effort ?? 'medium', readOnly, thread), prompt, cwd, timeout, childEnv('gpt'))
     : provider === 'gemini' ? await runProcess(command, agyArgs(tier.model, readOnly, thread, prompt, timeout), '', cwd, timeout + 10_000, childEnv('gemini'))
-    : provider === 'claude' ? await runProcess(command, claudeArgs(tier.model, tier.effort, readOnly, thread), prompt, cwd, timeout, childEnv('claude'))
+    : provider === 'claude' ? await runProcess(command, claudeArgs(tier.model, tier.effort, readOnly, thread, tokenSettings(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), root)), prompt, cwd, timeout, childEnv('claude'))
     : await runCursor(command, cursorArgs(tier.model, readOnly, thread, cwd), prompt, cwd, timeout);
   const parsed = provider === 'gpt' ? parseCodex(ran.stdout) : provider === 'gemini' ? parseAgy(ran.stdout) : parseCursor(ran.stdout);
   const failed = ran.error || ran.code !== 0 || parsed.error || !parsed.answer;
