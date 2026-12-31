@@ -3,11 +3,23 @@
 // foreground test runs of 60 s or more (26,7 h), the model idle through each. A command whose measured
 // run time in this project reached LONG_MS goes to the background, so the model does the steps that do
 // not need its result meanwhile and is notified when it ends.
-import {mkdirSync} from 'node:fs';
+import {existsSync, mkdirSync} from 'node:fs';
 import {dirname, join} from 'node:path';
+import {atomicWrite} from './lean.mts';
 import {digest, readText, redact, writeText} from './state.mts';
 
 export const LONG_MS = 60_000;
+// ADR-0605: in the week to 31.12.2026, 919 of 924 foreground commands of 60 s or more had a text seen once,
+// so no measured time knew them. Claude Code itself moves any main-chat command there at this limit.
+export const FOREGROUND_ENV = 'CLAUDE_CODE_AUTO_BACKGROUND_TIMEOUT_MS', FOREGROUND_MS = 30_000;
+export function limitForeground(claudeDir: string) {
+  const file = join(claudeDir, 'settings.json');
+  const settings = existsSync(file) ? JSON.parse(readText(file)) : {};
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) throw new Error('invalid Claude settings: ' + file);
+  if (settings.env?.[FOREGROUND_ENV] !== undefined) return false;
+  atomicWrite(file, JSON.stringify({...settings, env: {...settings.env, [FOREGROUND_ENV]: String(FOREGROUND_MS)}}, null, 2) + '\n');
+  return true;
+}
 const SAMPLES = 5, MAX_KEYS = 500;
 // The same command typed from another folder of the project is the same command.
 export function commandKey(project: string, command: string) {

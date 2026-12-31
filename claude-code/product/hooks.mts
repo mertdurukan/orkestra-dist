@@ -41,7 +41,7 @@ import {modelRefusal, quietClaude, syncClaudeSettings} from './model-guard.mts';
 import {syncBlockedTools} from './tools.mts';
 import {inheritTrust, mcpRefusal, syncProject} from './project-tools.mts';
 import {delegateNote, log as logDelegate, quotaView, refreshIfStale} from './delegate.mts';
-import {LONG_MS, commandKey, predicted, recordDuration} from './background.mts';
+import {LONG_MS, commandKey, limitForeground, predicted, recordDuration} from './background.mts';
 import {isMain, realPath} from './fsutil.mts';
 import {type Outcome, PHASES, render} from './hook-platform.mts';
 import {type Bag, type HookEvent, antigravityExit, antigravityUsage, clip, cursorContext, normalize, pick,
@@ -1178,7 +1178,10 @@ function handleEvent(platform: string, eventName: string, raw: Bag, options: Opt
         state.carryTurn = [state.carryTurn, message(languageOf(root, event.cwd, env), 'shell_code', code)].filter(Boolean).join('\n\n');
         return {};
       }
-      return code ? {context: message(languageOf(root, event.cwd, env), 'shell_code', code)} : {};
+      const notes = [code && message(languageOf(root, event.cwd, env), 'shell_code', code),
+        // ADR-0605: Claude Code moved the call at its foreground limit; its own notice does not forbid polling.
+        event.backgroundId && !event.agent && event.args?.run_in_background !== true && message('en', 'background', 'it was still running')].filter(Boolean);
+      return notes.length ? {context: notes.join('\n\n')} : {};
     }
     if ((event.phase === 'post' || event.phase === 'failed') && (event.tool === 'write' || event.tool === 'delete')) {
       if (watching) progressed(treeFingerprint(workspace));
@@ -1348,6 +1351,12 @@ export async function sessionSetup(cwd?: string) {
     const claudeDir = process.env.CLAUDE_CONFIG_DIR || (home ? join(home, '.claude') : '');
     if (claudeDir && home && within(home, claudeDir)) quietClaude(claudeDir, true, loadProfile(rootPath(), 'default').policy?.claude);
   } catch (error) { console.error('orkestra quiet claude: ' + (error instanceof Error ? error.message : 'failed')); }
+  // ADR-0605: a long foreground command moves to the background; a limit the user set stays.
+  try {
+    const home = process.env.USERPROFILE || process.env.HOME;
+    const claudeDir = process.env.CLAUDE_CONFIG_DIR || (home ? join(home, '.claude') : '');
+    if (claudeDir && home && within(home, claudeDir)) limitForeground(claudeDir);
+  } catch (error) { console.error('orkestra foreground limit: ' + (error instanceof Error ? error.message : 'failed')); }
 }
 if (isMain(import.meta.url)) {
   const [platform, eventName] = process.argv.slice(2);

@@ -107,7 +107,7 @@ export function normalize(platform: string, event: string, raw: Bag): HookEvent 
     ...(tokens !== undefined ? {tokens} : {}), ...(window !== undefined ? {window} : {}), ...(usage ? {usage} : {}),
     // Antigravity sends an empty `error` for a command that ran and exited non-zero, so its success is
     // unknown here; `antigravityExit` reads the code from the transcript step.
-    exitCode: failed ? exitOf(raw.error ?? raw.error_message) : phase === 'post' && platform !== 'antigravity' ? 0 : undefined};
+    exitCode: failed ? exitOf(raw.error ?? raw.error_message) : phase === 'post' && platform !== 'antigravity' && !backgroundId ? 0 : undefined};
 }
 // A drive in URI path form (`/C:/Mert/x`, `/c:/`) as a Windows path (`C:/Mert/x`).
 function uriDrive(value: unknown) {
