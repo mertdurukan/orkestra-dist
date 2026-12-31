@@ -501,8 +501,8 @@ export function doctor(root: string, options: Options = {}) {
         : `${result.allowed!.length} sunucuya izin, ${result.folders!.length} klasörde uygulanmış`);
       // ADR-0616: only the account switch stops a claude.ai connector's instructions in the desktop app.
       const leaks = instructionLeaks(root, project, workspace);
-      if (leaks.length) add('token:connector-talimati:' + project, 'warn', `${leaks.join(', ')} proje listesinde yok ama talimatı sohbete geliyor; `
-        + 'Claude uygulaması connector\'ı proje bazında kapatamıyor. Hiçbir projede kullanılmıyorsa hesapta kapat: Ayarlar → Connectors');
+      if (leaks.length) add('token:connector-talimati:' + project, 'warn', `${leaks.join(', ')} proje listesinde yok ama talimatı projenin en yeni sohbetine geldi; `
+        + 'Claude uygulaması connector\'ı proje bazında kapatamıyor. Hiçbir projede kullanılmıyorsa hesapta kapat: Ayarlar → Connectors (hesapta yeni kapattıysan uyarı sonraki sohbette kalkar)');
     } catch (error) { add('token:proje-araclari:' + project, 'warn', 'denetlenemedi: ' + (error as Error).message); }
   }
 
