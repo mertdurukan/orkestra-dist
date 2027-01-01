@@ -30,6 +30,8 @@ type World ={
   tokens?: number
   // The seven-day window's use, in percent (unset: off a subscription, no windows).
   weekly?: number
+  // When that window resets (unset: the app does not say).
+  weeklyResets?: string
   // The model's own start_session calls: the initiation each reached the app with; `refuseStart`
   // answers a direct start with an error.
   starts?: string[]; refuseStart?: string
@@ -63,7 +65,7 @@ const slash = (path: string) => path.replace(/\\/g, '/').replace(/^.*\/(?=C:\/)/
 
 function engine(on: any, world: World) {
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
-  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 1000000, tokens: world.tokens ?? 84000, percent: world.percent ?? 42 }, rateLimits: world.weekly === undefined ? [] : [{ kind: 'five_hour', percentUsed: 3 }, { kind: 'seven_day', percentUsed: world.weekly }] } }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 1000000, tokens: world.tokens ?? 84000, percent: world.percent ?? 42 }, rateLimits: world.weekly === undefined ? [] : [{ kind: 'five_hour', percentUsed: 3 }, { kind: 'seven_day', percentUsed: world.weekly, resetsAt: world.weeklyResets }] } }))
   on('session.turns', () => ({ value: 3 }))
   on('session.id', () => ({ value: world.sid ?? 's1' }))
   on('command.run', async (_: any, e: any) => {
@@ -249,6 +251,22 @@ for (const surface of ['terminal', 'desktop'] as const) {
     expect(order).toEqual(['Haftalık %14', ' ', 'Button'])
     expect((await on_.ui.findAll({ type: 'Button' })).map((b: any) => b.key)).toEqual(['archive'])
     await on_.ui.unmount()
+  })
+
+  test(`${surface}: the weekly use tells where this pace takes it by the reset (ADR-0617)`, async ($, on) => {
+    const world: World = { weekly: 13 }
+    const clock = engine(on, world)
+    const HOUR = 3600000
+    for (const [left, used, end] of [[130, 13, 'Haftalık %13 (bu hızla %57)'], [84, 70, 'Haftalık %70 (bu hızla %140)'],
+      [144, 5, 'Haftalık %5 (bu hızla %35)'], [145, 5, 'Haftalık %5'], [-1, 90, 'Haftalık %90']] as const) {
+      world.weekly = used
+      world.weeklyResets = new Date(clock.now() + left * HOUR).toISOString()
+      await $.turn.complete(END)
+      await clock.settle()
+      const view = await texts($, surface)
+      expect(view.line.trimEnd().endsWith(end)).toBe(true)
+      await view.ui.unmount()
+    }
   })
 
   test(`${surface}: external providers stand left of the weekly use; a press opens their limits rows`, async ($, on) => {

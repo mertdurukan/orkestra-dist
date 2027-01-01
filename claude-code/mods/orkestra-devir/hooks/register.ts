@@ -630,6 +630,8 @@ let queued: [boolean, boolean] | null = null
 // The seven-day window across all models; null off a subscription, where the engine gives no windows.
 const weekly = (limits: { kind: string; percentUsed: number }[] | undefined) =>
   limits?.find(l => l.kind === 'seven_day')?.percentUsed ?? null
+const weeklyResets = (limits: { kind: string; resetsAt?: string }[] | undefined) =>
+  limits?.find(l => l.kind === 'seven_day')?.resetsAt ?? null
 const fiveHour = (limits: { kind: string; percentUsed: number }[] | undefined) =>
   limits?.find(l => l.kind === 'five_hour')?.percentUsed ?? null
 
@@ -725,6 +727,13 @@ function at(iso: string | null, now: number) {
 const percent = (value: number | null | undefined) => value == null ? '?' : `%${Math.round(value)}`
 // The share of a window still left, from the share used.
 const remaining = (used: number | null | undefined) => used == null ? '?' : `%${Math.max(0, 100 - Math.round(used))}`
+// The seven-day window's use at its reset if it goes on at the average pace so far (ADR-0617); null on the
+// window's first day, when one percent moves the figure by seven or more, and without a reset time ahead.
+const DAY = 86400000
+const atReset = (used: number, resets: string | null | undefined, now: number) => {
+  const elapsed = 7 * DAY - (Date.parse(resets ?? '') - now)
+  return elapsed >= DAY && elapsed < 7 * DAY ? Math.round(used * 7 * DAY / elapsed) : null
+}
 // A reset as day and hour only (user, 05.12.2026): "Per 15"; a week or more ahead (Cursor's monthly period) as
 // its date: "28.12".
 const dayHour = (iso: string, now: number) => {
@@ -769,7 +778,7 @@ async function refresh($: any, working = false, withLinked = true): Promise<void
     // Only the fields read here are written, onto the band as it is now: live 01.12.2026 a band read
     // before the awaits above was written back whole, dropping a background command started meanwhile.
     await update($, band, b => {
-      const next: Band = { ...b, ...linked, context: usage.context.percent ?? null, tokens: usage.context.tokens ?? null, point, branch: branch === undefined ? b.branch : branch, weekly: weekly(usage.rateLimits), fiveHour: fiveHour(usage.rateLimits), agents, handedOff, outside: providers ?? b.outside,
+      const next: Band = { ...b, ...linked, context: usage.context.percent ?? null, tokens: usage.context.tokens ?? null, point, branch: branch === undefined ? b.branch : branch, weekly: weekly(usage.rateLimits), weeklyResets: weeklyResets(usage.rateLimits), fiveHour: fiveHour(usage.rateLimits), agents, handedOff, outside: providers ?? b.outside,
         // The ledger as it stands now: a step counted during the reads above stays.
         spent: l && runs ? { main: l.main, model: l.model, agents: Object.values(l.agents), outside: runs } : b.spent }
       // Waiting on started chats ends when none of them is left, running or idle.
@@ -868,7 +877,7 @@ export const register: Register = on => {
   on('session.measure', async ($, e, next) => {
     const result = await next(e)
     if (e.changed.includes('context')) await update($, band, b => ({ ...b, context: e.context.percent ?? b.context }))
-    if (e.changed.includes('rateLimits')) await update($, band, b => ({ ...b, weekly: weekly(e.rateLimits) ?? b.weekly, fiveHour: fiveHour(e.rateLimits) ?? b.fiveHour }))
+    if (e.changed.includes('rateLimits')) await update($, band, b => ({ ...b, weekly: weekly(e.rateLimits) ?? b.weekly, weeklyResets: weeklyResets(e.rateLimits) ?? b.weeklyResets, fiveHour: fiveHour(e.rateLimits) ?? b.fiveHour }))
     return result
   })
   // Each answered request adds its tokens to the band as it lands; the count never holds the step back.
@@ -998,11 +1007,12 @@ export const register: Register = on => {
         },
       }))
     }
-    // The weekly use stands last, at the band's right end.
-    const week = b.weekly == null ? null : h(Text, { dimColor: true }, `Haftalık %${Math.round(b.weekly)}`)
+    // The weekly use stands last, at the band's right end, with where this pace takes it by the reset.
+    const now = await $.clock.now()
+    const pace = b.weekly == null ? null : atReset(b.weekly, b.weeklyResets, now)
+    const week = b.weekly == null ? null : h(Text, { dimColor: true }, `Haftalık %${Math.round(b.weekly)}${pace === null ? '' : ` (bu hızla %${pace})`}`)
     // External subagents (ADR-0474) left of the weekly use: the switched-on providers by name. A press opens
     // the limits rows above the band, with a paused one's return time, or closes them.
-    const now = await $.clock.now()
     const providers = b.outside ?? []
     // Each name a faint green while it can take work, a faint orange while paused (user, 07.12.2026).
     // A Button takes no color; its Text children carry it.

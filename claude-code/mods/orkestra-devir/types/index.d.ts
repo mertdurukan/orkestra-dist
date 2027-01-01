@@ -9,6 +9,8 @@ export type Band = {
   branch?: string | null
   // The subscription's seven-day window used, in percent; null off a subscription.
   weekly?: number | null
+  // When that window resets (ISO 8601); null when the app does not say.
+  weeklyResets?: string | null
   // The subscription's five-hour window used, in percent; null off a subscription.
   fiveHour?: number | null
   // External subagents (ADR-0474): the switched-on providers.
